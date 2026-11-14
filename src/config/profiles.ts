@@ -92,15 +92,11 @@ const DEFAULT_CONTEXT_WINDOW = 1_000_000;
  * DAO_CONTEXT_WINDOW 覆盖时,手动值优先,不随模型切换改变)。
  * 模型名忽略大小写;保留可选渠道参数以兼容现有调用。
  */
-export function contextWindowFor(model: string, provider?: Provider, baseUrl?: string): number {
+export function contextWindowFor(model: string, _provider?: Provider, _baseUrl?: string): number {
   const key = model.toLowerCase();
   if (key === "glm-5.2") return 200_000;
-  if (/^glm-/.test(key) && provider === "deepseek" && baseUrl && baseUrl !== DEFAULTS.deepseek.baseUrl) {
-    return 200_000;
-  }
   if (key === "minimax-m3.1-flash" || key === "minimax-m3") return DEFAULT_CONTEXT_WINDOW;
   return DEFAULT_CONTEXT_WINDOW;
-}
 }
 
 function isV2(raw: unknown): raw is ProfilesConfig {

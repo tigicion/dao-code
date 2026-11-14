@@ -359,7 +359,7 @@ describe("App", () => {
     expect(seenProvider).toBe("volcengine");
   });
 
-  it("/account 添加账户:↓↓↓ + ⏎ 选到 zhipu(排最后,custom 之前)", async () => {
+  it("selects zhipu after four DOWN presses in the account provider menu", async () => {
     let seenProvider: string | undefined;
     const { stdin } = render(
       <App {...makeDeps({
@@ -375,7 +375,9 @@ describe("App", () => {
     await delay();
     stdin.write("\x1b[B"); // ↓ 到 volcengine
     await delay();
-    stdin.write("\x1b[B"); // ↓ 到 zhipu
+    stdin.write("\x1b[B"); // Move to MiniMax.
+    await delay();
+    stdin.write("\x1b[B"); // Move to Zhipu.
     await delay();
     stdin.write("\r"); // ⏎ 确认
     await delay();
@@ -388,7 +390,7 @@ describe("App", () => {
     expect(seenProvider).toBe("zhipu");
   });
 
-  it("/account 添加账户:选自定义网关 → baseUrl → token → 拉列表选 model → 起名,参数透传给 addAccount", async () => {
+  it("passes custom gateway details and the selected model to addAccount", async () => {
     let seen: { key?: string; name?: string; provider?: string; baseUrl?: string; model?: string } = {};
     let fetchedWith: { baseUrl?: string; key?: string } = {};
     const { lastFrame, stdin } = render(
@@ -403,7 +405,7 @@ describe("App", () => {
     stdin.write("\r"); // 无账户,直接进添加
     await delay();
     expect(lastFrame()!).toContain("自定义网关"); // 选择器列出自定义网关项
-    stdin.write("5"); // 数字键选第 5 项:自定义网关(zhipu 加入后 custom 顺延)
+    stdin.write("6"); // Select the sixth item: custom gateway.
     await delay();
     for (const ch of "http://llm-gw.jd.local/v1") stdin.write(ch);
     await delay();
@@ -422,7 +424,7 @@ describe("App", () => {
     expect(seen).toEqual({ key: "gw-token", name: undefined, provider: "deepseek", baseUrl: "http://llm-gw.jd.local/v1", model: "GLM-5.3-joybuilder" });
   });
 
-  it("/account 自定义网关:拉不到模型列表 → 回退手动输入 model 名", async () => {
+  it("falls back to manual model input when a custom gateway lists no models", async () => {
     let seenModel: string | undefined;
     const { lastFrame, stdin } = render(
       <App {...makeDeps({
@@ -435,7 +437,7 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("5"); // 自定义网关(第 5 项)
+    stdin.write("6"); // Select the sixth item: custom gateway.
     await delay();
     for (const ch of "http://gw/v1") stdin.write(ch);
     await delay();
