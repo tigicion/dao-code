@@ -26,6 +26,8 @@ export class PermissionGate implements ApprovalGate {
     // 时会传入 sub.messages——之前这里没有这个参数,子代理的调用永远用根 session.messages
     // 判定,分类器看不到子代理自己在做什么(复盘 session 20260721-215548-uq75)。
     private getMessages: () => ChatMessage[] = () => [],
+    // 文件记忆目录:其内编辑与单文件 rm 免审批(见 permissions/memory_dir.ts);undefined = 无记忆。
+    private getMemoryDir: () => string | undefined = () => undefined,
   ) {}
 
   // 上一次 requestBatch 里,每个请求 id 最终是被分类器自动放行的,还是真弹窗问了人--
@@ -98,6 +100,7 @@ export class PermissionGate implements ApprovalGate {
       this.addSessionAllow,
       this.classify,
       getMessages ?? this.getMessages,
+      this.getMemoryDir,
     );
   }
 
@@ -109,6 +112,7 @@ export class PermissionGate implements ApprovalGate {
       capability: tool.capability,
       mode: this.getMode(),
       rules: this.getRules(),
+      memoryDir: this.getMemoryDir(),
     });
     if (d === "deny") return d;
     // 工具自检只能【收紧】(参考 1c–1f):escalate allow->ask、任意->deny;返回 null 不干预。
@@ -128,6 +132,7 @@ export class PermissionGate implements ApprovalGate {
       capability: tool.capability,
       mode: this.getMode(),
       rules: this.getRules(),
+      memoryDir: this.getMemoryDir(),
     });
     if (d === "deny") return d;
     const tc = tool.checkPermissions?.(argsJson);

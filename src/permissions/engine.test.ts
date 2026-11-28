@@ -205,3 +205,28 @@ describe("decide - auto 模式 dangerousPatterns 降级", () => {
     expect(decide({ toolName: "Bash", argsJson: '{"command":"echo hi"}', capability: "exec", mode: "auto", rules })).toBe("ask");
   });
 });
+
+describe("decide — 记忆目录免审批", () => {
+  const memDir = "/tmp/dao-engine-mem-test";
+  const w = JSON.stringify({ path: `${memDir}/x.md` });
+  it("default 模式 Write 记忆目录 → allow;不带 memoryDir → ask", () => {
+    expect(decide({ toolName: "Write", argsJson: w, capability: "write", mode: "default", memoryDir: memDir, ...base })).toBe("allow");
+    expect(decide({ toolName: "Write", argsJson: w, capability: "write", mode: "default", ...base })).toBe("ask");
+  });
+  it("plan 模式 Write 记忆目录 → deny", () => {
+    expect(decide({ toolName: "Write", argsJson: w, capability: "write", mode: "plan", memoryDir: memDir, ...base })).toBe("deny");
+  });
+  it("deny 规则仍优先", () => {
+    const rules = { ...emptyPermissions(), deny: [`Write(${memDir}/**)`] };
+    expect(decide({ toolName: "Write", argsJson: w, capability: "write", mode: "default", memoryDir: memDir, rules })).toBe("deny");
+  });
+  it("default 模式 Bash rm 记忆文件 → decideAsync allow", async () => {
+    const fs = await import("node:fs");
+    fs.mkdirSync(memDir, { recursive: true });
+    fs.writeFileSync(`${memDir}/x.md`, "x");
+    const args = JSON.stringify({ command: `rm ${memDir}/x.md` });
+    expect(await decideAsync({ toolName: "Bash", argsJson: args, capability: "exec", mode: "default", memoryDir: memDir, ...base })).toBe("allow");
+    expect(await decideAsync({ toolName: "Bash", argsJson: args, capability: "exec", mode: "auto", memoryDir: memDir, ...base })).toBe("allow");
+    expect(await decideAsync({ toolName: "Bash", argsJson: args, capability: "exec", mode: "default", ...base })).toBe("ask");
+  });
+});

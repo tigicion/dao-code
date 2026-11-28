@@ -4,6 +4,7 @@ import { toCcIdentity } from "./identity.js";
 import { isDangerousCommand, isReadOnlyShellCommand } from "./bash_safety.js";
 import { isDangerousBashPermission } from "./dangerous_patterns.js";
 import type { PermissionsConfig, PermissionMode } from "./settings.js";
+import { isMemoryDirEdit, isMemoryDirRm } from "./memory_dir.js";
 
 export interface DecideParams {
   toolName: string;
@@ -11,6 +12,8 @@ export interface DecideParams {
   capability: Capability;
   mode: PermissionMode;
   rules: PermissionsConfig;
+  // 文件记忆目录(~/.dao/projects/<slug>/memory):其内编辑与单文件 rm 免审批;不传 = 无记忆(--no-memory)。
+  memoryDir?: string;
 }
 
 // 读也会泄漏的目标:凭据/密钥material。不分 capability、不分读写——Read 读一遍 id_rsa
@@ -120,6 +123,8 @@ export async function decideAsync(p: DecideParams): Promise<Decision> {
   if (ruleDec !== "allow" && p.mode !== "plan" && isSensitiveTargetCall(p)) return "ask";
   // 5. ask 规则
   if (ruleDec === "ask") return "ask";
+  // 5.5 记忆目录内单文件 rm("忘掉"):免审批(plan 只读除外)。
+  if (p.mode !== "plan" && p.memoryDir && await isMemoryDirRm(extractCommand(p.argsJson), p.memoryDir)) return "allow";
   // 6. allow 规则
   if (ruleDec === "allow") return "allow";
 
@@ -186,6 +191,8 @@ function decideBase(p: DecideParams): Decision {
   if (ruleDec !== "allow" && p.mode !== "plan" && isSensitiveTargetCall(p)) return "ask";
   // 5. ask 规则
   if (ruleDec === "ask") return "ask";
+  // 5.5 记忆目录内编辑:免审批(plan 只读除外)。单文件 rm 是 async 判定,只在 decideAsync 里做。
+  if (p.mode !== "plan" && p.memoryDir && isMemoryDirEdit(p.toolName, p.argsJson, p.memoryDir)) return "allow";
   // 6. allow 规则
   if (ruleDec === "allow") {
     // auto 模式:危险的 Bash allow 规则(如 Bash(python:*))降级为 ask,交分类器判断。
