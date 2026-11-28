@@ -15,12 +15,9 @@ import type { AgentDef } from "./agent_defs.js";
 import { resolveAgentTools, createProgressTracker } from "./agent_tools.js";
 import { recordSidechainMessage, writeAgentMetadata, filterIncompleteToolCalls } from "./resume_agent.js";
 import { registerAgentHooks, clearAgentHooks, executeSubagentStartHooks, executeSubagentStopHooks, type AgentHookRegistry } from "./agent_hooks.js";
-import { loadAgentMemoryPrompt } from "./agent_memory.js";
 
 export { filterIncompleteToolCalls };
 
-// 记忆 agent 强制找回的工具(即使 tools/disallowedTools 把它们排除了)——没有读写能力,记忆等于白设。
-const FORCED_MEMORY_TOOLS = ["Read", "Write", "Edit"];
 
 // ---- 类型 ----
 
@@ -138,7 +135,7 @@ function withPushNotifier(arr: ChatMessage[], notify: () => void): ChatMessage[]
  * 7 个阶段:
  * 1. 参数解析(模型/工具/权限)
  * 2. 上下文构建(system prompt + 消息组装)
- * 3. Agent 级资源初始化(hooks/skills/memory/mcp -- Phase 1 预留接口)
+ * 3. Agent 级资源初始化(hooks/skills/mcp -- Phase 1 预留接口)
  * 4. 会话创建
  * 5. 查询循环(runTurn + yield)
  * 6. 回调(内置 agent callback)
@@ -320,18 +317,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
         agentMcpConnections = await connectMcpServers({ mcpServers: agentServerConfig });
         for (const t of agentMcpConnections.tools) resolvedTools.register(t);
       } catch { /* MCP 连接失败不阻塞子代理启动 */ }
-    }
-  }
-
-  // Memory:agentDef.memory 设置时追加记忆 prompt,并强制找回 read/write/edit(即使被 disallowedTools 排除)
-  if (agentDef.memory) {
-    agentSystemPrompt += `\n\n${loadAgentMemoryPrompt(agentDef.agentType, agentDef.memory)}`;
-    const pool = availableTools ?? new ToolRegistry();
-    for (const name of FORCED_MEMORY_TOOLS) {
-      if (!resolvedTools.get(name)) {
-        const tool = pool.get(name);
-        if (tool) resolvedTools.register(tool);
-      }
     }
   }
 

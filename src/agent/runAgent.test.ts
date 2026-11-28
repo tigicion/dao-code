@@ -240,32 +240,6 @@ describe("runAgent 阶段接线", () => {
     expect(sysText).toContain("我是探查子代理");
   });
 
-  it("agentDef.memory 设置时:system prompt 追加记忆说明 + 强制找回被 disallowedTools 排除的 read/write/edit 工具", async () => {
-    const pool = new ToolRegistry();
-    for (const n of ["Read", "Write", "Edit", "Grep"]) pool.register(mkTool(n));
-    let capturedMessages: ChatMessage[] | undefined;
-    let capturedRegistry: ToolRegistry | undefined;
-    const params = baseParams({
-      agentDef: {
-        agentType: "mem-agent", whenToUse: "", source: "built-in", memory: "project",
-        disallowedTools: ["Read", "Write", "Edit"],
-        getSystemPrompt: () => "SYS",
-      } as BuiltInAgentDef,
-      availableTools: pool,
-      runTurn: async (deps) => {
-        capturedMessages = [...deps.session.messages];
-        capturedRegistry = deps.registry;
-        deps.session.messages.push({ role: "assistant", content: "done" });
-      },
-    });
-    await drain(runAgent(params));
-    expect(capturedRegistry!.get("Read")).toBeDefined();
-    expect(capturedRegistry!.get("Write")).toBeDefined();
-    expect(capturedRegistry!.get("Edit")).toBeDefined();
-    const sysText = typeof capturedMessages![0]!.content === "string" ? capturedMessages![0]!.content as string : "";
-    expect(sysText).toContain("持久 Agent 记忆");
-  });
-
   it("agentDef.hooks.SubagentStart 的 additionalContext 作为消息注入", async () => {
     let capturedMessages: ChatMessage[] | undefined;
     const params = baseParams({

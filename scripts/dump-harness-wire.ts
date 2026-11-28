@@ -12,6 +12,7 @@ import path from "node:path";
 import os from "node:os";
 
 import { ToolRegistry } from "../src/tools/registry.js";
+import { memoryDirFor, loadMemoryIndex } from "../src/memory/memory_dir.js";
 import { readFileTool } from "../src/tools/read_file.js";
 import { listDirTool } from "../src/tools/list_dir.js";
 import { writeFileTool } from "../src/tools/write_file.js";
@@ -27,8 +28,6 @@ import { askUserTool } from "../src/tools/ask_user.js";
 import { fetchUrlTool } from "../src/tools/fetch_url.js";
 import { webSearchTool } from "../src/tools/web_search.js";
 import { todoWriteTool } from "../src/tools/todo_write.js";
-import { memoryWriteTool } from "../src/tools/memory_write.js";
-import { memoryReadTool } from "../src/tools/memory_read.js";
 import { verifyDoneTool } from "../src/tools/verify.js";
 import { skillTool } from "../src/tools/skill.js";
 import { skillInstallTool } from "../src/tools/skill_install.js";
@@ -43,9 +42,6 @@ import { loadAgentDefs } from "../src/agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "../src/agent/bundled_agents.js";
 import { loadSkills, skillCatalogLines, type Skill } from "../src/skills/skills.js";
 import { BUNDLED_SKILLS } from "../src/skills/bundled.js";
-import { loadAllMemories, routeScope, keepKnowledgeForProject, projectIdOf } from "../src/memory/store.js";
-import { validateMemory, type Verdict } from "../src/memory/validate.js";
-import { buildMemorySection, buildIndexSection, selectFullText, selectIndexNames } from "../src/memory/inject.js";
 import { CHALLENGER_PROMPT, REFOCUSER_PROMPT, SELF_CHALLENGE_NUDGE } from "../src/agent/reflect_prompts.js";
 
 const workspaceRoot = process.cwd();
@@ -61,7 +57,7 @@ async function main() {
     readFileTool, listDirTool, writeFileTool, editFileTool, multiEditTool, notebookEditTool,
     execShellTool, execShellPollTool, execShellKillTool,
     grepFilesTool, fileSearchTool, askUserTool, fetchUrlTool, webSearchTool, todoWriteTool,
-    memoryWriteTool, memoryReadTool, verifyDoneTool, skillTool, skillInstallTool,
+    verifyDoneTool, skillTool, skillInstallTool,
     taskSendTool, messageParentTool, agentTool, scheduleTool,
   ]) registry.register(t);
 
@@ -70,34 +66,14 @@ async function main() {
 
   const toolSummaries = apiTools.map((t) => `- ${t.function.name}:${t.function.description}`).join("\n");
 
-  // ---- 记忆(真实读本仓库 .dao/memory + 真实用户 ~/.dao/memory + ~/.dao/knowledge) ----
-  const projectMemoryDir = path.join(workspaceRoot, ".dao", "memory");
-  const userMemoryDir = path.join(os.homedir(), ".dao", "memory");
-  const knowledgeMemoryDir = path.join(os.homedir(), ".dao", "knowledge");
+  // ---- 记忆(真实读 ~/.dao/projects/<slug>/memory/MEMORY.md 索引) ----
   const today = new Date().toISOString().slice(0, 10);
-  const projectId = projectIdOf(workspaceRoot);
-  const localMems = await loadAllMemories(projectMemoryDir, userMemoryDir);
-  const knowAll = await loadAllMemories(knowledgeMemoryDir);
-  const knowKept = knowAll.filter((m) => keepKnowledgeForProject(m, projectId));
-  const memories = [...localMems, ...knowKept];
-  const validated: { mem: (typeof memories)[number]; verdict: Verdict }[] = [];
-  for (const mem of memories) {
-    const { verdict } = await validateMemory(mem, workspaceRoot, today);
-    validated.push({ mem, verdict });
-  }
-  const SMALL_N = 50;
-  const liveCount = validated.filter((v) => v.verdict !== "stale").length;
-  let injectedMems: typeof validated; let indexNames: string[];
-  if (liveCount < SMALL_N) {
-    injectedMems = selectFullText(validated, today, SMALL_N); indexNames = [];
-  } else {
-    injectedMems = selectFullText(validated, today);
-    indexNames = selectIndexNames(validated, today, injectedMems);
-  }
-  const memoryText = buildMemorySection(injectedMems) + buildIndexSection(indexNames);
+  const memoryDir = memoryDirFor(workspaceRoot);
+  const memoryIndex = loadMemoryIndex(memoryDir);
+  const memoryText = memoryIndex.text;
   writeFileSync(
     path.join(outDir, "memory.wire.md"),
-    `<!-- 这是 buildSystemPrompt 的 {memory} 占位符实际填入的内容,真实生成于 ${today}(本仓库 + 你的 ~/.dao)。 -->\n\n` +
+    `<!-- 这是 buildSystemPrompt 记忆段里 {memory_index} 实际填入的 MEMORY.md 索引,真实生成于 ${today}(本仓库 + 你的 ~/.dao)。 -->\n\n` +
       "```text\n" + memoryText + "\n```\n",
   );
 
@@ -148,7 +124,9 @@ async function main() {
     buildSystemPrompt({
       modelId: "deepseek-v4-pro",
       toolSummaries,
-      memories: memoryText,
+      memoryDir,
+      memoryIndex: memoryIndex.text,
+      memoryIndexTruncated: memoryIndex.truncated,
       cwd: workspaceRoot,
       platform: process.platform,
       projectInstructions: loadProjectInstructions(workspaceRoot),
@@ -269,7 +247,7 @@ ${SELF_CHALLENGE_NUDGE}
   console.log(`已写入 ${outDir}/*.wire.{md,json}`);
   console.log(`system-prompt.wire.md: ${systemPrompt.length} 字符`);
   console.log(`tools.wire.json: ${apiTools.length} 个工具`);
-  console.log(`memory 注入条数: ${injectedMems.length}(索引 ${indexNames.length} 条),来自 ${memories.length} 条候选`);
+  console.log(`memory 索引: ${memoryIndex.text ? memoryIndex.text.split("\n").length : 0} 行${memoryIndex.truncated ? "(已截断)" : ""},目录 ${memoryDir}`);
   console.log(`skills 目录条数: ${skills.length}`);
   console.log(`agent 类型数: ${agentDefs.length}`);
 }

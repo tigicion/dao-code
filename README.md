@@ -28,7 +28,7 @@ A coding agent is only useful if you can actually run it.
 ### 💰 Cost
 
 - **Low unit price** — DeepSeek sits at the lowest price tier among mainstream capable models; both input and output prices are far below the top-tier closed models.
-- **Cache cuts it further** — DeepSeek's prefix-cache *hit* price is ≈ **1/120** of a miss (~two orders of magnitude). Dao Code keeps the system prefix / tool table / memory **byte-stable**, and runs reflection & memory on cache-reusing forks, so the hit rate keeps climbing.
+- **Cache cuts it further** — DeepSeek's prefix-cache *hit* price is ≈ **1/120** of a miss (~two orders of magnitude). Dao Code keeps the system prefix / tool table / memory index **byte-stable** within a session, and runs reflection on cache-reusing forks, so the hit rate keeps climbing.
 - **Measured on real OSS bug-fixes (not toy demos)** — 7 SWE-bench-style tasks (valibot / date-fns / es-toolkit / sqlglot / hono), **3.89M input tokens** total, **95.8% aggregate cache hit** (85.4%–97.7% per task). At DeepSeek V4 Pro current pricing, a full feature (read + edit + test + self-review) runs **¥0.07–0.21, avg ¥0.15**; all 7 total **¥1.07**. Every figure traces back to `evals/runs/<task>/run-1/agent.log`; replay any time with `/cost`.
 - **Cost vs Claude Code** — pricing the **same token trace** of these 7 tasks under each vendor's official rates (and crediting Dao Code's high hit rate to Claude too, in its favor), total cost is still **~30× cheaper than Claude Opus 4.8, ~18× cheaper than Sonnet 4.6**.
 
@@ -48,7 +48,7 @@ A coding agent is only useful if you can actually run it.
 
 ### 🧠 Experience
 
-- **Memory you can trust + a reflection layer** — remembers your preferences and project conventions across sessions, and **re-verifies them against your live code on every startup**: stale facts pruned, changed ones flagged, not blindly piled up (others remember, but misremember). Self-reviews when stuck and pulls back when drifting. All three run as **forks that reuse the main prefix cache** — better quality at almost no extra spend.
+- **Memory you can see + a reflection layer** — remembers your preferences, corrections, and project context across sessions as **plain Markdown files you can open and edit**; every write and delete is an ordinary, visible tool call, with no hidden background extraction. Self-reviews when stuck and pulls back when drifting, on **forks that reuse the main prefix cache** — better quality at almost no extra spend.
 - **Long tasks don't drift or hit the wall** — auto-compaction carries context past the limit, and periodic refocusing curbs scope creep, so it stays on track even running autonomously for a long time.
 - **Constitution-style priority** — safety & truth > your current instruction > Dao Code's core policy (model / cache discipline) > skills / memory. A third-party skill you install can change *how work is done*, but never the safety and cache bottom line.
 
@@ -65,11 +65,11 @@ See [Testing & evaluation](#-testing--evaluation).
 
 ### 🗜️ Context & cache engineering
 
-A **byte-stable** system prefix rides DeepSeek's prefix cache to the max; reflection and memory run on **forks that reuse the main cache** (without breaking the prefix); near the limit it auto-compacts (reactive retry + in-place clearing of stale tool results + incremental summary + hard-truncate fallback if the summarizer fails); oversized output spills to disk, leaving only a pointer in context. `/cost` shows hit rate & spend; `/audit cache` pinpoints "what broke the cache" via a four-dimension fingerprint.
+A **byte-stable** system prefix rides DeepSeek's prefix cache to the max; reflection runs on **forks that reuse the main cache** (without breaking the prefix); near the limit it auto-compacts (reactive retry + in-place clearing of stale tool results + incremental summary + hard-truncate fallback if the summarizer fails); oversized output spills to disk, leaving only a pointer in context. `/cost` shows hit rate & spend; `/audit cache` pinpoints "what broke the cache" via a four-dimension fingerprint.
 
-### 🧠 Cross-session memory (self-verifying)
+### 🧠 Cross-session memory (plain files)
 
-At session end it distills your preferences, project conventions, and key facts; **at startup it deterministically verifies them against the current code** — stale ones dropped, changed ones flagged, rather than blindly piling up history. A decay GC clears dead memories; the model can `memory_read` on demand.
+When you correct it, state a preference, or explain context the code doesn't show, it writes a one-fact Markdown file to `~/.dao/projects/<repo>/memory/` and adds a line to `MEMORY.md`. The index is loaded at the start of each session; details are read on demand. Say "forget …" and it deletes the file. `/memory` shows the directory and index.
 
 ### 🔍 Reflection layer (self-correct when stuck / drifting)
 
@@ -168,7 +168,7 @@ dao
 
 Press **Ctrl+T** during execution to inspect subagent status, elapsed time, tool-call count and recent output. The panel reads local records every second without model requests. Use `↑/↓` to select a task, `PgUp/PgDn` for history, and `Esc` or `Ctrl+T` to close without interrupting tasks. Completed and failed tasks remain visible. Use `DAO_SUBAGENT_MAX_TURNS=800 dao` for a larger budget; an agent definition’s `maxTurns` takes precedence.
 
-**One-shot mode** (task as an argument, exits when done, no memory distillation, good for scripts):
+**One-shot mode** (task as an argument, exits when done, good for scripts):
 
 ```bash
 dao "make formatDate in src/utils.ts timezone-aware"
@@ -189,7 +189,7 @@ You ──▶ Ink TUI ──▶ agent loop ──▶ DeepSeek V4
 
 - **agent loop** (`src/agent/loop.ts`): each turn calls `streamChat` to stream reasoning + answer; if the model requests a tool, it runs through the approval gate, feeds the result back, and loops until done or max turns; `AbortSignal` is threaded through the model stream and tools for ESC interrupts.
 - **Modes**: in plan mode, even a write/exec tool request is denied for the turn by the per-turn allow table (read-only + propose); normal mode runs as usual.
-- **Memory** (`src/memory/`): at startup migrate → load → deterministically verify against live code → inject into the fixed prefix; on exit distill new facts with the cheap flash model and upsert after dedup.
+- **Memory** (`src/memory/memory_dir.ts`): locates `~/.dao/projects/<git-root slug>/memory/` and reads `MEMORY.md` once when the system prompt is built; the model writes and deletes memory files with the ordinary file tools (edits and single-file `rm` inside that directory need no approval).
 - **Cache & compaction**: the system prefix is pinned to ride DeepSeek's prefix cache; near the 1M context limit early messages are auto-compacted into a summary.
 
 ---
@@ -205,7 +205,6 @@ Built for long tasks that "run autonomously for a long time without drifting, ar
 - **Stuck detection + circuit breaker**: repeating the same tool call / hitting the same error past a threshold → first a nudge to change approach, then a stop, so it doesn't spin and burn budget (`src/agent/stuck.ts`).
 - **Large output spilled to disk**: when tool output exceeds a threshold it's spilled in full to `.dao/spill/`; the context keeps only a truncation + pointer, fetched back on demand via `read_file`.
 - **Parallel / background subagents + notification queue**: pass `tasks[]` to run in parallel, or `background:true` to run in the background (returns immediately, doesn't block the main loop); on completion the result is auto-injected as a `<task-notification>` to continue (`src/agent/tasks.ts`).
-- **On-demand memory retrieval**: `memory_read` lets the model actively retrieve cross-session memory (startup injects only top-K; truncated or just-written entries are still findable).
 - **Long-task autonomous mode**: `dao --goal` (legacy `--task` / `--coordinator` still accepted) or `/goal <objective>` at runtime — auto-approve + autonomous continuous progress + higher turn cap; large tasks auto-stage (parallel research → synthesize → implement → `verify_done`), asking you only when truly stuck.
 
 ---
@@ -246,7 +245,6 @@ Registry in `src/index.ts`, implementations in `src/tools/`.
 | `fetch_url` / `web_search` | Fetch web page as text / DuckDuckGo web search |
 | `todo_write` | Maintain a single-level task list (whole-table replace) |
 | `verify_done` | Run the DoD acceptance command to decide if the task is complete |
-| `memory_write` / `memory_read` | Record a cross-session memory / retrieve on demand |
 | `skill` / `skill_install` | Load a skill body / install an external skill |
 | `agent` / `task_send` / `message_parent` | Dispatch a subagent / append to a running one / child→parent reply |
 | `schedule` | Create an OS crontab scheduled task |

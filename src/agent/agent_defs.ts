@@ -23,8 +23,6 @@ export interface AgentHooks {
   SubagentStop?: HookCommand[];
 }
 
-// 持久记忆 scope
-export type AgentMemoryScope = "user" | "project" | "local";
 
 // 基础字段(所有来源共用)
 export interface BaseAgentDef {
@@ -43,7 +41,6 @@ export interface BaseAgentDef {
   effort?: string;
   skills?: string[];
   hooks?: AgentHooks;
-  memory?: AgentMemoryScope;
   background?: boolean;
   isolation?: "worktree" | "remote";
   color?: string;
@@ -163,7 +160,6 @@ export function parseAgentDef(filename: string, raw: string, source: "userSettin
   const effort = fm.effort || undefined;
 
   const permissionMode = fm.permissionmode as Mode | undefined;
-  const memory = fm.memory as AgentMemoryScope | undefined;
   const background = fm.background === "true";
   const isolation = fm.isolation === "worktree" ? "worktree" as const : fm.isolation === "remote" ? "remote" as const : undefined;
   const color = fm.color || undefined;
@@ -187,7 +183,6 @@ export function parseAgentDef(filename: string, raw: string, source: "userSettin
     ...(effort ? { effort } : {}),
     ...(skills !== undefined ? { skills } : {}),
     ...(hooks ? { hooks } : {}),
-    ...(memory ? { memory } : {}),
     ...(background ? { background } : {}),
     ...(isolation ? { isolation } : {}),
     ...(color ? { color } : {}),

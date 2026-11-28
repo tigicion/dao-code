@@ -36,3 +36,6 @@ DAO.local.md
 # 用 `npm run debug:harness-wire` 本地重新生成全部。
 docs/harness/wire/memory.wire.md
 docs/harness/wire/system-prompt.wire.md
+
+# 旧评测生成的报告含真实会话/记忆数据,不提交公开仓库
+evals/**/report.md

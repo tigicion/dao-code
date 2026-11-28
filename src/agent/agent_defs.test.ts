@@ -42,7 +42,7 @@ initialPrompt: "/review"
     expect(def!.permissionMode).toBe("plan");
     expect(def!.maxTurns).toBe(50);
     expect(def!.skills).toEqual(["code-review"]);
-    expect(def!.memory).toBe("project");
+    expect("memory" in def!).toBe(false); // frontmatter 的 memory 字段已废弃,忽略
     expect(def!.background).toBe(true);
     expect(def!.isolation).toBe("worktree");
     expect(def!.color).toBe("red");

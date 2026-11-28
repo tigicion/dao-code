@@ -58,8 +58,8 @@ describe("VERIFY_AGENT", () => {
 });
 
 describe("GENERAL_PURPOSE_AGENT", () => {
-  it("memory = project", () => {
-    expect(GENERAL_PURPOSE_AGENT.memory).toBe("project");
+  it("不带 agent memory(子代理不注入记忆)", () => {
+    expect("memory" in GENERAL_PURPOSE_AGENT).toBe(false);
   });
   it("tools = undefined(全部)", () => {
     expect(GENERAL_PURPOSE_AGENT.tools).toBeUndefined();
