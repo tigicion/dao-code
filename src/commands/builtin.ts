@@ -14,13 +14,9 @@ export const BUILTIN_COMMANDS: Record<string, BuiltinCommand> = {
     buildPrompt: () => SIMPLIFY_BODY, // 与内置 simplify 技能共用同一份正文
   },
   remember: {
-    description: "记一条跨会话记忆(自动判断类型与归属层)",
+    description: "记一条跨会话记忆",
     argHint: "<要记住的事实>",
-    buildPrompt: (a) =>
-      a.trim()
-        ? `用 MemoryWrite 记住下面这条事实,自行判断 type(user 用户信息/feedback 工作方式/procedural 跨项目知识/semantic 项目事实/episodic 项目进展)与归属层:
-${a.trim()}`
-        : "",
+    buildPrompt: (a) => (a.trim() ? `记住:${a.trim()}` : ""),
   },
   "debug-session": {
     description: "读最近会话日志诊断 dao 自身问题",

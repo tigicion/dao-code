@@ -141,8 +141,6 @@ export interface ToolContext {
   setMode?: (mode: "normal" | "plan") => void;
   // 暂存工具返回的图片数据,由 execute.ts 在构建 ToolMessage 时读取并清空。
   currentImageData?: { base64: string; mediaType: string };
-  // 当前日期(ISO,YYYY-MM-DD);MemoryWrite 据此记 created/lastUsed。注入便于测试。
-  today?: string;
   // 用户主目录(用户级记忆 ~/.dao 的根);默认 os.homedir()。注入便于测试隔离真实主目录。
   homeDir?: string;
   // 中途取消信号(ESC/超时):工具据此提前终止(如 Bash 给子进程发 SIGTERM)。
@@ -167,7 +165,6 @@ export interface ToolContext {
   // 审计 sink(index 注入;无 store 路径为 NOOP)。
   toolAudit?: import("./tool_audit.js").ToolAuditSink;
   permAudit?: import("../permissions/perm_audit.js").PermAuditSink;
-  memoryAudit?: import("../memory/memory_audit.js").MemoryAuditSink;
 }
 
 // 注册表内统一存储的工具(handler 参数在派发时由 schema 校验后传入)。

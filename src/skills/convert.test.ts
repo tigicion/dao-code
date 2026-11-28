@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { makeSkillAdapter, convertSystemPrompt } from "./convert.js";
-import { contentHash } from "../memory/hash.js";
+import { contentHash } from "./hash.js";
 
 const DAO = new Set(["Read", "Edit", "Bash"]);
 const catalog = "Read — 读文件\nEdit — 改文件\nBash — 跑命令";

@@ -52,8 +52,6 @@ import { askUserTool } from "./tools/ask_user.js";
 import { fetchUrlTool } from "./tools/fetch_url.js";
 import { webSearchTool } from "./tools/web_search.js";
 import { todoWriteTool } from "./tools/todo_write.js";
-import { memoryWriteTool } from "./tools/memory_write.js";
-import { memoryReadTool } from "./tools/memory_read.js";
 import { runAgent } from "./agent/runAgent.js";
 import { resolveLang, setLang, getLang, t, readUserLang, writeUserLang } from "./i18n/i18n.js";
 import { createTaskManager } from "./agent/tasks.js";
@@ -102,29 +100,19 @@ import { repoMapTool } from "./tools/repo_map.js";
 import { buildRepoMap, wrapRepoMapNotice, repoMapTokenBudget } from "./repomap/index.js";
 import { processManager } from "./tools/process_manager.js";
 import { agentTool } from "./tools/agent.js";
-import { loadAllMemories, upsertMemory, migrateLegacy, routeScope, projectIdOf, keepKnowledgeForProject } from "./memory/store.js";
-import { gatherAudit, formatAudit } from "./memory/audit.js";
 import { buildClassifierMessages, parseXmlBlock, parseXmlReason, STAGE1_SUFFIX, STAGE2_SUFFIX, type AutoModeRules } from "./permissions/classifier.js";
-import { validateMemory, type Verdict } from "./memory/validate.js";
-import { buildMemorySection, selectFullText, selectIndexNames, buildIndexSection } from "./memory/inject.js";
-import { reflect as unifiedReflect } from "./agent/unified_reflect.js";
-import { initCadence, tickCadence, applyOutcome } from "./agent/reflect_cadence.js";
-import { reflectMemToCand, applyCorrections, applyConfirmed } from "./agent/reflect_persist.js";
-import { apiToolsForMode } from "./tools/tools_for_mode.js";
 import { CHALLENGER_PROMPT, REFOCUSER_PROMPT } from "./agent/reflect_prompts.js";
-import { gcMemories } from "./memory/gc.js";
-import { maybeConsolidate } from "./memory/consolidate.js";
 import type { ApprovalGate } from "./approval/types.js";
 import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
 import { loadAlwaysApproved, appendAlwaysApproved } from "./approval/store.js";
 import { PermissionGate } from "./permissions/gate.js";
+import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isUnderDir } from "./memory/memory_dir.js";
 import { loadPermissions, mergePermissions, appendRule, appendRuleSync, removeRule, removeRuleSync, enterpriseSettingsPath, extractCliPermissions, type PermissionMode } from "./permissions/settings.js";
 import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./prompt/system_prompt.js";
 import { Session } from "./session/session.js";
 import { createSessionStore, logEvents, findResumable, loadState, listSessions, firstUserExcerpt } from "./session/log.js";
 import { createCacheAuditSink, type CacheAuditSink, formatCacheReport } from "./session/cache_audit.js";
 import { auditEnabled } from "./session/audit_switch.js";
-import { createMemoryAuditSink, type MemoryAuditSink, summarizeMemoryTrace, formatMemoryReport, summarizeReflectTrace, formatReflectReport } from "./memory/memory_audit.js";
 import { createToolAuditSink, type ToolAuditSink, summarizeToolTrace, formatToolReport } from "./tools/tool_audit.js";
 import { createPermAuditSink, type PermAuditSink, summarizePermTrace, formatPermReport } from "./permissions/perm_audit.js";
 import { createSkillAuditSink, type SkillAuditSink, readAllSkillTraces, summarizeSkillTrace, formatSkillReport } from "./skills/skill_audit.js";
@@ -283,11 +271,8 @@ async function main() {
   const continueArgRaw = continueFlagIdx >= 0 ? rawArgs[continueFlagIdx + 1] : undefined;
   const cliResumeId = continueArgRaw && !continueArgRaw.startsWith("-") ? continueArgRaw : undefined;
   const taskFlag = rawArgs.includes("--goal") || rawArgs.includes("--task") || rawArgs.includes("--coordinator"); // --task/--coordinator 为旧别名,均进长任务自主模式(已并入)
-  // 回合末"统一反思器"(反思进展 + 抽/改记忆)默认关闭,--reflect-memory 启动时显式开启才跑。
-  // 启动时定一次、会话全程不变——中途切换会让系统提示词字节变化,废掉整段对话的前缀缓存。
-  const reflectMemoryFlag = rawArgs.includes("--reflect-memory");
   // 轮内"确定性卡住检测"(assessTurn→挑战者/纠偏者 fork)同样默认关闭,--reflect-challenger 才开。
-  // 这是另一套独立机制(不依赖 --reflect-memory),之前一直无条件跑(仅一次性 headless 因
+  // 这是独立机制,之前一直无条件跑(仅一次性 headless 因
   // argvPrompt 而被跳过),交互态/非 TTY 多轮管道下每轮都在算 + 命中阈值就 fork 一次 LLM 调用。
   const reflectChallengerFlag = rawArgs.includes("--reflect-challenger");
   // --eval:评测模式糖,等价于同时 --no-memory --no-skills --no-mcp --no-project-instructions --no-web。
@@ -333,7 +318,7 @@ async function main() {
   const providerIdx = rawArgs.indexOf("--provider");
   const cliProviderRaw = providerIdx >= 0 ? rawArgs[providerIdx + 1] : undefined;
   const cliProvider = (cliProviderRaw === "deepseek" || cliProviderRaw === "volcengine" || cliProviderRaw === "qianfan" || cliProviderRaw === "zhipu" || cliProviderRaw === "anthropic" || cliProviderRaw === "openai") ? cliProviderRaw : undefined;
-  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--obs", "--reflect-memory", "--reflect-challenger", "--progress-advice", "--no-progress-advice", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
+  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--obs", "--reflect-challenger", "--progress-advice", "--no-progress-advice", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
   // 同时把每个 flag 后面的参数值也加进 flags(避免被拼成 prompt)
   if (cliApiKey) flags.add(cliApiKey);
   if (cliProviderRaw) flags.add(cliProviderRaw);
@@ -603,7 +588,7 @@ async function main() {
     // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
-    todoWriteTool, memoryWriteTool, memoryReadTool, skillTool, skillInstallTool, taskSendTool, messageParentTool, agentTool, scheduleTool,
+    todoWriteTool, skillTool, skillInstallTool, taskSendTool, messageParentTool, agentTool, scheduleTool,
     taskWaitTool, taskCreateTool, taskListTool, taskGetTool, taskOutputTool, taskUpdateTool, taskStopTool, notifyUserTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
@@ -666,74 +651,13 @@ async function main() {
     .map((t) => `- ${t.function.name}:${t.function.description}`)
     .join("\n");
 
-  // ---- 记忆读路径(会话启动一次性):迁移旧 JSON → 加载 → 确定性权威验证 → 注入固定前缀 ----
-  const projectMemoryDir = path.join(workspaceRoot, ".dao", "memory");
-  const userMemoryDir = path.join(os.homedir(), ".dao", "memory");
-  // 三层记忆:项目级(本项目事实/进展)、用户级(用户信息+偏好)、知识库(跨项目可复用技术知识 procedural)。
-  const knowledgeMemoryDir = path.join(os.homedir(), ".dao", "knowledge");
+  // ---- 文件记忆(照 Claude Code auto-memory):~/.dao/projects/<git根slug>/memory/ ----
+  // 模型在对话里用普通文件工具写记忆与 MEMORY.md 索引;这里只在构建系统提示时读一次索引(会话内字节稳定)。
   const today = new Date().toISOString().slice(0, 10);
-  // 一次性把旧 memories.json 迁移成 md(已迁移则跳过;目录不存在也容错)。
-  await migrateLegacy(projectMemoryDir, today);
-  await migrateLegacy(userMemoryDir, today);
-  // 衰减 GC:先剪掉死记忆(留存跌破阈值的低价值事实 / 过期且宽限期已过的取代项),
-  // 使它们既不被加载也不被注入。确定性,无 LLM。
-  await gcMemories(projectMemoryDir, today);
-  await gcMemories(userMemoryDir, today);
-  await gcMemories(knowledgeMemoryDir, today);
-  // 启动期合并 pass:【后台非阻塞】——合并本身可能带一次 LLM 调用(几十秒),绝不能 await 在用户能打字之前
-  // (见 20260701 慢启动:knowledge 作用域一次合并把启动卡住)。代价:本会话注入用【合并前】的集合,
-  // 合并结果下个会话生效——只影响真正触发合并的那次(每 3 天/作用域一次,shouldConsolidate 节流),可接受。
-  // 审计:onAudit 直接写 memoryAudit;后台合并在 sink 建好(下方创建)之后才完成,触发时 sink 已就绪。
-  // 并发:maybeConsolidate 内部自载记忆快照;与反思器每回合写入极少撞同一文件,撞了 last-write-wins、下轮自愈。
-  if (!noMemory && !argvPrompt) {
-    const consolModel = getAgentModel(process.env.DAO_CONSOLIDATE_MODEL, cfg.model);
-    const consolNow = Date.now();
-    const consolCommon = {
-      today, now: consolNow, streamChat,
-      config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey }, model: consolModel,
-      onAudit: (e: { scope: string; groups: number; superseded: number; reasons: string[] }) => memoryAudit.consolidated(e),
-    };
-    void (async () => {
-      try {
-        await maybeConsolidate({ ...consolCommon, dir: userMemoryDir, scope: "user" });
-        await maybeConsolidate({ ...consolCommon, dir: knowledgeMemoryDir, scope: "knowledge" });
-        await maybeConsolidate({ ...consolCommon, dir: projectMemoryDir, scope: "project" });
-      } catch { /* 后台合并失败绝不影响会话 */ }
-    })();
-  }
-  // knowledge 层单独加载并【按项目过滤】:只留本项目学到的(origin 命中)或 locked 钉住的通用知识,
-  // 挡掉别的项目学到的领域知识泄进本会话(如 iOS 记忆进 dao-code)。project/user 层不过滤。
-  const projectId = projectIdOf(workspaceRoot);
-  const localMems = await loadAllMemories(projectMemoryDir, userMemoryDir);
-  const knowAll = await loadAllMemories(knowledgeMemoryDir);
-  const knowKept = knowAll.filter((m) => keepKnowledgeForProject(m, projectId));
-  const recallForeign = knowAll.length - knowKept.length; // 被项目过滤挡掉的 knowledge 条数(可观测)
-  const memories = [...localMems, ...knowKept];
-  // 逐条对照 live code 做确定性验证(stale 剔除 / changed 标注 / ok 注入)。
-  const validated: { mem: (typeof memories)[number]; verdict: Verdict }[] = [];
-  for (const mem of memories) {
-    const { verdict } = await validateMemory(mem, workspaceRoot, today);
-    validated.push({ mem, verdict });
-  }
-  // 注入:DAO_NO_MEMORY 禁注入(demo 对照);小 N(<50)全注入整句、跳索引层(召回最简);
-  // 否则两层——高价值整句常驻 + 长尾只给 title 索引(MemoryRead 按需取整句)。
-  // 都在会话开始算定、整会话固定,不刷新、不破前缀缓存。
-  const SMALL_N = 50;
-  const liveCount = validated.filter((v) => v.verdict !== "stale").length;
-  let injectedMems: typeof validated; let indexNames: string[];
-  if (noMemory) {
-    injectedMems = []; indexNames = [];
-  } else if (liveCount < SMALL_N) {
-    injectedMems = selectFullText(validated, today, SMALL_N); indexNames = [];
-  } else {
-    injectedMems = selectFullText(validated, today);
-    indexNames = selectIndexNames(validated, today, injectedMems);
-  }
-  const memoryText = buildMemorySection(injectedMems) + buildIndexSection(indexNames);
-  const recallStale = validated.filter((v) => v.verdict === "stale").length;
-  const recallChanged = validated.filter((v) => v.verdict === "changed").length;
-  const recallTypes: Record<string, number> = {};
-  for (const it of injectedMems) recallTypes[it.mem.type] = (recallTypes[it.mem.type] ?? 0) + 1;
+  const memoryDir = memoryDirFor(workspaceRoot);
+  if (!noMemory) ensureMemoryDir(memoryDir);
+  const memoryIndex = noMemory ? { text: "", truncated: false } : loadMemoryIndex(memoryDir);
+  const underMemoryDir = (abs: string) => !noMemory && isUnderDir(path.resolve(abs), memoryDir);
 
   // B-5 插件多组件:插件除 skills 外还可带 commands/agents/hooks;先加载插件、聚合其组件目录。
   const installedPlugins = await loadPlugins();
@@ -876,14 +800,15 @@ async function main() {
     buildSystemPrompt({
       modelId: cfg.model,
       toolSummaries,
-      memories: memoryText,
+      memoryDir: noMemory ? undefined : memoryDir,
+      memoryIndex: memoryIndex.text,
+      memoryIndexTruncated: memoryIndex.truncated,
       cwd: workspaceRoot,
       platform: process.platform,
       envSnapshot,
       // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
       projectInstructions: noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot), // DAO.md/AGENTS.md/CLAUDE.md + 用户级
       lang,
-      reflectMemoryEnabled: reflectMemoryFlag,
       reflectChallengerEnabled: reflectChallengerFlag,
       interactive: interactiveSession,
     }) + agentTypesSection + skillsSection;
@@ -1046,13 +971,13 @@ async function main() {
     (rule) => { sessionAllow.push(rule); }, // "session"/"always" 本会话生效
     classifyPermission, // auto 模式
     () => session.messages, // 分类器的 transcript 来源:根会话自己的消息(子代理会在 runAgent 里 withModeOverride 换成自己的)
+    () => (noMemory ? undefined : memoryDir), // 记忆目录内编辑与单文件 rm 免审批
   );
 
   const session = new Session(systemPrompt, cfg.model);
   // 缓存审计:根 sink。会话 store 就绪(下方)后赋值;此处先占位 no-op,
   // 让早于 store 定义的闭包(classify/子代理/压缩/蒸馏)能按引用捕获其绑定,运行时已是真 sink。
   let cacheSink: CacheAuditSink = { record() {} };
-  let memoryAudit: MemoryAuditSink = { recalled() {}, wrote() {}, distilled() {}, reflected() {}, corrected() {}, consolidated() {} };
   let toolAudit: ToolAuditSink = { call() {} };
   let permAudit: PermAuditSink = { decided() {} };
   // 技能加载审计:同样占位,store 就绪后赋值。skillRound = 每条用户消息一轮(关联 loaded)。
@@ -1130,7 +1055,6 @@ async function main() {
     } : {}),
     fetchImpl: fetch,
     extractFromPage,
-    today,
     notifyUser: (m: string) => notify("dao", m), // NotifyUser 用;主会话与子代理均可(复用现成的桌面通知)
     setMode: (mode: "normal" | "plan") => {
       session.mode = mode;
@@ -1273,9 +1197,9 @@ async function main() {
   const bindStore = async (store: SessionStore) => {
     activeStore=store;ctx.durableStore=store.durable;ctx.toolScope="root";
     if(store.durable?.state() && ctx.todoWriteRequired)ctx.todoWriteRequired.done=true;
-    setObsSession(store.id);cacheSink=createCacheAuditSink(store.dir);memoryAudit=createMemoryAuditSink(store.dir);
+    setObsSession(store.id);cacheSink=createCacheAuditSink(store.dir);
     toolAudit=createToolAuditSink(store.dir);permAudit=createPermAuditSink(store.dir,getMode);skillSink=createSkillAuditSink(store.dir);
-    ctx.toolAudit=toolAudit;ctx.permAudit=permAudit;ctx.memoryAudit=memoryAudit;
+    ctx.toolAudit=toolAudit;ctx.permAudit=permAudit;
     await recoverBackground(store.durable!,backgroundRuntime,taskManager);
     store.bindBackground?.(()=>backgroundRuntime.checkpoint());
     session.messages=repairToolPairs(session.messages,store.durable!);
@@ -1396,7 +1320,7 @@ async function main() {
   const daoSkillDirs = [path.join(os.homedir(), ".dao", "skills"), path.join(os.homedir(), ".dao", "plugins")];
   const underDaoSkills = (abs: string) => daoSkillDirs.some((d) => abs.startsWith(d.endsWith("/") ? d : d + "/"));
   ctx.approveExternalRead = async (abs: string): Promise<boolean> => {
-    if (yolo || externalReadGranted || underExtra(abs) || underDaoSkills(abs)) return true; // dao skill/插件资源:只读放行
+    if (yolo || externalReadGranted || underExtra(abs) || underDaoSkills(abs) || underMemoryDir(abs)) return true; // dao skill/插件资源只读放行;记忆目录读写都免审批
     if (!inkApprovalPrompt) return false; // 非交互(管道/eval)默认拒绝区外访问
     const decisions = await inkApprovalPrompt([
       { id: "ext", toolName: "读取(工作区外)", capability: "read", summary: `访问工作区外路径:${abs}` },
@@ -1413,7 +1337,7 @@ async function main() {
   };
   // 工作区外【写】授权(对标外部读):yolo / 已授权 / --add-dir 目录直接放行,否则弹审批。
   ctx.approveExternalWrite = async (abs: string): Promise<boolean> => {
-    if (yolo || externalWriteGranted || underExtra(abs)) return true;
+    if (yolo || externalWriteGranted || underExtra(abs) || underMemoryDir(abs)) return true;
     if (!inkApprovalPrompt) return false; // 非交互默认拒绝区外写
     const decisions = await inkApprovalPrompt([
       { id: "extw", toolName: "写入(工作区外)", capability: "write", summary: `写入工作区外路径:${abs}` },
@@ -1557,19 +1481,12 @@ async function main() {
       progressAdvice: progressAdviceFlag, // 进度提醒(noProgress 计数器);仅 headless 默认开,交互式默认关;--no-progress-advice 显式关
       interactive: interactiveSession, // 进度提醒里"卡住了用 AskUserQuestion"这条只在真交互态才建议
       longTask,
-      drainAdvisories: () => pendingReflectAdvisories.splice(0), // 反思器+(暂留)reply 的 advisory
       backgroundRuntime, signal, onBoundary,
       drainMcpNotices: () => mcpChangeQueue.splice(0), // MCP server 状态变化:回合边界回灌,不插进 tool_use/result 中间
       drainEnvNotices: () => envNoticeQueue.splice(0), // 环境探测补充:回合边界回灌(Task 5 新增)
       onCheckpoint,
     }));
     if (outcome.kind !== "completed") return outcome;
-    // 回合末统一反思:记忆 + 方向。自适应节奏;压缩前同步先抢救。argvPrompt(一次性/eval)不跑。
-    if (!argvPrompt) {
-      const compactionImminent = contextTokens() >= CONTEXT_WINDOW * 0.85;
-      if (compactionImminent || REFLECT_SYNC) await maybeReflect({ compactionImminent });
-      else void maybeReflect({ compactionImminent });
-    }
     if (contextTokens() >= CONTEXT_WINDOW * 0.85) {
       write("\n[接近上限,自动压缩…]\n");
       await runCompaction();
@@ -1588,92 +1505,6 @@ async function main() {
     );
     const after = estimateTokens(session.messages);
     return { before, after };
-  };
-
-  // 统一反思器(回合末):一个 fork,既反思进展(advisory,有问题才注入)又抽记忆(含 mergeInto 合并)。
-  // 复用主前缀热缓存(fork:同 tools+思考强度);自适应节奏默认每回合、连续安静回退至多 N。
-  let reflectBusy = false; // 防并发:上次后台反思未完成则跳过本次
-  let cadenceState = initCadence();
-  const pendingReflectAdvisories: string[] = []; // 反思器 advisory(有问题才入队),回合边界 append-only 注入
-  const REFLECT_MAX_INTERVAL = process.env.DAO_REFLECT_EVERY === "1" ? 1 : (Number(process.env.DAO_REFLECT_MAX_INTERVAL) || 3);
-  const NO_MEMORY = noMemory;
-  const REFLECT_SYNC = process.env.DAO_REFLECT_SYNC === "1"; // 测试/demo:反思同步完成再继续(否则后台 void)
-
-  const runReflector = async (): Promise<{ onTrack: boolean; mem: number }> => {
-    if (reflectBusy || NO_MEMORY || !session.messages.some((m) => m.role === "user")) return { onTrack: true, mem: 0 };
-    reflectBusy = true;
-    try {
-      const fork = process.env.DAO_DISTILL_FORK !== "0";
-      const model = fork ? session.model : defaultClassifierModel(classifierContext());
-      const reflectConfig = { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
-      const tools = fork ? apiToolsForMode(registry, session.mode, lang) : undefined;
-      // 只发上次主请求已缓存的前缀(slice 到 lastSentLength)→ 前缀字节一致、命中热缓存。
-      const msgs = fork && session.lastSentLength > 0 ? session.messages.slice(0, session.lastSentLength) : session.messages;
-      const existing = await loadAllMemories(projectMemoryDir, userMemoryDir, knowledgeMemoryDir);
-      // 已有候选(供 mergeInto):有 title 的按 importance 降序【全量】给(标题便宜、可全当合并目标 → 不漏低重要度相关条);
-      // 200 条安全上限防极端;正文只取前 N(见 unified_reflect.buildTail)。
-      const candidates = existing.filter((m) => m.title).sort((a, b) => b.importance - a.importance).slice(0, 200).map((m) => ({ title: m.title!, text: m.text }));
-      const result = await unifiedReflect({
-        streamChat, config: reflectConfig, model, messages: msgs, today,
-        existing: candidates, fork, tools, reasoningEffort: process.env.DAO_REASONING_EFFORT || "max",
-        onUsage: (u) => {
-          session.addUsage(u as never, model);
-          const sysRaw = typeof session.messages[0]?.content === "string" ? (session.messages[0]!.content as string) : "";
-          cacheSink.record({ agent: "distill", depth: 0, turn: 0, model, usage: u as never, sys: sysRaw, tools: JSON.stringify(tools ?? []), tail: "", msgs: JSON.stringify(msgs) });
-        },
-      });
-      // 记忆落盘:mergeInto 感知 → 精确键 upsert(同 name 覆盖即合并增强)。
-      let added = 0, merged = 0;
-      for (const m of result.memories) {
-        const scope = routeScope(reflectMemToCand(m, existing, today).type);
-        // 只给 knowledge 层打 origin(项目标签):user 层全局、project 层已按目录隔离,无需标签。
-        const cand = reflectMemToCand(m, existing, today, scope === "knowledge" ? projectId : undefined);
-        const dir = scope === "knowledge" ? knowledgeMemoryDir : scope === "user" ? userMemoryDir : projectMemoryDir;
-        const res = await upsertMemory(dir, cand, existing);
-        if (res.action === "updated") merged++; else added++;
-      }
-      // 纠错闭环:被实测推翻 → supersede/revise;被实测证实 → touch 续命。dirFor 按 type 路由作用域目录。
-      const dirFor = (t: import("./memory/types.js").MemoryType) => {
-        const sc = routeScope(t);
-        return sc === "knowledge" ? knowledgeMemoryDir : sc === "user" ? userMemoryDir : projectMemoryDir;
-      };
-      const applied = await applyCorrections(result.corrections, existing, dirFor, today);
-      const confirmed = await applyConfirmed(result.confirmed, existing, dirFor, today);
-      for (const c of applied) memoryAudit.corrected({ target: c.target, action: c.action, reason: c.reason });
-      const corrected = applied.length;
-      const advisoryInjected = !!result.advisory;
-      if (result.advisory) pendingReflectAdvisories.push(`[反思]\n${result.advisory}`); // 有问题才注入(append-only)
-      memoryAudit.reflected({ ran: true, onTrack: result.onTrack, advisoryInjected, memAdded: added, memMerged: merged, interval: cadenceState.interval, note: result.note, corrected, confirmed });
-      return { onTrack: result.onTrack, mem: added + merged };
-    } catch (e) {
-      if (process.env.DAO_DEBUG_REFLECT) console.error("[reflect] 失败:", e);
-      return { onTrack: true, mem: 0 };
-    } finally {
-      reflectBusy = false;
-    }
-  };
-
-  // 回合末入口:deepseek 官方 key 不限流,每轮都跑(仅 reflectBusy 防并发);
-  // 其它 provider(volcengine/qianfan/zhipu 等 coding-plan/token-plan,计费敏感)用自适应节奏(连续安静则放慢)。
-  const maybeReflect = async (opts: { compactionImminent: boolean }): Promise<void> => {
-    if (!reflectMemoryFlag || argvPrompt || NO_MEMORY) return; // 默认关闭,--reflect-memory 才跑
-    // deepseek 不限流:跳过 cadence,每轮直接跑(仅用 reflectBusy 防并发堆叠)。
-    // 读 cfg.provider(活值,随 /account 切换更新)而非 resolved.provider(启动时快照,切账户后不再变)。
-    if (cfg.provider === "deepseek") {
-      void runReflector(); // fire-and-forget;reflectBusy 在内部防并发;真实 audit 在 runReflector 内写
-      return;
-    }
-    // 非 deepseek 官方 key(coding-plan/token-plan 计费敏感):自适应 cadence,省钱
-    const tick = tickCadence(cadenceState, REFLECT_MAX_INTERVAL);
-    const run = tick.run || opts.compactionImminent;
-    cadenceState = run ? { ...tick.next, counter: 0 } : tick.next;
-    if (!run) {
-      memoryAudit.reflected({ ran: false, onTrack: true, advisoryInjected: false, memAdded: 0, memMerged: 0, interval: cadenceState.interval });
-      return;
-    }
-    const out = await runReflector();
-    cadenceState = applyOutcome(cadenceState, out.onTrack && out.mem === 0, REFLECT_MAX_INTERVAL);
-    if (process.env.DAO_DEBUG_REFLECT) console.error(`[reflect] ran onTrack=${out.onTrack} mem=${out.mem} interval=${cadenceState.interval}`);
   };
 
   // 反思层 fork:同模型(命中主对话热缓存)对进展做精简复核,返回结论(由 loop 作 advisory 注入参考)。
@@ -1714,11 +1545,10 @@ async function main() {
       await bindStore(store);
       setObsSession(store.id);
       cacheSink = createCacheAuditSink(store.dir);
-      memoryAudit = createMemoryAuditSink(store.dir);
       toolAudit = createToolAuditSink(store.dir);
       permAudit = createPermAuditSink(store.dir, getMode);
       skillSink = createSkillAuditSink(store.dir);
-      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit; ctx.memoryAudit = memoryAudit;
+      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
       // hook 钩子:SessionStart 注入 + UserPromptSubmit 裁决 + SessionEnd(与交互态同等防护;对齐 CC——headless `-p` 一次性运行同样触发 SessionEnd)。
       await injectSessionStart();
       const up = await gateUserPrompt(argvPrompt);
@@ -1801,11 +1631,9 @@ async function main() {
       setObsSession(store.id); // obs:让 turn span 带上 session id,trace 可按 session 分组/查找
       // 缓存审计:主+子+fork+后台+三工具调用全写进 store.dir/cache.jsonl(常驻静默;DAO_CACHE_AUDIT=0 关)。
       cacheSink = createCacheAuditSink(store.dir);
-      memoryAudit = createMemoryAuditSink(store.dir);
       toolAudit = createToolAuditSink(store.dir);
       permAudit = createPermAuditSink(store.dir, getMode);
-      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit; ctx.memoryAudit = memoryAudit;
-      memoryAudit.recalled(injectedMems.length, recallStale, recallChanged, recallTypes, recallForeign);
+      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
       try {
         if (auditEnabled(process.env, "SKILL")) {
           writeFileSync(path.join(store.dir, "skills-catalog.json"),
@@ -1873,7 +1701,6 @@ async function main() {
             progressAdvice: progressAdviceFlag, // 进度提醒(noProgress 计数器);仅 headless 默认开,交互式默认关;--no-progress-advice 显式关
             interactive: interactiveSession, // 进度提醒里"卡住了用 AskUserQuestion"这条只在真交互态才建议
             longTask,
-            drainAdvisories: () => pendingReflectAdvisories.splice(0), // 反思器+(暂留)reply 的 advisory
             drainMcpNotices: () => mcpChangeQueue.splice(0), // MCP server 状态变化:回合边界回灌,不插进 tool_use/result 中间
             drainEnvNotices: () => envNoticeQueue.splice(0), // 环境探测补充:回合边界回灌(Task 5 新增)
             backgroundRuntime, onBoundary: boundary,
@@ -1886,12 +1713,6 @@ async function main() {
           }));
           if (outcome.kind !== "completed") return outcome;
           store.append({ t: "turn_end" });
-          // 回合末统一反思:记忆 + 方向。自适应节奏;压缩前同步先抢救。
-          {
-            const compactionImminent = contextTokens() >= CONTEXT_WINDOW * 0.85;
-            if (compactionImminent || REFLECT_SYNC) await maybeReflect({ compactionImminent });
-            else void maybeReflect({ compactionImminent });
-          }
           if (contextTokens() >= CONTEXT_WINDOW * 0.85) {
             const before = session.messages.length;
             uiEvents.notice("[接近上限,自动压缩…]");
@@ -2096,24 +1917,10 @@ async function main() {
             return { handled: true, output: "dao doctor:\n" + checks.map((c) => "  " + c).join("\n") };
           }
           if (name === "memory") {
-            const tiers: [string, string][] = [["用户", userMemoryDir], ["知识", knowledgeMemoryDir], ["项目", projectMemoryDir]];
-            const rest = line.trim().split(/\s+/).slice(1);
-            const today = new Date().toISOString().slice(0, 10);
-            if (rest[0] === "delete" || rest[0] === "rm" || rest[0] === "forget") {
-              const targets = rest.slice(1);
-              if (!targets.length) return { handled: true, output: "用法:/memory delete <名> [名…](名见 /memory 审核报告)" };
-              const done: string[] = [], miss: string[] = [];
-              for (const t of targets) {
-                let hit = false;
-                for (const [, dir] of tiers) {
-                  const fp = path.join(dir, `${t}.md`);
-                  try { rmSync(fp); hit = true; break; } catch { /* 该层没有 */ }
-                }
-                (hit ? done : miss).push(t);
-              }
-              return { handled: true, output: `${done.length ? `已删除:${done.join(", ")}` : ""}${miss.length ? `\n未找到:${miss.join(", ")}` : ""}`.trim() || "无操作" };
-            }
-            return { handled: true, output: formatAudit(gatherAudit(tiers, today), today) };
+            if (noMemory) return { handled: true, output: "记忆已关闭(--no-memory / --eval)" };
+            let idx = "";
+            try { idx = readFileSync(path.join(memoryDir, "MEMORY.md"), "utf8").trim(); } catch { /* 无索引 */ }
+            return { handled: true, output: `记忆目录:${memoryDir}\n\n${idx || "(暂无)"}` };
           }
           if (name === "permissions") {
             const r = getRules();
@@ -2137,8 +1944,8 @@ async function main() {
             const sub = parts[1];
             const id = parts[2];
             const dir = id ? path.join(sessionsDir, id) : store.dir;
-            const valid = ["memory", "reflect", "tools", "perms", "cache", "skills", "all"];
-            if (!sub || !valid.includes(sub)) return { handled: true, output: `用法:/audit <memory|reflect|tools|perms|cache|skills|all> [会话id]\n默认审当前会话(${store.id})。` };
+            const valid = ["tools", "perms", "cache", "skills", "all"];
+            if (!sub || !valid.includes(sub)) return { handled: true, output: `用法:/audit <tools|perms|cache|skills|all> [会话id]\n默认审当前会话(${store.id})。` };
             const readJsonl = (file: string): Record<string, unknown>[] => {
               try {
                 return readFileSync(path.join(dir, file), "utf8").trim().split("\n").filter(Boolean)
@@ -2147,8 +1954,6 @@ async function main() {
             };
             const sections: string[] = [];
             const want = (k: string) => sub === "all" || sub === k;
-            if (want("memory")) sections.push(formatMemoryReport(summarizeMemoryTrace(readJsonl("memory-trace.jsonl") as never)));
-            if (want("reflect")) sections.push(formatReflectReport(summarizeReflectTrace(readJsonl("memory-trace.jsonl") as never)));
             if (want("tools")) sections.push(formatToolReport(summarizeToolTrace(readJsonl("tool-trace.jsonl") as never)));
             if (want("perms")) sections.push(formatPermReport(summarizePermTrace(readJsonl("perm-trace.jsonl") as never)));
             if (want("cache")) sections.push(formatCacheReport(readJsonl("cache.jsonl") as never));
@@ -2614,10 +2419,9 @@ async function main() {
       exitSessionId = store.id;
       setObsSession(store.id); // obs:session id 注入(同交互路径)
       cacheSink = createCacheAuditSink(store.dir);
-      memoryAudit = createMemoryAuditSink(store.dir);
       toolAudit = createToolAuditSink(store.dir);
       permAudit = createPermAuditSink(store.dir, getMode);
-      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit; ctx.memoryAudit = memoryAudit;
+      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
       const readLine = async (): Promise<string | null> => {
         // 托管模式由桥接接收输入,面板重启不会结束当前 Agent。
         if (process.env.DAO_DECK_MANAGED === "1") return await new Promise<null>((resolve) => {
@@ -2680,7 +2484,6 @@ async function main() {
     }
     if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
     if (exitSessionId) write(`会话 ${exitSessionId} · 续写:dao -c ${exitSessionId}(或省略 id 续写最近一个)或启动后 /resume ${exitSessionId}\n`);
-    // 退出【不再】蒸馏:记忆已在各热回合边界增量捕获;退出时缓存已凉,全量蒸只会撞冷缓存全价。
   } finally {
     deck?.close();
     activeScheduler?.close();
@@ -2693,8 +2496,8 @@ async function main() {
   }
 }
 
-// 收尾后显式退出:distill 的 flash HTTP keep-alive socket 等滞留 handle 会让 Node 排不空事件循环、
-// 不自然退出(看起来卡在"✓ 记忆无需更新"那行)。要紧的 await(distill/upsert/mcp.close)都已在 main 内完成。
+// 收尾后显式退出:HTTP keep-alive socket 等滞留 handle 会让 Node 排不空事件循环、不自然退出。
+// 要紧的 await(mcp.close 等)都已在 main 内完成。
 (process.argv[2] === "--dao-shell-runner" && process.argv[3] ? runShellRunner(process.argv[3]) : main()).then(
   async () => { await flushObs(); process.exit(0); },
   (err) => {

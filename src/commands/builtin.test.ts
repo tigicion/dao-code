@@ -5,11 +5,9 @@ describe("runBuiltinCommand", () => {
   it("simplify → 质量清理 prompt", () => {
     expect(runBuiltinCommand("simplify", "")?.prompt).toContain("质量清理");
   });
-  it("remember 无参 → 用法;有参 → 含事实 + MemoryWrite", () => {
+  it("remember 无参 → 用法;有参 → 记住:<事实>", () => {
     expect(runBuiltinCommand("remember", "")?.output).toContain("用法");
-    const r = runBuiltinCommand("remember", "用户偏好简洁");
-    expect(r?.prompt).toContain("MemoryWrite");
-    expect(r?.prompt).toContain("用户偏好简洁");
+    expect(runBuiltinCommand("remember", "foo")?.prompt).toBe("记住:foo");
   });
   it("debug-session → 读 .dao/sessions,带问题描述", () => {
     const r = runBuiltinCommand("debug-session", "卡死了");

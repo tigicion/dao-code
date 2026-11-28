@@ -101,7 +101,7 @@ const VERB: Record<string, string> = {
   Read: "ui.verb.readFile", ListDir: "ui.verb.listDir", Grep: "ui.verb.grepFiles", Glob: "ui.verb.fileSearch",
   Bash: "ui.verb.execShell", BashOutput: "ui.verb.execPoll", KillShell: "ui.verb.execKill",
   Write: "ui.verb.writeFile", Edit: "ui.verb.editFile", MultiEdit: "ui.verb.multiEdit", NotebookEdit: "ui.verb.notebookEdit", WebSearch: "ui.verb.webSearch",
-  WebFetch: "ui.verb.fetchUrl", MemoryWrite: "ui.verb.memoryWrite", TodoWrite: "ui.verb.todoWrite", AskUserQuestion: "ui.verb.askUser", agent: "ui.verb.agent",
+  WebFetch: "ui.verb.fetchUrl", TodoWrite: "ui.verb.todoWrite", AskUserQuestion: "ui.verb.askUser", agent: "ui.verb.agent",
 };
 const toolVerb = (name: string): string => (VERB[name] ? t(VERB[name]!) : name);
 
@@ -125,7 +125,6 @@ function activityLabel(name: string, argsJson: string): string {
     case "NotebookEdit": return `${toolVerb(name)} ${s(a.path)} #${typeof a.cell_index === "number" ? a.cell_index : "?"}`;
     case "WebSearch": return `${toolVerb(name)} ${q(a.query)}`;
     case "WebFetch": return `${toolVerb(name)} ${s(a.url)}`;
-    case "MemoryWrite": return `${toolVerb(name)} ${s(a.text).slice(0, 50)}`;
     case "TodoWrite": return t("ui.tool.todoWrite");
     case "AskUserQuestion": return toolVerb(name);
     case "Agent": return Array.isArray(a.tasks) ? t("ui.tool.agentParallel", a.tasks.length) : t("ui.tool.agentOne", s(a.task).slice(0, 50));

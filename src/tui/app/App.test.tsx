@@ -240,7 +240,7 @@ describe("App", () => {
     await delay();
     const f = lastFrame()!;
     expect(f).toContain("/memory");
-    expect(f).toContain("跨会话记忆"); // 简介(/memory 的描述)在右侧
+    expect(f).toContain("查看记忆目录与索引"); // 简介(/memory 的描述)在右侧
   });
 
   it("skill 工具:加载成功显示 Skill(name) + 已加载技能", async () => {

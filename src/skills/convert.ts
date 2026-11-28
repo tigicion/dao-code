@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { isForeignSkill } from "./adapt.js";
-import { contentHash } from "../memory/hash.js";
+import { contentHash } from "./hash.js";
 
 // 外来技能正文 → DAO 适配。检测为他者所写时,用辅助模型一次性按【用途】重写工具名(无翻译字典),
 // 目标词表是 dao 自己的工具注册表;按源 hash 缓存到磁盘(一个技能版本只转一次);
