@@ -26,23 +26,11 @@ describe("buildSystemPrompt (zh)", () => {
   });
 
 
-  it("reflectMemoryEnabled/reflectChallengerEnabled 默认都关闭 → 整段审视/反思提醒都不出现", () => {
+  it("reflectChallengerEnabled 默认关闭 → 整段审视/反思提醒都不出现", () => {
     expect(prompt).not.toContain("[审视者]");
     expect(prompt).not.toContain("[纠偏者]");
     expect(prompt).not.toContain("[反思]");
     expect(prompt).not.toContain("审视与反思提醒"); // 两个开关都关时,整段标题+正文都被去掉
-  });
-
-  it("reflectMemoryEnabled:true(单开)→ 只提 [反思],不提审视者/纠偏者", () => {
-    const p = buildSystemPrompt({
-      modelId: "deepseek-v4-pro",
-      toolSummaries: "- Read:读文件",
-      reflectMemoryEnabled: true,
-    });
-    expect(p).toContain("[反思]");
-    expect(p).not.toContain("[审视者]");
-    expect(p).not.toContain("[纠偏者]");
-    expect(p).toMatch(/不得默默忽略|看到即停|停下来显式处理/);
   });
 
   it("reflectChallengerEnabled:true(单开)→ 只提审视者/纠偏者,不提 [反思]", () => {
@@ -54,18 +42,6 @@ describe("buildSystemPrompt (zh)", () => {
     expect(p).toContain("[审视者]");
     expect(p).toContain("[纠偏者]");
     expect(p).not.toContain("[反思]");
-  });
-
-  it("两个都开 → 三个 tag 都出现", () => {
-    const p = buildSystemPrompt({
-      modelId: "deepseek-v4-pro",
-      toolSummaries: "- Read:读文件",
-      reflectMemoryEnabled: true,
-      reflectChallengerEnabled: true,
-    });
-    expect(p).toContain("[审视者]");
-    expect(p).toContain("[反思]");
-    expect(p).toContain("[纠偏者]");
   });
 
   it("项目指令注入到独立段落", () => {
@@ -87,19 +63,36 @@ describe("buildSystemPrompt (zh)", () => {
     expect(p2).toContain("(无)");
   });
 
-  it("injects memories when provided", () => {
-    const p = buildSystemPrompt({
-      modelId: "m",
-      toolSummaries: "- a:b",
-      memories: "- 用户偏好 TypeScript\n- 本项目用 vitest",
-    });
-    expect(p).toContain("用户偏好 TypeScript");
-    expect(p).toContain("本项目用 vitest");
+  const MEM = "/h/.dao/projects/-x/memory";
+  it("记忆段包含目录与索引", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", memoryDir: MEM, memoryIndex: "- [A](a.md) — hook" });
+    expect(p).toContain("`" + MEM + "`");
+    expect(p).toContain("- [A](a.md) — hook");
+    expect(p).toContain("type: user | feedback | project | reference");
+    expect(p).toContain("用 `rm <文件绝对路径>` 删掉对应文件");
+    expect(p).not.toMatch(/\{[a-z_]+\}/);
   });
 
-  it("shows (暂无) when no memories", () => {
-    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b" });
+  it("空索引显示 (暂无)", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", memoryDir: MEM, memoryIndex: "" });
     expect(p).toContain("(暂无)");
+  });
+
+  it("索引截断提示", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", memoryDir: MEM, memoryIndex: "- x", memoryIndexTruncated: true });
+    expect(p).toContain(`(索引过长已截断,完整内容见 ${MEM}/MEMORY.md)`);
+  });
+
+  it("无 memoryDir 不出现记忆段", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b" });
+    expect(p).not.toContain("# 记忆\n");
+    expect(p).not.toContain("MEMORY.md");
+  });
+
+  it("旧记忆机制内容已删,/skillify 建议仍在", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", memoryDir: MEM, memoryIndex: "" });
+    for (const s of ["MemoryWrite", "MemoryRead", "捕获经验", "[反思]"]) expect(p).not.toContain(s);
+    expect(p).toContain("/skillify");
   });
 
   it("injects env snapshot when provided", () => {
@@ -175,7 +168,6 @@ describe("buildSystemPrompt (en)", () => {
     expect(prompt).toContain("# Honesty");
     expect(prompt).toContain("# Project Instructions");
     expect(prompt).toContain("# Tools");
-    expect(prompt).toContain("# Memory");
   });
 
 
@@ -184,17 +176,6 @@ describe("buildSystemPrompt (en)", () => {
     expect(prompt).not.toContain("[纠偏者]");
     expect(prompt).not.toContain("[反思]");
     expect(prompt).not.toContain("Advisory & Reflection Reminders");
-  });
-
-  it("reflectMemoryEnabled:true(单开)→ 提示词里补上 [反思],不提审视者/纠偏者", () => {
-    const p = buildSystemPrompt({
-      modelId: "deepseek-v4-pro",
-      toolSummaries: "- Read:Reads a text file",
-      lang: "en",
-      reflectMemoryEnabled: true,
-    });
-    expect(p).toContain("[反思]");
-    expect(p).not.toContain("[审视者]");
   });
 
   it("reflectChallengerEnabled:true(单开)→ 提示词里补上审视者/纠偏者,不提 [反思]", () => {
@@ -225,20 +206,33 @@ describe("buildSystemPrompt (en)", () => {
     expect(p2).not.toContain("(无)");
   });
 
-  it("injects memories when provided", () => {
-    const p = buildSystemPrompt({
-      modelId: "m",
-      toolSummaries: "- a:b",
-      memories: "- User prefers TypeScript\n- Uses vitest",
-      lang: "en",
-    });
-    expect(p).toContain("User prefers TypeScript");
-    expect(p).toContain("Uses vitest");
+  const MEM = "/h/.dao/projects/-x/memory";
+  it("memory section contains dir and index (en)", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en", memoryDir: MEM, memoryIndex: "- [A](a.md) — hook" });
+    expect(p).toContain("`" + MEM + "`");
+    expect(p).toContain("- [A](a.md) — hook");
+    expect(p).toContain("MEMORY.md");
+    expect(p).toContain("type: user | feedback | project | reference");
+    expect(p).not.toContain("MemoryWrite");
+    expect(p).not.toContain("MemoryRead");
+    expect(p).toContain("/skillify");
   });
 
-  it("shows (none yet) when no memories", () => {
-    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en" });
+  it("shows (none yet) for empty index (en)", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en", memoryDir: MEM, memoryIndex: "" });
     expect(p).toContain("(none yet)");
+  });
+
+  it("truncation note (en)", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en", memoryDir: MEM, memoryIndex: "- x", memoryIndexTruncated: true });
+    expect(p).toContain(`${MEM}/MEMORY.md`);
+    expect(p).toMatch(/truncated/i);
+  });
+
+  it("no memoryDir → no memory section (en)", () => {
+    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en" });
+    expect(p).not.toContain("# Memory\n");
+    expect(p).not.toContain("MEMORY.md");
   });
 
   it("defaults to zh when lang is omitted", () => {
