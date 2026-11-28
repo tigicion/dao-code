@@ -5,11 +5,29 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// 从 start 向上找含 .git(目录或文件——worktree 的 .git 是文件)的目录;到根仍无返回 null。
+// linked worktree 的 .git 是文件("gitdir: <主仓库>/.git/worktrees/<名>"),该目录下 commondir
+// 指向主仓库的 .git;取其父目录 = 主仓库根,使 worktree 与主仓库共用一份记忆。解析不了返回 null。
+function mainRepoOfWorktree(dotGitFile: string): string | null {
+  try {
+    const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGitFile, "utf8"));
+    if (!m) return null;
+    const gitdir = path.resolve(path.dirname(dotGitFile), m[1]!.trim());
+    const common = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").trim();
+    return path.dirname(path.resolve(gitdir, common));
+  } catch {
+    return null;
+  }
+}
+
+// 从 start 向上找含 .git 的目录;worktree(.git 是文件)解析到主仓库根;到根仍无返回 null。
 export function findGitRoot(start: string): string | null {
   let dir = path.resolve(start);
   for (;;) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    const dotGit = path.join(dir, ".git");
+    if (fs.existsSync(dotGit)) {
+      if (fs.statSync(dotGit).isFile()) return mainRepoOfWorktree(dotGit) ?? dir;
+      return dir;
+    }
     const parent = path.dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -48,4 +66,32 @@ export function isUnderDir(abs: string, dir: string): boolean {
   const a = path.resolve(abs);
   const d = path.resolve(dir);
   return a.startsWith(d.endsWith(path.sep) ? d : d + path.sep);
+}
+
+// 按真实路径判断 abs 是否严格位于 dir 之下(防符号链接逃逸):先过字符串判断;
+// 目标已存在 → 不能是符号链接,且 realpath 在 realpath(dir) 之下;
+// 目标不存在 → 取最近的已存在祖先 realpath 后拼回剩余部分再判断。任何异常返回 false。
+export function isRealUnderDir(abs: string, dir: string): boolean {
+  if (!isUnderDir(abs, dir)) return false;
+  try {
+    const realDir = fs.realpathSync(dir);
+    const target = path.resolve(abs);
+    let st: fs.Stats | null = null;
+    try { st = fs.lstatSync(target); } catch { /* 不存在 */ }
+    if (st) {
+      if (st.isSymbolicLink()) return false;
+      return isUnderDir(fs.realpathSync(target), realDir);
+    }
+    let ancestor = path.dirname(target);
+    const rest: string[] = [path.basename(target)];
+    while (!fs.existsSync(ancestor)) {
+      rest.unshift(path.basename(ancestor));
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return false;
+      ancestor = parent;
+    }
+    return isUnderDir(path.join(fs.realpathSync(ancestor), ...rest), realDir);
+  } catch {
+    return false;
+  }
 }

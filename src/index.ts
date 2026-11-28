@@ -106,10 +106,11 @@ import type { ApprovalGate } from "./approval/types.js";
 import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
 import { loadAlwaysApproved, appendAlwaysApproved } from "./approval/store.js";
 import { PermissionGate } from "./permissions/gate.js";
-import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isUnderDir } from "./memory/memory_dir.js";
+import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isRealUnderDir } from "./memory/memory_dir.js";
 import { loadPermissions, mergePermissions, appendRule, appendRuleSync, removeRule, removeRuleSync, enterpriseSettingsPath, extractCliPermissions, type PermissionMode } from "./permissions/settings.js";
 import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./prompt/system_prompt.js";
 import { Session } from "./session/session.js";
+import { withCurrentSystemPrompt } from "./session/resume_prompt.js";
 import { createSessionStore, logEvents, findResumable, loadState, listSessions, firstUserExcerpt } from "./session/log.js";
 import { createCacheAuditSink, type CacheAuditSink, formatCacheReport } from "./session/cache_audit.js";
 import { auditEnabled } from "./session/audit_switch.js";
@@ -657,7 +658,7 @@ async function main() {
   const memoryDir = memoryDirFor(workspaceRoot);
   if (!noMemory) ensureMemoryDir(memoryDir);
   const memoryIndex = noMemory ? { text: "", truncated: false } : loadMemoryIndex(memoryDir);
-  const underMemoryDir = (abs: string) => !noMemory && isUnderDir(path.resolve(abs), memoryDir);
+  const underMemoryDir = (abs: string) => !noMemory && isRealUnderDir(path.resolve(abs), memoryDir); // 真实路径判断,防符号链接逃逸
 
   // B-5 插件多组件:插件除 skills 外还可带 commands/agents/hooks;先加载插件、聚合其组件目录。
   const installedPlugins = await loadPlugins();
@@ -1540,7 +1541,7 @@ async function main() {
       // eval 只能拿到 stdout 文本,补上后 evals/run.mjs 才能把它跟 pass/fail 一起归档供事后分析。
       const sessionsDir = path.join(workspaceRoot, ".dao", "sessions");
       const previous = continueFlag ? (cliResumeId ? loadState(sessionsDir,cliResumeId) : findResumable(sessionsDir,workspaceRoot)) : null;
-      if(previous) { session.messages=previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages); session.setModel(previous.model); session.mode=previous.mode;Object.assign(session.usage,previous.usage); }
+      if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model); session.mode=previous.mode;Object.assign(session.usage,previous.usage); }
       const store = createSessionStore(sessionsDir,previous?.id,{cwd:workspaceRoot,durable:true});
       await bindStore(store);
       setObsSession(store.id);
@@ -1606,7 +1607,7 @@ async function main() {
           // 清洗一遍再装载:防止磁盘上的旧历史里混进过半截/非法 JSON 的 tool_call(真实撞见过——
           // 一个跑着旧代码、迟迟没重启的进程把这类坏消息存进了 state.json,续写时原样加载回来,
           // 下一轮请求又会撞上同一个 400 Invalid request body)。
-          session.messages = prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages);
+          session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
           if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
           session.setModel(prev.model);
           session.mode = prev.mode;
@@ -1976,7 +1977,7 @@ async function main() {
             const next=createSessionStore(sessionsDir,id,{cwd:workspaceRoot,durable:true});
             processManager.detach(); taskManager.clearRestored();
             scheduler.reset(); store.close?.(); store=next;
-            session.messages=st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages);
+            session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
             session.setModel(st.model);session.mode=st.mode;Object.assign(session.usage,st.usage);sessionTitle=st.title;
             taskTitle = st.taskTitle ?? firstUserExcerpt(st.messages);
             await bindStore(store); exitSessionId=store.id;setObsSession(store.id);
@@ -2400,7 +2401,7 @@ async function main() {
           // 清洗一遍再装载:防止磁盘上的旧历史里混进过半截/非法 JSON 的 tool_call(真实撞见过——
           // 一个跑着旧代码、迟迟没重启的进程把这类坏消息存进了 state.json,续写时原样加载回来,
           // 下一轮请求又会撞上同一个 400 Invalid request body)。
-          session.messages = prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages);
+          session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
           if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
           session.setModel(prev.model);
           session.mode = prev.mode;
@@ -2467,7 +2468,7 @@ async function main() {
           persistRepl();
           const next=createSessionStore(sessionsDir,id,{cwd:workspaceRoot,durable:true});
           processManager.detach();taskManager.clearRestored();scheduler.reset();store.close?.();store=next;
-          session.messages=st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages);
+          session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
           session.setModel(st.model);session.mode=st.mode;Object.assign(session.usage,st.usage);
           await bindStore(store);exitSessionId=store.id;setObsSession(store.id);persistRepl();scheduler.recover();
           return {handled:true,output:`已恢复会话 ${id}。`};

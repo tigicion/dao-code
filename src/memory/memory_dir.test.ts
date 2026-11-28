@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findGitRoot, memoryDirFor, loadMemoryIndex, isUnderDir, ensureMemoryDir } from "./memory_dir.js";
+import { findGitRoot, memoryDirFor, loadMemoryIndex, isUnderDir, isRealUnderDir, ensureMemoryDir } from "./memory_dir.js";
 
 function tmp(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "memdir-")));
@@ -28,11 +28,24 @@ describe("memoryDirFor", () => {
 });
 
 describe("findGitRoot", () => {
-  it("识别 .git 文件(worktree)", () => {
+  it("linked worktree 解析到主仓库根(共用一份记忆)", () => {
+    const root = tmp();
+    const main = path.join(root, "repo");
+    const wt = path.join(root, "repo-wt");
+    const gitdir = path.join(main, ".git", "worktrees", "wt");
+    fs.mkdirSync(gitdir, { recursive: true });
+    fs.writeFileSync(path.join(gitdir, "commondir"), "../..\n");
+    fs.mkdirSync(path.join(wt, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${gitdir}\n`);
+    expect(findGitRoot(path.join(wt, "sub"))).toBe(main);
+    const home = tmp();
+    expect(memoryDirFor(wt, home)).toBe(memoryDirFor(main, home));
+  });
+
+  it(".git 文件无法解析时退回该目录", () => {
     const repo = tmp();
-    fs.writeFileSync(path.join(repo, ".git"), "gitdir: /elsewhere\n");
-    fs.mkdirSync(path.join(repo, "sub"));
-    expect(findGitRoot(path.join(repo, "sub"))).toBe(repo);
+    fs.writeFileSync(path.join(repo, ".git"), "gitdir: /nonexistent/x\n");
+    expect(findGitRoot(repo)).toBe(repo);
   });
 
   it("找不到返回 null", () => {
@@ -76,5 +89,25 @@ describe("ensureMemoryDir", () => {
     const d = path.join(tmp(), "a", "b");
     ensureMemoryDir(d);
     expect(fs.statSync(d).isDirectory()).toBe(true);
+  });
+});
+
+describe("isRealUnderDir", () => {
+  it("按真实路径判断,符号链接逃逸为 false", () => {
+    const root = tmp();
+    const mem = path.join(root, "mem");
+    fs.mkdirSync(mem);
+    fs.writeFileSync(path.join(mem, "a.md"), "x");
+    fs.writeFileSync(path.join(root, "out.md"), "y");
+    fs.symlinkSync("../out.md", path.join(mem, "link.md"));
+    fs.mkdirSync(path.join(root, "outdir"));
+    fs.symlinkSync("../outdir", path.join(mem, "sub"));
+    expect(isRealUnderDir(path.join(mem, "a.md"), mem)).toBe(true);
+    expect(isRealUnderDir(path.join(mem, "new.md"), mem)).toBe(true);
+    expect(isRealUnderDir(path.join(mem, "x", "y.md"), mem)).toBe(true);
+    expect(isRealUnderDir(path.join(mem, "link.md"), mem)).toBe(false);
+    expect(isRealUnderDir(path.join(mem, "sub", "z.md"), mem)).toBe(false);
+    expect(isRealUnderDir(mem, mem)).toBe(false);
+    expect(isRealUnderDir(path.join(root, "out.md"), mem)).toBe(false);
   });
 });

@@ -4,14 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { toCcIdentity } from "./identity.js";
-import { isUnderDir } from "../memory/memory_dir.js";
+import { isUnderDir, isRealUnderDir } from "../memory/memory_dir.js";
 
 // Edit/Write/NotebookEdit 的目标是记忆目录内的绝对路径。
 export function isMemoryDirEdit(toolName: string, argsJson: string, memoryDir: string): boolean {
   const id = toCcIdentity(toolName, argsJson);
   if (!id || (id.ccTool !== "Edit" && id.ccTool !== "Write")) return false;
   if (!path.isAbsolute(id.value)) return false;
-  return isUnderDir(id.value, memoryDir);
+  return isRealUnderDir(id.value, memoryDir); // 防记忆目录内的符号链接把写入引到区外
 }
 
 const UNSAFE_ARG = /[*?[\]{}$`]/;

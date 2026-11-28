@@ -15,6 +15,8 @@ beforeAll(() => {
   fs.writeFileSync(a, "x");
   fs.writeFileSync(out, "y");
   fs.symlinkSync("../out.md", path.join(mem, "link.md"));
+  fs.mkdirSync(path.join(root, "outdir"));
+  fs.symlinkSync("../outdir", path.join(mem, "sublink"));
 });
 
 describe("isMemoryDirRm 放行", () => {
@@ -57,5 +59,10 @@ describe("isMemoryDirEdit", () => {
     expect(isMemoryDirEdit("Write", JSON.stringify({ path: `${mem}/../out.md` }), mem)).toBe(false);
     expect(isMemoryDirEdit("Write", JSON.stringify({ path: "new.md" }), mem)).toBe(false);
     expect(isMemoryDirEdit("Read", JSON.stringify({ path: a }), mem)).toBe(false);
+  });
+  it("符号链接逃逸不放行,新建子目录内文件放行", () => {
+    expect(isMemoryDirEdit("Write", JSON.stringify({ path: path.join(mem, "link.md") }), mem)).toBe(false);
+    expect(isMemoryDirEdit("Write", JSON.stringify({ path: path.join(mem, "sublink", "x.md") }), mem)).toBe(false);
+    expect(isMemoryDirEdit("Write", JSON.stringify({ path: path.join(mem, "newdir", "x.md") }), mem)).toBe(true);
   });
 });

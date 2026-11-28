@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { decide, decideAsync } from "./engine.js";
 import { emptyPermissions } from "./settings.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 const base = { rules: emptyPermissions() };
 const rm = '{"command":"rm -rf /"}';
@@ -207,7 +210,7 @@ describe("decide - auto 模式 dangerousPatterns 降级", () => {
 });
 
 describe("decide — 记忆目录免审批", () => {
-  const memDir = "/tmp/dao-engine-mem-test";
+  const memDir = mkdtempSync(path.join(tmpdir(), "dao-engine-mem-"));
   const w = JSON.stringify({ path: `${memDir}/x.md` });
   it("default 模式 Write 记忆目录 → allow;不带 memoryDir → ask", () => {
     expect(decide({ toolName: "Write", argsJson: w, capability: "write", mode: "default", memoryDir: memDir, ...base })).toBe("allow");
@@ -221,9 +224,7 @@ describe("decide — 记忆目录免审批", () => {
     expect(decide({ toolName: "Write", argsJson: w, capability: "write", mode: "default", memoryDir: memDir, rules })).toBe("deny");
   });
   it("default 模式 Bash rm 记忆文件 → decideAsync allow", async () => {
-    const fs = await import("node:fs");
-    fs.mkdirSync(memDir, { recursive: true });
-    fs.writeFileSync(`${memDir}/x.md`, "x");
+    writeFileSync(`${memDir}/x.md`, "x");
     const args = JSON.stringify({ command: `rm ${memDir}/x.md` });
     expect(await decideAsync({ toolName: "Bash", argsJson: args, capability: "exec", mode: "default", memoryDir: memDir, ...base })).toBe("allow");
     expect(await decideAsync({ toolName: "Bash", argsJson: args, capability: "exec", mode: "auto", memoryDir: memDir, ...base })).toBe("allow");
