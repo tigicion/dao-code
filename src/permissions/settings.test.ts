@@ -1,179 +1,81 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { promises as fs } from "node:fs";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseSettings, mergePermissions, loadPermissions, emptyPermissions, enterpriseSettingsPath, extractCliPermissions, removeRule } from "./settings.js";
+import {
+  parseSettings, parseMode, extractCliPermissions, mergePermissions,
+  appendPermissionSync, removePermissionSync, loadPermissions, emptyPermissions,
+} from "./settings.js";
 
 describe("parseSettings", () => {
-  it("提取 permissions 块的各字段", () => {
-    const raw = JSON.stringify({
-      permissions: {
-        allow: ["Bash(npm run test:*)"],
-        ask: ["Edit(src/**)"],
-        deny: ["Read(.env)"],
-        additionalDirectories: ["/tmp/x"],
-        defaultMode: "auto",
-      },
-    });
-    expect(parseSettings(raw)).toEqual({
-      allow: ["Bash(npm run test:*)"],
-      ask: ["Edit(src/**)"],
-      deny: ["Read(.env)"],
-      additionalDirectories: ["/tmp/x"],
-      defaultMode: "auto",
-    });
+  it("只取 allow / additionalDirectories / defaultMode", () => {
+    const c = parseSettings(JSON.stringify({ permissions: { allow: ["mcp__a"], additionalDirectories: ["../x"], defaultMode: "bypassPermissions" } }));
+    expect(c).toEqual({ allow: ["mcp__a"], additionalDirectories: ["../x"], defaultMode: "bypassPermissions", legacy: [] });
   });
-  it("缺 permissions / 损坏 JSON → 空配置", () => {
-    expect(parseSettings("{}")).toEqual(emptyPermissions());
-    expect(parseSettings("{bad")).toEqual(emptyPermissions());
+  it("旧字段(deny/ask/autoMode/bashClassifier)只上报为 legacy,不生效;空数组不算", () => {
+    const c = parseSettings(JSON.stringify({ permissions: { deny: ["Read(.env)"], ask: [], autoMode: { deny: ["x"] } } }));
+    expect(c.legacy).toEqual(["deny", "autoMode"]);
+    expect(c).not.toHaveProperty("deny");
   });
-  it("解析 autoMode 规则(allow/deny/environment)", () => {
-    const raw = JSON.stringify({
-      permissions: {
-        autoMode: {
-          allow: ["运行测试和构建命令"],
-          deny: ["禁止外泄数据到外部端点"],
-          environment: ["项目使用 pnpm"],
-        },
-      },
-    });
-    const cfg = parseSettings(raw);
-    expect(cfg.autoMode?.allow).toEqual(["运行测试和构建命令"]);
-    expect(cfg.autoMode?.deny).toEqual(["禁止外泄数据到外部端点"]);
-    expect(cfg.autoMode?.environment).toEqual(["项目使用 pnpm"]);
-  });
-  it("bashClassifier 向后兼容:映射到 autoMode.deny", () => {
-    const raw = JSON.stringify({
-      permissions: {
-        bashClassifier: ["禁止 rm -rf"],
-      },
-    });
-    const cfg = parseSettings(raw);
-    expect(cfg.bashClassifier).toEqual(["禁止 rm -rf"]);
-    expect(cfg.autoMode?.deny).toEqual(["禁止 rm -rf"]);
-  });
-  it("bashClassifier 与 autoMode.deny 合并", () => {
-    const raw = JSON.stringify({
-      permissions: {
-        bashClassifier: ["旧规则"],
-        autoMode: { deny: ["新规则"] },
-      },
-    });
-    const cfg = parseSettings(raw);
-    expect(cfg.autoMode?.deny).toEqual(["新规则", "旧规则"]);
-  });
-  it("autoMode 部分字段缺失时只解析存在的", () => {
-    const raw = JSON.stringify({
-      permissions: {
-        autoMode: { allow: ["只配了 allow"] },
-      },
-    });
-    const cfg = parseSettings(raw);
-    expect(cfg.autoMode?.allow).toEqual(["只配了 allow"]);
-    expect(cfg.autoMode?.deny).toBeUndefined();
-    expect(cfg.autoMode?.environment).toBeUndefined();
+  it("损坏的 JSON → 空配置", () => {
+    expect(parseSettings("{oops")).toEqual({ ...emptyPermissions(), legacy: [] });
   });
 });
 
-describe("mergePermissions — 低→高优先级", () => {
-  it("allow/ask/deny/additionalDirectories 并集去重", () => {
-    const merged = mergePermissions([
-      { allow: ["Bash(a)"], ask: [], deny: ["Read(x)"], additionalDirectories: ["/a"] },
-      { allow: ["Bash(a)", "Bash(b)"], ask: ["Edit(y)"], deny: [], additionalDirectories: ["/b"] },
+describe("parseMode", () => {
+  it("旧模式值归到 default;yolo 别名", () => {
+    expect(parseMode("auto")).toBe("default");
+    expect(parseMode("plan")).toBe("default");
+    expect(parseMode("yolo")).toBe("bypassPermissions");
+    expect(parseMode("nope")).toBeUndefined();
+  });
+});
+
+describe("extractCliPermissions", () => {
+  it("抽出 --allow/--add-dir/--permission-mode,其余保留", () => {
+    const { config, rest } = extractCliPermissions(["--allow", "mcp__a", "--add-dir", "/x", "--permission-mode", "bypassPermissions", "hello"]);
+    expect(config).toEqual({ allow: ["mcp__a"], additionalDirectories: ["/x"], defaultMode: "bypassPermissions" });
+    expect(rest).toEqual(["hello"]);
+  });
+});
+
+describe("mergePermissions", () => {
+  it("列表并集去重,defaultMode 取最高层", () => {
+    const out = mergePermissions([
+      { allow: ["a"], additionalDirectories: ["/d"], defaultMode: "bypassPermissions" },
+      { allow: ["a", "b"], additionalDirectories: [], defaultMode: "default" },
     ]);
-    expect(merged.allow.sort()).toEqual(["Bash(a)", "Bash(b)"]);
-    expect(merged.ask).toEqual(["Edit(y)"]);
-    expect(merged.deny).toEqual(["Read(x)"]);
-    expect(merged.additionalDirectories.sort()).toEqual(["/a", "/b"]);
-  });
-  it("defaultMode 取最高层(后者)定义的值", () => {
-    expect(mergePermissions([
-      { ...emptyPermissions(), defaultMode: "default" },
-      { ...emptyPermissions(), defaultMode: "plan" },
-    ]).defaultMode).toBe("plan");
-  });
-  it("高层未定义 defaultMode 时沿用低层", () => {
-    expect(mergePermissions([
-      { ...emptyPermissions(), defaultMode: "auto" },
-      emptyPermissions(),
-    ]).defaultMode).toBe("auto");
+    expect(out).toEqual({ allow: ["a", "b"], additionalDirectories: ["/d"], defaultMode: "default" });
   });
 });
 
-describe("enterpriseSettingsPath — 平台托管策略路径", () => {
-  it("各平台返回托管策略文件路径", () => {
-    expect(enterpriseSettingsPath("darwin")).toContain("Application Support");
-    expect(enterpriseSettingsPath("linux")).toBe("/etc/dao/managed-settings.json");
-    expect(enterpriseSettingsPath("win32")).toContain("ProgramData");
-  });
-});
-
-describe("extractCliPermissions — 命令行规则/模式", () => {
-  it("解析 --allow/--deny/--add-dir/--permission-mode,并从 rest 移除其本身与取值", () => {
-    const { config, rest } = extractCliPermissions([
-      "修复bug", "--deny", "Bash(rm:*)", "--allow", "Read", "--add-dir", "/x", "--permission-mode", "plan", "--yolo",
-    ]);
-    expect(config.deny).toEqual(["Bash(rm:*)"]);
-    expect(config.allow).toEqual(["Read"]);
-    expect(config.additionalDirectories).toEqual(["/x"]);
-    expect(config.defaultMode).toBe("plan");
-    expect(rest).toEqual(["修复bug", "--yolo"]); // 权限相关 flag+值已剔除,其它原样保留
-  });
-  it("无权限 flag → 空配置 + 原样 rest", () => {
-    const { config, rest } = extractCliPermissions(["hello", "--yolo"]);
-    expect(config).toEqual(emptyPermissions());
-    expect(rest).toEqual(["hello", "--yolo"]);
-  });
-});
-
-describe("loadPermissions — 文件分层(缺文件跳过)", () => {
+describe("读写 settings 文件", () => {
   let dir: string;
-  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), "dao-perm-")); });
-  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "dao-settings-")); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-  it("按低→高合并存在的文件,deny 跨层累加", async () => {
-    const user = path.join(dir, "user.json");
-    const local = path.join(dir, "local.json");
-    await fs.writeFile(user, JSON.stringify({ permissions: { deny: ["Bash(rm:*)"], defaultMode: "default" } }));
-    await fs.writeFile(local, JSON.stringify({ permissions: { allow: ["Bash(npm:*)"], defaultMode: "auto" } }));
-    const merged = await loadPermissions([user, path.join(dir, "missing.json"), local]);
-    expect(merged.config.deny).toEqual(["Bash(rm:*)"]);
-    expect(merged.config.allow).toEqual(["Bash(npm:*)"]);
-    expect(merged.config.defaultMode).toBe("auto"); // local 最高层
-    // per-source 追踪:每条规则知道来自哪个文件
-    expect(merged.sources.get("deny:Bash(rm:*)")).toBe(user);
-    expect(merged.sources.get("allow:Bash(npm:*)")).toBe(local);
-  });
-});
-
-describe("removeRule - 按文件删除规则", () => {
-  let dir: string;
-  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), "dao-perm-")); });
-  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
-
-  it("从指定文件删除规则,保留其它规则和字段", async () => {
-    const file = path.join(dir, "settings.json");
-    await fs.writeFile(file, JSON.stringify({
-      permissions: { allow: ["Bash(npm:*)", "Read"], deny: ["Read(.env)"] },
-      other: "keep",
-    }));
-    const removed = await removeRule(file, "Bash(npm:*)", "allow");
-    expect(removed).toBe(true);
-    const raw = JSON.parse(await fs.readFile(file, "utf8"));
-    expect(raw.permissions.allow).toEqual(["Read"]);
-    expect(raw.permissions.deny).toEqual(["Read(.env)"]);
-    expect(raw.other).toBe("keep");
+  it("append 去重且保留其它字段;remove 返回是否删到", () => {
+    const f = path.join(dir, "sub", "settings.local.json");
+    appendPermissionSync(f, "allow", "mcp__a");
+    appendPermissionSync(f, "allow", "mcp__a");
+    appendPermissionSync(f, "additionalDirectories", "/x");
+    const obj = JSON.parse(fs.readFileSync(f, "utf8"));
+    obj.theme = "dark";
+    fs.writeFileSync(f, JSON.stringify(obj));
+    expect(removePermissionSync(f, "allow", "mcp__a")).toBe(true);
+    expect(removePermissionSync(f, "allow", "mcp__a")).toBe(false);
+    expect(JSON.parse(fs.readFileSync(f, "utf8"))).toEqual({ theme: "dark", permissions: { allow: [], additionalDirectories: ["/x"] } });
   });
 
-  it("规则不存在 -> 返回 false,文件不变", async () => {
-    const file = path.join(dir, "settings.json");
-    await fs.writeFile(file, JSON.stringify({ permissions: { allow: ["Bash(npm:*)"] } }));
-    const removed = await removeRule(file, "Bash(nonexistent:*)", "allow");
-    expect(removed).toBe(false);
-  });
-
-  it("文件不存在 -> 返回 false", async () => {
-    const removed = await removeRule(path.join(dir, "missing.json"), "Bash(npm:*)", "allow");
-    expect(removed).toBe(false);
+  it("loadPermissions 合并多层、记来源、收集 legacy", async () => {
+    const a = path.join(dir, "a.json");
+    const b = path.join(dir, "b.json");
+    fs.writeFileSync(a, JSON.stringify({ permissions: { allow: ["x"], deny: ["Bash(rm:*)"] } }));
+    fs.writeFileSync(b, JSON.stringify({ permissions: { additionalDirectories: ["/d"] } }));
+    const r = await loadPermissions([a, path.join(dir, "missing.json"), b]);
+    expect(r.config).toEqual({ allow: ["x"], additionalDirectories: ["/d"] });
+    expect(r.sources.get("allow:x")).toBe(a);
+    expect(r.sources.get("additionalDirectories:/d")).toBe(b);
+    expect(r.legacy).toEqual([{ file: a, keys: ["deny"] }]);
   });
 });

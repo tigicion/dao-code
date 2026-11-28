@@ -24,9 +24,6 @@ __pycache__/
 *.pyc
 jobs/
 scripts/_tmp_danger*.ts
-src/permissions/_cd_eval.test.ts
-src/permissions/_tmp_danger.test.ts
-src/permissions/render_trace_cd_eval.test.ts
 
 # 私有项目指令(不提交)
 DAO.local.md

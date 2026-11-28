@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "./types.js";
 import { processManager } from "./process_manager.js";
-import { isDangerousCommand } from "../permissions/bash_safety.js";
 import { hasSuspiciousUnicode } from "../permissions/sanitize.js";
 
 const MIN_TIMEOUT_MS = 1000;
@@ -19,7 +18,7 @@ export const monitorTool = defineTool({
     "会话,靠 TaskStop 手动结束)——写 tail -f/while true 这类不会自己退出的命令时,搭配 persistent:true;" +
     "只想要'某个条件满足时通知我一次'这种场景,让命令在条件满足后自己 exit,别用不会退出的命令加超时硬等。" +
     "默认 5 分钟超时(未设 persistent 时),到点自动终止并结算;persistent:true 时不设超时,靠 TaskStop 主动停。" +
-    "危险命令(rm -rf、curl|sh 等)仍会被拦截强制确认,和 Bash 同一套规则。",
+    "灾难命令(如 rm -rf ~、curl|sh)仍需确认,和 Bash 同一套规则。",
   descriptionEn: "Starts a background monitor: runs a script/command and pushes its stdout as real-time notifications, one line per event (lines " +
     "within 200ms are batched into one to avoid flooding). No need to keep calling something to check for output — new content just shows up. Good " +
     "for 'tell me when an ERROR line appears' or 'report each build step' — unlike Bash's background mode where you have to actively poll via " +
@@ -27,14 +26,14 @@ export const monitorTool = defineTool({
     "session, stopped manually via TaskStop) — for commands that never exit on their own (tail -f, while true), pair them with persistent:true; " +
     "for 'notify me once when condition X is met', make the command exit once the condition is met rather than using a non-exiting command plus a " +
     "hard timeout. Defaults to a 5-minute timeout when not persistent, auto-terminating and settling at that point; persistent:true means no " +
-    "timeout, stop manually via TaskStop. Dangerous commands (rm -rf, curl|sh, etc.) are still forced to confirmation, same rules as Bash.",
+    "timeout, stop manually via TaskStop. Catastrophic commands (e.g. rm -rf ~, curl|sh) still require confirmation, same rules as Bash.",
   capability: "exec",
   approval: "required",
   shouldDefer: true,
   checkPermissions: (argsJson) => {
     try {
       const parsed = JSON.parse(argsJson) as { command?: string };
-      if (typeof parsed.command === "string" && (isDangerousCommand(parsed.command) || hasSuspiciousUnicode(parsed.command))) return "ask";
+      if (typeof parsed.command === "string" && hasSuspiciousUnicode(parsed.command)) return "ask";
     } catch { /* 参数未成形 */ }
     return null;
   },

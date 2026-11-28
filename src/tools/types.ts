@@ -1,7 +1,6 @@
 import type { ZodTypeAny, z } from "zod";
 import type { Mode } from "./tools_for_mode.js";
 import type { TaskManager } from "../agent/tasks.js";
-import type { ClassifyResult } from "../agent/agent_handoff.js";
 import type { LspManager } from "../lsp/manager.js";
 
 export type Capability = "read" | "write" | "exec" | "network" | "plan";
@@ -115,11 +114,6 @@ export interface ToolContext {
   // 前台调用(Bash/Agent)注册表:Ctrl+B 转后台用。同一回合内的工具 handler 共享同一个实例
   // (由 loop.ts 的 toolCtx 浅拷贝下发)。未注入 = 不支持转后台(如子代理自己的 ToolContext、测试环境)。
   foregroundRegistry?: import("../tui/foreground_registry.js").ForegroundRegistry;
-  // auto 模式下子代理结束后审查整段转录的分类器(参考 classifyHandoffIfNeeded)。
-  // 传入紧凑 transcript(JSONL),返回 {shouldBlock, reason} 或 {unavailable}。非 auto 模式下不会被调用。
-  handoffClassifyFn?: (transcript: string) => Promise<ClassifyResult>;
-  // 当前权限模式(auto/default/bypassPermissions);handoff 审查只在 auto 模式触发
-  permissionMode?: string;
   // 可用 skill(名字+描述+触发条件+slug+正文+目录),供 skill 工具按需加载正文。
   skills?: { name: string; description: string; whenToUse?: string; paths?: string[]; slug?: string; body: string; dir: string }[];
   // skill 工具加载某技能后回调:记录使用频率(用于发现/列表加权)。注入便于测试。
@@ -147,10 +141,6 @@ export interface ToolContext {
   signal?: AbortSignal;
   // headless/eval 模式:无终端交互,工具行为需适配(如 Bash 关闭 stdin 防交互式命令卡死)。
   headless?: boolean;
-  // 申请访问工作区外路径(读类工具用):返回是否获批。未注入(非交互)默认拒绝。
-  // 一次授权后同会话/本仓库后续外部读不再追问(减少阻塞)。
-  approveExternalRead?: (absPath: string) => Promise<boolean>;
-  approveExternalWrite?: (absPath: string) => Promise<boolean>;
   // 生命周期钩子(hooks):工具执行前/后触发用户配置的命令。pre 返回 block 则拦截该工具。
   // permissionDecision:hook 对权限的"最后一公里"裁决(deny 拦截 / ask 强制审批 / allow 在非敏感时放行);
   // updatedInput:hook 改写后的工具入参(派发前替换);additionalContext:附到工具结果让模型看见。

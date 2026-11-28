@@ -7,7 +7,6 @@ import type { ChatMessage } from "../client/types.js";
 import type { ToolContext, Tool } from "../tools/types.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { Mode } from "../tools/tools_for_mode.js";
-import type { PermissionMode } from "../permissions/settings.js";
 import { PermissionGate } from "../permissions/gate.js";
 import { Session } from "../session/session.js";
 import type { TurnDeps } from "./loop.js";
@@ -187,49 +186,14 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     resolvedTools = result.resolvedTools;
   }
 
-  // 权限模式解析。
-  // agentDef.permissionMode 可为 Mode(normal/plan)或 PermissionMode(default/auto/bypassPermissions)。
-  // - plan(Mode):Session 只读(Session.mode=plan,写/执行工具从工具表移除),gate 用 default——
-  //   只读工具在 default 下 allow,只读语义由工具移除保证,不依赖权限模式。
-  // - auto/default/bypassPermissions:Session.mode=normal,gate 用该 PermissionMode。
-  // - normal/undefined:继承父级(Session.mode=normal,gate 用父级 mode)
+  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo);permissionMode: plan 只决定
+  // Session 只读(写/执行工具从工具表移除),与权限门无关。worktree 子代理以 worktree 为工作区边界。
   const rawPermMode = modeOverride ?? agentDef.permissionMode;
   const agentMode: Mode = rawPermMode === "plan" ? "plan" : "normal";
-
-  // 子代理权限门:用子代理自己的 mode 裁决,而非继承父级 session 的 mode。
-  // 参考 runAgent 的 agentGetAppState():把 toolPermissionContext.mode 替换为 agentDef.permissionMode。
-  // 此前 dao 子代理和父级共用同一个 gate 对象,gate.getMode() 返回父级 session 的 mode,
-  // 导致子代理的 permissionMode 设了也没用--explore(plan 模式)在父级 default 模式下仍按 default 裁决。
-  // subRef:sub(子代理自己的 Session)要到阶段 4 才创建,但 gate 在这里(阶段 1)就要接线——
-  // 用一个可延迟填充的引用盒子,而不是把 sub 提前声明成 undefined 类型(会让后面几十处
-  // sub.xxx 访问都要加 !/?.,noise 太大)。withModeOverride 的 getMessages 只在真正调用
-  // classify() 时才执行,那时 sub 早已赋值完毕。
-  const subRef: { current?: Session } = {};
   const parentGate = gate as unknown as PermissionGate | undefined;
   let agentGate = gate;
   if (parentGate instanceof PermissionGate) {
-    const parentMode = (gate as unknown as { getMode: () => PermissionMode }).getMode();
-    // 解析子代理的 PermissionMode:
-    // - plan -> "plan"(权限模式 plan:Session 只读 + gate 只读,write/exec/network 被 deny)
-    // - auto/default/bypassPermissions -> 直接用,但父级已是 bypassPermissions(yolo)时例外(见下)
-    // - normal/undefined -> 继承父级(父 auto 子也 auto)
-    //
-    // 例外(2026-08-01,真实撞见:torch-tensor-parallelism + video-processing 两次独立 terminal-bench
-    // trial):父级处于 bypassPermissions(headless --yolo --eval,没有真人可应答审批)时,子代理不能
-    // 被自己声明的权限模式降级到一个需要人工"ask"应答的模式——VERIFY_AGENT/GENERAL_PURPOSE_AGENT
-    // 都声明 auto(依赖 AI 分类器自动放行,后台无人也能跑),但 auto 下拿不准的调用仍转人工,
-    // headless 场景无人应答时 execute.ts 的 ask 分支恒为拒绝,派子代理做独立验证这条设计路径因此
-    // 会失效。所以父级 yolo 时子代理强制保持 yolo。plan 不受此例外影响——它是有意的只读限制,
-    // 不是"依赖人工应答"这条链路的问题,该保留(EXPLORE_AGENT/PLAN_AGENT 的只读语义不该被 yolo 打破)。
-    const agentPermMode: PermissionMode =
-      rawPermMode === "plan" ? "plan"
-      : rawPermMode === "normal" || rawPermMode === undefined ? parentMode
-      : parentMode === "bypassPermissions" ? "bypassPermissions"
-      : rawPermMode;
-    // getMessages 传子代理自己的转录(sub.messages),不是父级的--否则子代理跑 auto 模式时,
-    // 分类器判定用的还是父级(甚至更上层)的对话,看不到子代理自己在做什么,"相关性"判断必然
-    // 失真、大概率误判 BLOCK,转人工频率异常升高(复盘 session 20260721-215548-uq75)。
-    agentGate = parentGate.withModeOverride(agentPermMode, () => subRef.current?.messages ?? []);
+    agentGate = parentGate.withOverride(parentGate.getMode(), worktreePath);
   }
 
   // abort 控制器:不论同步/异步都真实创建——TaskStop/cancel 要能对任何子代理生效,
@@ -363,7 +327,6 @@ ${skill.body}` });
   // ---- 阶段 4:会话创建 ----
 
   const sub = new Session(agentSystemPrompt, resolvedModel);
-  subRef.current = sub; // 接上阶段 1 里 agentGate 分类器要用的转录来源
   sub.mode = agentMode;
   // 替换默认 system message 为组装好的消息序列(已在上面保证包含 system 消息)。
   // 包一层 push 通知:runTurn 往 sub.messages push 新消息时同步唤醒下面的查询循环——

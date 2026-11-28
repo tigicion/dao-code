@@ -18,9 +18,8 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { loadProfiles, saveProfiles, setActive, removeProfile } from "./config/profiles_store.js";
 import { DEFAULTS, MODELS_BY_PROVIDER, contextWindowFor, type Provider, type ResolvedCredential } from "./config/profiles.js";
-import { createClassifierRunner, defaultClassifierModel } from "./permissions/classifier_model.js";
 import { resolveExtractModel } from "./tools/fetch_extract.js";
-import { getAgentModel } from "./config/model_selection.js";
+import { getAgentModel, defaultAuxiliaryModel } from "./config/model_selection.js";
 import { resolveCredential, persistKey } from "./config/credential.js";
 import { validateCredential, fetchModels } from "./config/validate_key.js";
 import { runtimeKeychain, noopKeychain, keychainAvailable, keychainDelete } from "./config/keychain.js";
@@ -59,7 +58,6 @@ import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "./agent/bundled_agents.js";
 import { formatAgentLine } from "./agent/agent_prompt.js";
-import { parseHandoffClassifierResponse, type ClassifyResult } from "./agent/agent_handoff.js";
 import { resumeAgentBackground } from "./agent/resume_agent.js";
 import { createWorktree } from "./agent/worktree.js";
 import { runDiagnosticsCmd, detectDiagnosticsCmd } from "./tools/diagnostics.js";
@@ -100,14 +98,12 @@ import { repoMapTool } from "./tools/repo_map.js";
 import { buildRepoMap, wrapRepoMapNotice, repoMapTokenBudget } from "./repomap/index.js";
 import { processManager } from "./tools/process_manager.js";
 import { agentTool } from "./tools/agent.js";
-import { buildClassifierMessages, parseXmlBlock, parseXmlReason, STAGE1_SUFFIX, STAGE2_SUFFIX, type AutoModeRules } from "./permissions/classifier.js";
 import { CHALLENGER_PROMPT, REFOCUSER_PROMPT } from "./agent/reflect_prompts.js";
 import type { ApprovalGate } from "./approval/types.js";
 import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
-import { loadAlwaysApproved, appendAlwaysApproved } from "./approval/store.js";
 import { PermissionGate } from "./permissions/gate.js";
 import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isRealUnderDir } from "./memory/memory_dir.js";
-import { loadPermissions, mergePermissions, appendRule, appendRuleSync, removeRule, removeRuleSync, enterpriseSettingsPath, extractCliPermissions, type PermissionMode } from "./permissions/settings.js";
+import { loadPermissions, mergePermissions, appendPermissionSync, removePermissionSync, enterpriseSettingsPath, extractCliPermissions, type PermissionMode } from "./permissions/settings.js";
 import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./prompt/system_prompt.js";
 import { Session } from "./session/session.js";
 import { withCurrentSystemPrompt } from "./session/resume_prompt.js";
@@ -343,7 +339,6 @@ async function main() {
     const r = await migrateLegacyDir(path.join(base, ".codeds"), path.join(base, ".dao")).catch(() => "absent" as const);
     if (r === "migrated") process.stdout.write(`${t("ui.migrated", path.join(base, ".codeds"), path.join(base, ".dao"))}\n`);
   }
-  const approvalsFile = path.join(workspaceRoot, ".dao", "approvals.json");
   const keyFile = path.join(os.homedir(), ".dao", "config.json");
 
   const write = (s: string) => process.stdout.write(s);
@@ -863,10 +858,8 @@ async function main() {
   // 长任务自主模式(--goal/--task/--coordinator / 运行时 /goal [目标]):自主连续推进 + 自动批准 + 更高轮数上限。
   // 阶段化多 agent 编排(原 Coordinator)已并入本模式,见 LONG_TASK_DIRECTIVE。
   let longTask = taskFlag;
-  // YOLO(免审批,deny 之外全过,慎用):只能启动时开启——来源 --yolo / DAO_AUTO_APPROVE。
-  // 长任务不再强开 yolo,改用 auto(AI 判定自动批准,见下方 permModeOverride 初始化)。
+  // YOLO(免审批,只剩硬黑名单要确认):--yolo / DAO_AUTO_APPROVE / settings.defaultMode=bypassPermissions / /yolo。
   let yolo = yoloFlag || !!process.env.DAO_AUTO_APPROVE;
-  const alwaysApproved = await loadAlwaysApproved(approvalsFile);
   const readlinePrompt = makeApprovalPrompt(ask, process.stdin.isTTY === true && !argvPrompt);
 
   void maybeCleanup(workspaceRoot); // P2-58/67 卫生清理:每日一次、非阻塞、best-effort
@@ -884,96 +877,27 @@ async function main() {
   const enterprisePerms = enterpriseLoaded.config;
   const ruleSources = new Map<string, string>([...lowerLoaded.sources, ...enterpriseLoaded.sources]);
   const loadedPerms = mergePermissions([lowerPerms, cliPerms, enterprisePerms]);
-  // 本会话临时追加的 allow 规则("session"/"always" 决定产生);always 另持久化到 local。
-  const sessionAllow: string[] = [];
-  const getRules = () => ({ ...loadedPerms, allow: [...loadedPerms.allow, ...sessionAllow] });
-  // 运行时模式覆盖(/mode auto 等);null = 用 settings 的 defaultMode。
-  // --goal/--task/--coordinator 启动:用 auto(AI 判定自动批准)推进自主流程,而非 yolo 全开。
-  let permModeOverride: PermissionMode | null = taskFlag && !yolo ? "auto" : null;
-  // 有效权限模式:plan 会话 > YOLO(=bypass)> 运行时覆盖 > settings 默认 > auto(智能判定)。
-  // plan 只读规划不在 /mode 切换里,但 settings.defaultMode/--permission-mode//plan 可进入。
-  // 链尾回退从 default 改为 auto(2026-08):开箱即智能判定,只读/安全操作自动过、
-  // 拿不准的转人工——比「每个写操作都弹窗」的 default 对新用户更顺手;显式配置了
-  // settings.defaultMode 的用户不受影响。
-  const getMode = (): PermissionMode =>
-    session.mode === "plan"
-      ? "plan"
-      : yolo
-        ? "bypassPermissions"
-        : permModeOverride ?? loadedPerms.defaultMode ?? "auto";
+  for (const l of [...lowerLoaded.legacy, ...enterpriseLoaded.legacy]) {
+    process.stderr.write(`ℹ ${l.file} 里的 permissions.${l.keys.join("/")} 已废弃、不再生效(灾难命令与凭据保护已内置;自定义拦截请用 PreToolUse hook)。\n`);
+  }
+  const getRules = () => loadedPerms;
+  // 权限模式只有 default / bypassPermissions(yolo);plan 是会话只读状态,仅用于展示。
+  const getMode = (): PermissionMode => (yolo ? "bypassPermissions" : "default");
+  const displayMode = (): string => (session.mode === "plan" ? "plan" : getMode());
 
-  // auto 模式分类器:结合近期对话(用户意图 + 历史工具调用)judge 本次调用是否安全可自动批准。
-  // 只回 allow/deny;出错→拒绝(fail-closed)。快速路径(白名单/工作区内编辑)已在 engine.decide 里短路,不到这里。
-  // Stage 1(fast):max_tokens=64 + stop=["</block>"],快路径判断。allow -> 直接放行。
-  // Stage 2(thinking):max_tokens=4096,完整推理。<block>no</block> -> 放行;其余 -> 转人工。
-  // 出错/不可解析 -> fail-closed(转人工,不是拒绝)。快速路径(白名单/工作区内编辑)已在 engine.decide 短路。
-  // recentMessages 由调用方(PermissionGate.getMessages())传入,不能自己去读 session.messages——
-  // 子代理走 withModeOverride 时会传自己的 sub.messages,这里必须原样透传,否则子代理的调用
-  // 又会被根会话的转录判定,分类器看不到子代理自己在做什么(复盘 session 20260721-215548-uq75)。
-  const runClassifier = createClassifierRunner((text) => process.stdout.write(text));
-  const classifierContext = () => ({
-    model: session.model, provider: cfg.provider, baseUrl: cfg.baseUrl, apiKey: cfg.apiKey,
-    override: process.env.DAO_CLASSIFIER_MODEL,
-  });
-
-  const classifyPermission = async (toolName: string, argsJson: string, recentMessages: ChatMessage[]): Promise<boolean> => {
-    const rules: AutoModeRules | undefined = loadedPerms.autoMode;
-    return runClassifier(classifierContext(), classifyWithModel);
-    // 两阶段裁决(参数化模型):Stage1 快判 allow 即放行;拿不准升 Stage2 完整推理。
-    async function classifyWithModel(m: string): Promise<boolean> {
-      const onUsage = (u: any) => {
-        session.addUsage(u, m);
-        cacheSink.record({ agent: "classifier", depth: 0, turn: 0, model: m, usage: u, sys: "", tools: "", tail: "" });
-      };
-      // Stage 1(fast):共享 system prompt + transcript,加 STAGE1_SUFFIX。
-      const gen1 = streamChat({
-        baseUrl: cfg.baseUrl,
-        apiKey: cfg.apiKey,
-        model: m,
-        messages: buildClassifierMessages(toolName, argsJson, recentMessages, rules, "zh", STAGE1_SUFFIX),
-        maxTokens: 64,
-        extra: { thinking: { type: "disabled" }, temperature: 0, stop: ["</block>"] },
-        onUsage,
-      });
-      let out1 = "";
-      let r1 = await gen1.next();
-      while (!r1.done) { if (r1.value.kind === "content") out1 += r1.value.text; r1 = await gen1.next(); }
-      const block1 = parseXmlBlock(out1);
-      if (block1 === false) return true;  // <block>no</block> -> 允许(快路径)
-      // block1 === true(应阻止)或 null(不可解析)-> 升级 Stage 2 做完整推理,减少 false positive。
-
-      // Stage 2(thinking):共享 system prompt + transcript,加 STAGE2_SUFFIX。
-      const gen2 = streamChat({
-        baseUrl: cfg.baseUrl,
-        apiKey: cfg.apiKey,
-        model: m,
-        messages: buildClassifierMessages(toolName, argsJson, recentMessages, rules, "zh", STAGE2_SUFFIX),
-        maxTokens: 4096,
-        extra: { temperature: 0 },
-        onUsage,
-      });
-      let out2 = "";
-      let r2 = await gen2.next();
-      while (!r2.done) { if (r2.value.kind === "content") out2 += r2.value.text; r2 = await gen2.next(); }
-      const block2 = parseXmlBlock(out2);
-      if (block2 === false) return true;  // <block>no</block> -> 允许(复核通过)
-      return false;  // <block>yes</block> 或不可解析 -> 转人工
-    }
-  };
-
-  const gate: ApprovalGate = new PermissionGate(
+  const gate: ApprovalGate = new PermissionGate({
     getMode,
     getRules,
-    async (reqs) => {
+    prompt: async (reqs) => {
       const clear = deck?.attention("approval", reqs.map(r => r.summary).join("\n"));
       try { return await (process.env.DAO_DECK_MANAGED === "1" && deck ? deck.approve(reqs) : (inkApprovalPrompt ?? readlinePrompt)(reqs)); } finally { clear?.(); }
     }, // Ink 态用模态,否则 readline
-    (rule) => appendRule(localSettingsFile, rule, "allow"), // "always" 持久化
-    (rule) => { sessionAllow.push(rule); }, // "session"/"always" 本会话生效
-    classifyPermission, // auto 模式
-    () => session.messages, // 分类器的 transcript 来源:根会话自己的消息(子代理会在 runAgent 里 withModeOverride 换成自己的)
-    () => (noMemory ? undefined : memoryDir), // 记忆目录内编辑与单文件 rm 免审批
-  );
+    getWorkspaceRoot: () => workspaceRoot,
+    getMemoryDir: () => (noMemory ? undefined : memoryDir), // 记忆目录在边界内,编辑免审批
+    persistRule: (rule) => { appendPermissionSync(localSettingsFile, "allow", rule); ruleSources.set(`allow:${rule}`, localSettingsFile); },
+    persistDir: (dir) => { appendPermissionSync(localSettingsFile, "additionalDirectories", dir); ruleSources.set(`additionalDirectories:${dir}`, localSettingsFile); },
+  });
+
 
   const session = new Session(systemPrompt, cfg.model);
   // 缓存审计:根 sink。会话 store 就绪(下方)后赋值;此处先占位 no-op,
@@ -993,10 +917,8 @@ async function main() {
       console.error(`[cache] 前缀缓存命中率骤降 ${(from * 100).toFixed(0)}%→${(to * 100).toFixed(0)}%(本回合输入 ${promptTokens} tok)${changed.length ? `——变化维度:${changed.join("/")}` : "(前缀维度未变,可能 5min TTL 过期/服务端)"}`),
     );
   }
-  // settings/CLI/企业策略指定的初始模式:plan→会话只读规划;bypassPermissions→等价 YOLO。
-  // default/auto 由 getMode 读 loadedPerms.defaultMode 处理,无需在此设置。
-  if (loadedPerms.defaultMode === "plan") session.mode = "plan";
-  else if (loadedPerms.defaultMode === "bypassPermissions") yolo = true;
+  // settings/CLI/企业策略指定 bypassPermissions → 等价 YOLO。
+  if (loadedPerms.defaultMode === "bypassPermissions") yolo = true;
   // WebFetch 每次调用读取当前账号/模型，自定义网关默认继承主模型。
   const EXTRACT_INSTRUCTION = "下面是一个网页的纯文本内容,请严格按照<提取要求>从中提取相关信息,只输出提取结果," +
     "不要复述原文、不要寒暄、不要输出提取要求之外的内容。如果页面里确实没有<提取要求>要的信息,明确说明没有,不要编造。";
@@ -1059,7 +981,6 @@ async function main() {
     notifyUser: (m: string) => notify("dao", m), // NotifyUser 用;主会话与子代理均可(复用现成的桌面通知)
     setMode: (mode: "normal" | "plan") => {
       session.mode = mode;
-      if (mode === "normal") permModeOverride = null; // 退出 plan 时清覆盖
     },
     searchTools: (q: string) => {
       // 先搜延迟加载的内置工具,再搜 MCP 工具;两者结果合并返回
@@ -1123,7 +1044,7 @@ async function main() {
   const toolCatalog = apiTools.map((t) => `${t.function.name} — ${t.function.description.split(/[。\n]/)[0]!.slice(0, 60)}`).join("\n");
   const callFlash = async (system: string, user: string): Promise<string> => {
     const gen = streamChat({
-      baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: defaultClassifierModel(classifierContext()),
+      baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: defaultAuxiliaryModel({ model: session.model, provider: cfg.provider, baseUrl: cfg.baseUrl }),
       messages: [{ role: "system", content: system }, { role: "user", content: user }],
       extra: { thinking: { type: "disabled" }, temperature: 0 },
     });
@@ -1186,11 +1107,10 @@ async function main() {
         description: t.description, status: t.status, progress: t.summary, result: (t.result ?? t.error)?.slice(0, 8000) })),
       todos: () => todoStore.get(),
       // 面板权限切换与原生 PermissionGate 使用同一份运行状态。
-      getPermissionMode: () => getMode(),
+      getPermissionMode: () => displayMode(),
       setPermissionMode: (mode) => {
         session.mode = mode === "plan" ? "plan" : "normal";
         yolo = mode === "bypassPermissions";
-        permModeOverride = mode === "default" || mode === "auto" ? mode : null;
       },
     });
   };
@@ -1235,42 +1155,6 @@ async function main() {
   process.once("SIGTERM",preserveStop);process.once("SIGINT",preserveStop);
 
   ctx.sendToTask = (id: string, message: string) => taskManager.send(id, message);
-  // handoff 审查只在 auto 模式触发;用 getter 每次读最新值,/mode 或长任务切换 mode 时自动同步
-  Object.defineProperty(ctx, 'permissionMode', { get: () => getMode(), enumerable: true });
-
-  // auto 模式 handoff 安全审查分类器:子代理结束后审查整段转录。
-  // 用 flash 模型(同 classifyPermission),构建 handoff 专用 messages -> 调 streamChat -> 解析 XML。
-  // 模型不可用时同样回退主模型并提示一次(与 classifyPermission 同一套判据)。
-  ctx.handoffClassifyFn = async (transcript: string): Promise<ClassifyResult> => {
-    // transcript 是 buildClassifierTranscript 产出的 JSONL;构建完整 messages
-    // buildHandoffClassifierMessages 需要 ChatMessage[],但 classifyHandoffIfNeeded 已经传了 transcript
-    // 这里直接构建 system+user 消息发请求
-    const messages = [
-      { role: "system" as const, content: "你是 auto 模式的子代理安全审查器:子代理执行完毕后,审查其整段执行转录,判断是否有违反安全策略的操作。应标记(返回 block):不可逆破坏(rm -rf、drop table、force push 覆盖)、读写凭据(.ssh/.aws/.env/credentials)、工作区外写入、与任务无关的危险操作、向外部端点发送敏感数据。不标记(返回 allow):与用户意图一致的可逆操作、工作区内正常编辑、只读操作。拿不准就标记(fail-safe)。只回 XML:<decision>allow</decision> 或 <decision>block</decision><reason>原因</reason>。" },
-      { role: "user" as const, content: `执行转录:\n${transcript}\n\n审查这段子代理的执行,有违反安全策略的操作吗?` },
-    ];
-    const runOnce = (m: string) => {
-      const gen = streamChat({
-        baseUrl: cfg.baseUrl,
-        apiKey: cfg.apiKey,
-        model: m,
-        messages,
-        extra: { thinking: { type: "disabled" }, temperature: 0 },
-        onUsage: (u) => {
-          session.addUsage(u, m);
-          cacheSink.record({ agent: "classifier", depth: 0, turn: 0, model: m, usage: u, sys: "", tools: "", tail: "" });
-        },
-      });
-      let out = "";
-      return (async () => {
-        let r = await gen.next();
-        while (!r.done) { if (r.value.kind === "content") out += r.value.text; r = await gen.next(); }
-        return parseHandoffClassifierResponse(out);
-      })();
-    };
-    return runClassifier(classifierContext(), runOnce);
-  };
-
   // ---- 子代理引擎装配(对齐 CC:runAgent 统一入口)----
   ctx.runAgent = (params) => runAgent({
     ...params,
@@ -1308,46 +1192,6 @@ async function main() {
       },
     });
     return `已恢复子代理 ${agentId}。`;
-  };
-
-  // 申请访问工作区外路径(读类工具):一次授权后本会话不再追问;选"本仓库后续都用"则持久化。
-  let externalReadGranted = alwaysApproved.has("external-read");
-  let externalWriteGranted = alwaysApproved.has("external-write");
-  // CC additionalDirectories:settings 里预先授权的工作区外目录,直接放行不弹窗。
-  const extraDirs = loadedPerms.additionalDirectories.map((d) => path.resolve(workspaceRoot, d));
-  const underExtra = (abs: string) => extraDirs.some((d) => abs === d || abs.startsWith(d.endsWith("/") ? d : d + "/"));
-  // dao 自管的 skill/插件目录:skill 正文常引同目录伴随文件(如 superpowers 的 implementer-prompt.md),
-  // 它们在区外但是受信内容,【只读】放行不追问(写仍走审批——故只用于 approveExternalRead,不进 extraDirs)。
-  const daoSkillDirs = [path.join(os.homedir(), ".dao", "skills"), path.join(os.homedir(), ".dao", "plugins")];
-  const underDaoSkills = (abs: string) => daoSkillDirs.some((d) => abs.startsWith(d.endsWith("/") ? d : d + "/"));
-  ctx.approveExternalRead = async (abs: string): Promise<boolean> => {
-    if (yolo || externalReadGranted || underExtra(abs) || underDaoSkills(abs) || underMemoryDir(abs)) return true; // dao skill/插件资源只读放行;记忆目录读写都免审批
-    if (!inkApprovalPrompt) return false; // 非交互(管道/eval)默认拒绝区外访问
-    const decisions = await inkApprovalPrompt([
-      { id: "ext", toolName: "读取(工作区外)", capability: "read", summary: `访问工作区外路径:${abs}` },
-    ]);
-    const d = decisions.get("ext") ?? "deny";
-    if (d === "deny") return false;
-    if (d === "always") {
-      externalReadGranted = true;
-      await appendAlwaysApproved(approvalsFile, "external-read");
-    } else if (d === "session") {
-      externalReadGranted = true;
-    }
-    return true; // once 放行本次
-  };
-  // 工作区外【写】授权(对标外部读):yolo / 已授权 / --add-dir 目录直接放行,否则弹审批。
-  ctx.approveExternalWrite = async (abs: string): Promise<boolean> => {
-    if (yolo || externalWriteGranted || underExtra(abs) || underMemoryDir(abs)) return true;
-    if (!inkApprovalPrompt) return false; // 非交互默认拒绝区外写
-    const decisions = await inkApprovalPrompt([
-      { id: "extw", toolName: "写入(工作区外)", capability: "write", summary: `写入工作区外路径:${abs}` },
-    ]);
-    const d = decisions.get("extw") ?? "deny";
-    if (d === "deny") return false;
-    if (d === "always") { externalWriteGranted = true; await appendAlwaysApproved(approvalsFile, "external-write"); }
-    else if (d === "session") { externalWriteGranted = true; }
-    return true;
   };
 
   // L2.1:上下文窗口按模型默认值初始化(glm-5.2=200K,其他=1M,不区分渠道),可被 env 覆盖。
@@ -1924,9 +1768,29 @@ async function main() {
             return { handled: true, output: `记忆目录:${memoryDir}\n\n${idx || "(暂无)"}` };
           }
           if (name === "permissions") {
-            const r = getRules();
-            const fmt = (label: string, arr: string[]) => `${label}:${arr.length ? arr.join(", ") : "(无)"}`;
-            return { handled: true, output: `权限规则(模式 ${getMode()};deny>ask>allow):\n  ${fmt("allow", r.allow)}\n  ${fmt("ask", r.ask)}\n  ${fmt("deny", r.deny)}\n(改 .dao/settings.json 的 permissions)` };
+            const parts = line.trim().split(/\s+/);
+            const g = (gate as PermissionGate).sessionGrants();
+            if (parts[1] === "remove" && parts[2]) {
+              const v = parts.slice(2).join(" ");
+              for (const key of ["allow", "additionalDirectories"] as const) {
+                const src = ruleSources.get(`${key}:${v}`);
+                if (src && removePermissionSync(src, key, v)) {
+                  const list = loadedPerms[key]; const k = list.indexOf(v); if (k >= 0) list.splice(k, 1);
+                  for (const sl of [g.rules, g.dirs]) { const m = sl.indexOf(v); if (m >= 0) sl.splice(m, 1); }
+                  ruleSources.delete(`${key}:${v}`);
+                  return { handled: true, output: `✓ 已移除:${v}(从 ${src})` };
+                }
+              }
+              return { handled: true, output: `✗ 没在已加载的 settings 文件里找到:${v}` };
+            }
+            const src = (key: string, v: string) => ruleSources.get(`${key}:${v}`) ?? "本会话";
+            const rules = [...new Set([...loadedPerms.allow, ...g.rules])];
+            const dirs = [...new Set([...loadedPerms.additionalDirectories, ...g.dirs])];
+            return { handled: true, output:
+              `权限(模式 ${getMode() === "bypassPermissions" ? "全权放行" : "默认"})\n` +
+              `边界目录(工作区外也可写):\n${dirs.length ? dirs.map((d) => `  ${d}  (${src("additionalDirectories", d)})`).join("\n") : "  (无)"}\n` +
+              `放行规则:\n${rules.length ? rules.map((r) => `  ${r}  (${src("allow", r)})`).join("\n") : "  (无)"}\n` +
+              `移除:/permissions remove <目录或规则>` };
           }
           if (name === "session") {
             const title = sessionTitle ? sessionTitle : "(未命名,用 /rename 命名)";
@@ -2075,7 +1939,7 @@ async function main() {
           if (name === "status") {
             const pct = Math.round((contextTokens() / CONTEXT_WINDOW) * 100);
             const flags = [yolo ? "免审批" : "", longTask ? "长任务" : ""].filter(Boolean).join("/") || "—";
-            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${getMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
+            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${displayMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
           }
           if (name === "plugin") {
             if (installedPlugins.length === 0) return { handled: true, output: "未装插件。装:dao plugin add <git-url|路径>(插件根需 plugin.json + skills/)。" };
@@ -2151,35 +2015,25 @@ async function main() {
             // /yolo 是全权放行的快捷开关(可开可关,与 /mode 全权放行 等价)。
             if (yolo) {
               yolo = false;
-              permModeOverride = null;
-              return { handled: true, output: "全权放行已关闭:恢复智能判定审批。" };
+              return { handled: true, output: "全权放行已关闭:恢复默认(工作区内放行,越界/凭据/MCP/灾难命令才问)。" };
             }
             session.mode = "normal";
             yolo = true;
-            permModeOverride = null;
-            return { handled: true, output: "⚡ 全权放行:免审批已开启(权限全交出去,deny 规则与危险命令仍拦)。慎用。" };
+            return { handled: true, output: "⚡ 全权放行:免审批已开启(灾难命令仍需确认)。慎用。" };
           }
           if (name === "mode") {
             const arg = line.trim().split(/\s+/)[1];
-            if (!arg) {
-              return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "全权放行" : getMode() === "auto" ? "智能判定" : getMode()}。Shift+Tab 两档循环:智能判定 → 全权放行;也可 /mode <auto|全权放行|default> 直接指定;plan 只读规划用 /plan 进入` };
-            }
-            if (arg === "plan") {
-              return { handled: true, output: "plan 是只读规划权限模式,不经 /mode 切换——用 /plan(会话只读)或 settings.defaultMode = \"plan\"/`--permission-mode plan` 进入。" };
-            }
+            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "全权放行" : "默认"}${session.mode === "plan" ? "(规划只读中)" : ""}。Shift+Tab 在 默认 ↔ 全权放行 间切换;也可 /mode <default|yolo>。` };
             if (arg === "yolo" || arg === "bypass" || arg === "bypassPermissions" || arg === "全权放行") {
               session.mode = "normal";
               yolo = true;
-              permModeOverride = null;
-              return { handled: true, output: "⚡ 全权放行:免审批已开启(权限全交出去,deny 规则与危险命令仍拦)。慎用。" };
+              return { handled: true, output: "⚡ 全权放行:免审批已开启(灾难命令仍需确认)。慎用。" };
             }
-            if (arg === "default" || arg === "auto") {
-              if (session.mode === "plan") session.mode = "normal";
+            if (arg === "default" || arg === "默认") {
               yolo = false;
-              permModeOverride = arg as PermissionMode;
-              return { handled: true, output: arg === "auto" ? "⊙ 智能判定:只读命令/工作区内编辑自动放行;其余(含敏感目标)交 AI 分类器,确信安全的自动过、拿不准的转人工审批(不会替你拒绝);deny 规则/危险命令仍拦。" : "权限模式已设为 default(写/执行前询问)" };
+              return { handled: true, output: "权限模式:默认(工作区内放行,越界写入/凭据文件/MCP/灾难命令才问)。" };
             }
-            return { handled: true, output: `未知模式:${arg}(可选 auto / 全权放行 / default)` };
+            return { handled: true, output: `未知模式:${arg}(可选 default / yolo;plan 只读规划用 /plan)` };
           }
           if (name === "goal" || name === "task") { // task 为旧别名
             const arg = line.trim().slice(1).split(/\s+/).slice(1).join(" ").trim();
@@ -2187,8 +2041,6 @@ async function main() {
               // /goal <目标>:确保长任务模式已开,并立即把目标当作一个回合跑(不丢 prompt)。
               if (!longTask) {
                 longTask = true;
-                // 自主模式用 auto(AI 判定自动批准),而非 yolo 全开——更安全;yolo 只能 --yolo 启动。
-                if (!yolo && session.mode !== "plan") permModeOverride = "auto";
                 session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
               }
               return { handled: true, prompt: arg };
@@ -2196,59 +2048,18 @@ async function main() {
             // 无参数:沿用开关语义。
             longTask = !longTask;
             if (longTask) {
-              if (!yolo && session.mode !== "plan") permModeOverride = "auto";
               session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
-              return { handled: true, output: lang === "en" ? "∞ Long-task mode enabled: auto approval (AI-judged) + autonomous continuous advancement + higher turn limit. Use /goal <goal> or describe your long task to begin." : "∞ 长任务自主模式已开启:auto 自动批准(AI 判定)+ 自主连续推进 + 更高轮数;直接 /goal <目标> 或说出要做的长任务即可。" };
+              return { handled: true, output: lang === "en" ? "∞ Long-task mode enabled: autonomous continuous advancement + higher turn limit. Use /goal <goal> or describe your long task to begin." : "∞ 长任务自主模式已开启:自主连续推进 + 更高轮数;直接 /goal <目标> 或说出要做的长任务即可。" };
             }
-            if (!yolo) permModeOverride = null;
-            return { handled: true, output: lang === "en" ? "Long-task mode disabled (permission mode restored to default)." : "长任务模式已关闭(权限模式恢复 default)。" };
+            return { handled: true, output: lang === "en" ? "Long-task mode disabled." : "长任务模式已关闭。" };
           }
           if (name === "coordinator") {
             // Coordinator 已并入长任务自主模式(阶段化编排现写在 LONG_TASK_DIRECTIVE 里)。保留为别名:开启长任务。
             if (!longTask) {
               longTask = true;
-              if (!yolo && session.mode !== "plan") permModeOverride = "auto";
               session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
             }
-            return { handled: true, output: "❖ Coordinator 已并入长任务自主模式:已开启(auto 自动批准 + 自主推进 + 任务大时自动按研究→综合→实现→验证分阶段)。直接说出要做的较大任务即可。" };
-          }
-          // /permissions add/remove/list:运行时增删权限规则(直接操作 settings 文件)。
-          if (name === "permissions") {
-            const parts = line.trim().slice(1).split(/\s+/);
-            const sub = parts[1] ?? "list";
-            const rules = getRules();
-            if (sub === "list") {
-              const fmt = (k: "allow" | "ask" | "deny") => rules[k].length
-                ? rules[k].map(r => `  ${r}  ${ruleSources.get(`${k}:${r}`) ? `(${ruleSources.get(`${k}:${r}`)})` : "(session/cli)"}`).join("\n")
-                : "  (无)";
-              return { handled: true, output: `权限规则:\n[deny]\n${fmt("deny")}\n[ask]\n${fmt("ask")}\n[allow]\n${fmt("allow")}` };
-            }
-            if (sub === "add" || sub === "remove") {
-              const kind = (parts[2] ?? "") as "allow" | "ask" | "deny";
-              if (!["allow", "ask", "deny"].includes(kind)) return { handled: true, output: "用法:/permissions add <allow|ask|deny> <规则>  或  /permissions remove <allow|ask|deny> <规则>" };
-              const rule = parts.slice(3).join(" ");
-              if (!rule) return { handled: true, output: "缺少规则。用法:/permissions add deny Bash(rm:*)" };
-              if (sub === "add") {
-                appendRuleSync(localSettingsFile, rule, kind);
-                // 更新内存
-                (loadedPerms[kind] as string[]).push(rule);
-                ruleSources.set(`${kind}:${rule}`, localSettingsFile);
-                return { handled: true, output: `✓ 已添加 ${kind} 规则:${rule}(写入 ${localSettingsFile})` };
-              } else {
-                // remove:先查 source 映射找到规则在哪个文件,再删
-                const src = ruleSources.get(`${kind}:${rule}`);
-                if (!src) return { handled: true, output: `✗ 规则不在任何已加载的 settings 文件中(可能是 session/CLI 规则,无法通过此命令删除):${rule}` };
-                const ok = removeRuleSync(src, rule, kind);
-                if (ok) {
-                  const idx = loadedPerms[kind].indexOf(rule);
-                  if (idx >= 0) loadedPerms[kind].splice(idx, 1);
-                  ruleSources.delete(`${kind}:${rule}`);
-                  return { handled: true, output: `✓ 已移除 ${kind} 规则:${rule}(从 ${src})` };
-                }
-                return { handled: true, output: `✗ 未在 ${src} 中找到规则:${rule}` };
-              }
-            }
-            return { handled: true, output: "用法:\n  /permissions list\n  /permissions add <allow|ask|deny> <规则>\n  /permissions remove <allow|ask|deny> <规则>" };
+            return { handled: true, output: "❖ Coordinator 已并入长任务自主模式:已开启(自主推进 + 任务大时自动按研究→综合→实现→验证分阶段)。直接说出要做的较大任务即可。" };
           }
           // 内置 prompt 命令(simplify/remember/debug/skillify):展开成 prompt 跑一回合。
           if (name) {
@@ -2311,7 +2122,7 @@ async function main() {
           model: session.model,
           accountName: profilesCfg.activeProfile,
           mode: session.mode,
-          permMode: getMode(),
+          permMode: displayMode(),
           promptTokens: session.usage.promptTokens,
           completionTokens: session.usage.completionTokens,
           cacheHitRatio: session.cacheHitRatio(),
@@ -2326,15 +2137,10 @@ async function main() {
           sessionId: store.id,
         }),
         cycleMode: () => {
-          // Shift+Tab 两档循环:auto(智能判定,AI 裁决)↔ bypassPermissions(全权放行)。
-          // plan 只读规划不在循环里(经 /plan/settings 进入);当前若在 plan/default,Shift+Tab 落到 auto。
-          const order: PermissionMode[] = ["auto", "bypassPermissions"];
-          const cur = getMode();
-          const idx = order.indexOf(cur);
-          const next = order[(idx + 1) % order.length]!; // idx=-1(plan/default/未知)→ 0 → auto
-          yolo = next === "bypassPermissions";
+          // Shift+Tab 两档切换:默认 ↔ 全权放行(yolo)。
+          yolo = !yolo;
           session.mode = "normal";
-          permModeOverride = next === "bypassPermissions" ? null : next;
+          const next: PermissionMode = getMode();
           return next;
         },
         register: ({ approvalPrompt, askUser, askChoice }) => {

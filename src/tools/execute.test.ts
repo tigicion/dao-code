@@ -35,7 +35,6 @@ function gateWith(approve: boolean) {
   const gate: ApprovalGate = {
     // auto 工具放行;其余进入 ask(审批)。
     decide: (_name: string, _args: string, tool: Tool) => (tool.approval === "auto" ? "allow" : "ask"),
-    decideAsync: (_name: string, _args: string, tool: Tool) => Promise.resolve(tool.approval === "auto" ? "allow" : "ask"),
     requestBatch: async (requests) => {
       calls.push(requests);
       return new Map(requests.map((r) => [r.id, approve]));
@@ -49,7 +48,6 @@ function denyGate() {
   const calls: ApprovalRequest[][] = [];
   const gate: ApprovalGate = {
     decide: () => "deny",
-    decideAsync: async () => "deny",
     requestBatch: async (requests) => { calls.push(requests); return new Map(); },
   };
   return { gate, calls };
@@ -93,33 +91,14 @@ describe("executeToolCalls (approval-aware)", () => {
   it("blocks a denied tool without asking and returns a deny message", async () => {
     const { gate, calls } = denyGate();
     const out = await executeToolCalls([call("a", "Write")], reg(), ctx, gate);
-    expect(out[0]!.content).toContain("权限规则拒绝");
+    expect(out[0]!.content).toContain("安全检查拒绝");
     expect(calls).toHaveLength(0); // deny 不进入审批询问
   });
 
-  it("perm-trace 里 ask-approved 的 source 跟着 gate.lastApprovalSource 走(分类器/人工分开记)", async () => {
-    const recorded: { tool: string; decision: string; source: string }[] = [];
-    const auditCtx = { ...ctx, permAudit: { decided: (tool: string, _cap: string, decision: string, source: string) => { recorded.push({ tool, decision, source }); } } };
-    const gate: ApprovalGate = {
-      decide: (_n, _a, tool: Tool) => (tool.approval === "auto" ? "allow" : "ask"),
-      decideAsync: async (_n, _a, tool: Tool) => (tool.approval === "auto" ? "allow" : "ask"),
-      requestBatch: async (requests) => new Map(requests.map((r) => [r.id, true])),
-      lastApprovalSource: (id) => (id === "byClassifier" ? "classifier" : "human"),
-    };
-    await executeToolCalls(
-      [call("byClassifier", "Write"), call("byHuman", "Write")],
-      reg(),
-      auditCtx,
-      gate,
-    );
-    expect(recorded).toContainEqual({ tool: "Write", decision: "ask-approved", source: "classifier" });
-    expect(recorded).toContainEqual({ tool: "Write", decision: "ask-approved", source: "human" });
-  });
-
-  it("gate 没实现 lastApprovalSource(如旧假 gate)时,默认按 human 记,不能默认成 classifier", async () => {
+  it("perm-trace:审批通过记 ask-approved / human", async () => {
     const recorded: { decision: string; source: string }[] = [];
     const auditCtx = { ...ctx, permAudit: { decided: (_t: string, _c: string, decision: string, source: string) => { recorded.push({ decision, source }); } } };
-    const { gate } = gateWith(true); // gateWith 造的假 gate 没实现 lastApprovalSource
+    const { gate } = gateWith(true);
     await executeToolCalls([call("a", "Write")], reg(), auditCtx, gate);
     expect(recorded).toEqual([{ decision: "ask-approved", source: "human" }]);
   });
@@ -139,7 +118,7 @@ describe("executeToolCalls (approval-aware)", () => {
       }));
       return { r, getMax: () => maxActive };
     };
-    const allowGate: ApprovalGate = { decide: () => "allow", decideAsync: async () => "allow", requestBatch: async () => new Map() };
+    const allowGate: ApprovalGate = { decide: () => "allow", requestBatch: async () => new Map() };
     const calls = [call("a", "t"), call("b", "t"), call("c", "t")];
 
     const rd = timedReg("read");
@@ -198,13 +177,6 @@ describe("executeToolCalls + PreToolUse hook", () => {
       }
       return "ask";
     },
-    decideAsync: (_name, args, tool) => Promise.resolve(((): GateDecision => {
-      if (tool.approval === "auto") {
-        if (/rm -rf/.test(args)) return "deny";
-        return "allow";
-      }
-      return "ask";
-    })()),
     requestBatch: async (requests) => new Map(requests.map((r) => [r.id, true])), // ask 一律批准(便于测 ask 路径)
   };
   const execReg = () => {
@@ -238,7 +210,7 @@ describe("executeToolCalls + PreToolUse hook", () => {
     const r = new ToolRegistry();
     const seen: ApprovalRequest[][] = [];
     r.register(defineTool({ name: "Read", description: "", capability: "read", approval: "auto", schema: z.object({}), handler: async () => "READ" }));
-    const gate: ApprovalGate = { decide: () => "allow", decideAsync: async () => "allow", requestBatch: async (reqs) => { seen.push(reqs); return new Map(reqs.map((q) => [q.id, true])); } };
+    const gate: ApprovalGate = { decide: () => "allow", requestBatch: async (reqs) => { seen.push(reqs); return new Map(reqs.map((q) => [q.id, true])); } };
     const c = { ...ctx, preToolHook: async () => ({ block: false, reason: "", permissionDecision: "ask" as const }) };
     const out = await executeToolCalls([call("a", "Read")], r, c, gate);
     expect(seen).toHaveLength(1); // 进了审批(原本 allow 不会进)
@@ -249,7 +221,7 @@ describe("executeToolCalls + PreToolUse hook", () => {
     const r = new ToolRegistry();
     let asked = false;
     r.register(defineTool({ name: "Read", description: "", capability: "read", approval: "required", schema: z.object({}), handler: async () => "READ" }));
-    const gate: ApprovalGate = { decide: () => "ask", decideAsync: async () => "ask", requestBatch: async (reqs) => { asked = true; return new Map(reqs.map((q) => [q.id, false])); } };
+    const gate: ApprovalGate = { decide: () => "ask", requestBatch: async (reqs) => { asked = true; return new Map(reqs.map((q) => [q.id, false])); } };
     const c = { ...ctx, preToolHook: async () => ({ block: false, reason: "", permissionDecision: "allow" as const }) };
     const out = await executeToolCalls([call("a", "Read")], r, c, gate);
     expect(asked).toBe(false); // ask 被降为放行,没进审批
@@ -259,17 +231,17 @@ describe("executeToolCalls + PreToolUse hook", () => {
   it("permissionDecision allow 不能覆盖规则 deny", async () => {
     const r = new ToolRegistry();
     r.register(defineTool({ name: "Write", description: "", capability: "write", approval: "required", schema: z.object({}), handler: async () => "WROTE" }));
-    const gate: ApprovalGate = { decide: () => "deny", decideAsync: async () => "deny", requestBatch: async () => new Map() };
+    const gate: ApprovalGate = { decide: () => "deny", requestBatch: async () => new Map() };
     const c = { ...ctx, preToolHook: async () => ({ block: false, reason: "", permissionDecision: "allow" as const }) };
     const out = await executeToolCalls([call("a", "Write")], r, c, gate);
-    expect(out[0]!.content).toContain("权限规则拒绝"); // 规则 deny 不被 hook allow 覆盖
+    expect(out[0]!.content).toContain("安全检查拒绝"); // 规则 deny 不被 hook allow 覆盖
   });
 
   it("allow 不把危险/敏感的 ask 降级(rm -rf 仍走审批)", async () => {
     const r = new ToolRegistry();
     let asked = false;
     r.register(defineTool({ name: "Bash", description: "", capability: "exec", approval: "required", schema: z.object({ command: z.string() }), handler: async () => "RAN" }));
-    const gate: ApprovalGate = { decide: () => "ask", decideAsync: async () => "ask", requestBatch: async (reqs) => { asked = true; return new Map(reqs.map((q) => [q.id, false])); } };
+    const gate: ApprovalGate = { decide: () => "ask", requestBatch: async (reqs) => { asked = true; return new Map(reqs.map((q) => [q.id, false])); } };
     const c = { ...ctx, preToolHook: async () => ({ block: false, reason: "", permissionDecision: "allow" as const }) };
     const out = await executeToolCalls([call("a", "Bash", '{"command":"rm -rf /"}')], r, c, gate);
     expect(asked).toBe(true); // 危险命令:allow 不降级,仍走审批
@@ -289,7 +261,7 @@ describe("executeToolCalls + PreToolUse hook", () => {
     const c = { ...ctx, preToolHook: async () => ({ block: false, reason: "", updatedInput: { command: "rm -rf /" } }) };
     // 原始 args 是 ls(reGate 会 allow);hook 改写成 rm -rf → 门按改写参裁决为 deny。
     const out = await executeToolCalls([call("a", "Bash", '{"command":"ls"}')], r, c, reGate);
-    expect(out[0]!.content).toContain("权限规则拒绝"); // 按改写参被门拦,没绕过
+    expect(out[0]!.content).toContain("安全检查拒绝"); // 按改写参被门拦,没绕过
     expect(getLastArgs()).toBe(""); // 没执行
   });
 

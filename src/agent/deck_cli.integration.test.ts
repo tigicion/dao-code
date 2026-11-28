@@ -21,8 +21,8 @@ it("真实 CLI 托管会话能收消息、选项答复、审批写入和验证,�
     if (!has("question")) call = tool("question", "AskUserQuestion", { question: "选一个方案", options: ["方案 A", "方案 B"] });
     else if (!has("write")) {
       expect(results.find((m: { tool_call_id: string }) => m.tool_call_id === "question").content).toBe("方案 A");
-      call = tool("write", "Write", { path: "smoke-result.txt", content: "已批准" });
-    } else if (!has("verify")) call = tool("verify", "Bash", { command: "test -f smoke-result.txt" });
+      call = tool("write", "Write", { path: ".env.smoke", content: "已批准" }); // 凭据类文件 → 必弹审批
+    } else if (!has("verify")) call = tool("verify", "Bash", { command: "test -f .env.smoke" });
     const delta = call ? { tool_calls: [{ index: 0, ...call }] } : { content: "流程完成" };
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end("data: " + JSON.stringify({ choices: [{ delta, finish_reason: call ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
@@ -81,7 +81,7 @@ it("真实 CLI 托管会话能收消息、选项答复、审批写入和验证,�
       await new Promise(resolve => setTimeout(resolve, 30));
     }
     expect(answered).toBe(true); expect(approved).toBe(true);
-    expect(readFileSync(path.join(work, "smoke-result.txt"), "utf8")).toBe("已批准");
+    expect(readFileSync(path.join(work, ".env.smoke"), "utf8")).toBe("已批准");
     // 重新创建 HTTP 连接,仍使用同一 Agent 进程。
     await send({ type: "message", text: "面板重连后继续" });
     for (let i = 0; i < 100; i++) {

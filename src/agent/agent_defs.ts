@@ -1,7 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Mode } from "../tools/tools_for_mode.js";
-import type { PermissionMode } from "../permissions/settings.js";
 import type { ToolContext } from "../tools/types.js";
 
 // Agent 来源
@@ -31,10 +30,9 @@ export interface BaseAgentDef {
   tools?: string[];
   disallowedTools?: string[];
   model?: string;
-  // 子代理权限模式:可设 PermissionMode(default/auto/bypassPermissions)
-  // 或旧的 Mode(normal/plan)。normal = 继承父级模式;plan = Session 只读(工具移除,非权限模式)。
-  // 参考:CC 默认 acceptEdits(子代理编辑不弹审批),dao 内置子代理用 auto(AI 判定,后台无人也自答)。
-  permissionMode?: Mode | PermissionMode;
+  // 只有 plan 有意义:Session 只读(写/执行工具移除)。权限模式一律继承父级;其它旧值(default/auto/
+  // bypassPermissions/normal)读入后忽略。
+  permissionMode?: Mode | string;
   maxTurns?: number;
   // reasoning effort(参考 effort):控制子代理思考强度。"max"/"high"/"medium"/"low"。
   // 按模型支持与否生效--DeepSeek 支持 reasoning_effort,其他模型忽略。

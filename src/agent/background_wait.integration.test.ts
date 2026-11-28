@@ -15,7 +15,7 @@ import { taskUpdateTool } from '../tools/task_update.js';
 import { deferred, execution, tick } from './background_test_helpers.js';
 import type { AssistantMessage, StreamDelta, ToolCall } from '../client/types.js';
 import type { ToolContext } from '../tools/types.js';
-const gate: TurnDeps['gate'] = { decide: () => 'allow', decideAsync: async () => 'allow', requestBatch: async () => new Map() };
+const gate: TurnDeps['gate'] = { decide: () => 'allow', requestBatch: async () => new Map() };
 const call = (name: string, args: object, id = name): ToolCall => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
 function harness(runtime: BackgroundRuntime, script: AssistantMessage[], save: () => void | Promise<void> = () => {}) {
   const session = new Session('SYS', 'm'); session.addUser('start');

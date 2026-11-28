@@ -5,7 +5,6 @@ import type { AgentDef } from "../agent/agent_defs.js";
 import { FORK_AGENT, buildForkContextMessages } from "../agent/fork_agent.js";
 import { finalizeAgentTool } from "../agent/agent_tools.js";
 import { runAsyncAgentLifecycle, type AsyncAgentTaskManager } from "../agent/agent_lifecycle.js";
-import { classifyHandoffIfNeeded } from "../agent/agent_handoff.js";
 import type { ForegroundRegistry } from "../tui/foreground_registry.js";
 import { getAgentModel } from "../config/model_selection.js";
 
@@ -249,8 +248,6 @@ export const agentTool = defineTool({
             messageParent: (m, kind) => { ctx.taskManager!.emitFromTask(bg.agentId, m, kind, bg.runId); },
           }),
           taskManager: taskManagerAdapter,
-          classifyFn: ctx.handoffClassifyFn,
-          permissionMode: ctx.permissionMode,
           abortSignal: bg.abortController.signal,
         });
         return `已后台启动子代理${type ? `(类型 ${type})` : ""}(${bg.agentId});完成后会自动通知你结果。先做其他独立工作,无独立工作时单独调用 TaskWait 等待此 id。`;
@@ -337,8 +334,6 @@ export const agentTool = defineTool({
                 messageParent: (m, kind) => { ctx.taskManager!.emitFromTask(bg.agentId, m, kind, bg.runId); },
               }),
               taskManager: taskManagerAdapter,
-              classifyFn: ctx.handoffClassifyFn,
-              permissionMode: ctx.permissionMode,
               abortSignal: bg.abortController.signal,
             });
             return `已转后台(${bg.agentId});完成后会自动通知你结果。先做其他独立工作,无独立工作时单独调用 TaskWait 等待此 id。`;
@@ -349,16 +344,7 @@ export const agentTool = defineTool({
           const result = finalizeAgentTool(messages, agentId, {
             prompt: t, model: resolvedModelForDisplay, agentType: agentDef.agentType, startTime: Date.now(), isAsync: false, isBuiltInAgent,
           });
-          let text = result.content.map((c) => c.text).join("\n") || "(子代理无最终输出)";
-          // auto 模式 handoff 安全审查
-          if (ctx.handoffClassifyFn && ctx.permissionMode) {
-            const warning = await classifyHandoffIfNeeded({
-              agentMessages: [...promptMessages, ...messages], permissionMode: ctx.permissionMode,
-              abortSignal: new AbortController().signal, subagentType: agentDef.agentType,
-              totalToolUseCount: result.totalToolUseCount, classifyFn: ctx.handoffClassifyFn,
-            });
-            if (warning) text = `${warning}\n\n${text}`;
-          }
+          const text = result.content.map((c) => c.text).join("\n") || "(子代理无最终输出)";
           return finishWithWorktree(text, worktree);
         } catch (e) {
           // 异常路径同样要收尾:不摘监听器会漏在父 signal 上;不 settle 的话这个任务会在
@@ -379,16 +365,7 @@ export const agentTool = defineTool({
       const result = finalizeAgentTool(messages, agentId, {
         prompt: t, model: resolvedModelForDisplay, agentType: agentDef.agentType, startTime: Date.now(), isAsync: false, isBuiltInAgent,
       });
-      let text = result.content.map((c) => c.text).join("\n") || "(子代理无最终输出)";
-      // auto 模式 handoff 安全审查
-      if (ctx.handoffClassifyFn && ctx.permissionMode) {
-        const warning = await classifyHandoffIfNeeded({
-          agentMessages: [...promptMessages, ...messages], permissionMode: ctx.permissionMode,
-          abortSignal: new AbortController().signal, subagentType: agentDef.agentType,
-          totalToolUseCount: result.totalToolUseCount, classifyFn: ctx.handoffClassifyFn,
-        });
-        if (warning) text = `${warning}\n\n${text}`;
-      }
+      const text = result.content.map((c) => c.text).join("\n") || "(子代理无最终输出)";
       return finishWithWorktree(text, worktree);
     };
 

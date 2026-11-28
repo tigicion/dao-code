@@ -52,8 +52,8 @@ describe("VERIFY_AGENT", () => {
   it("disallowedTools 含 agent/edit/write", () => {
     expect(VERIFY_AGENT.disallowedTools).toContain("Agent");
   });
-  it("permissionMode = auto(子代理写操作走 AI 分类器,后台无人也能自答)", () => {
-    expect(VERIFY_AGENT.permissionMode).toBe("auto");
+  it("不声明 permissionMode(沿用父级权限模式)", () => {
+    expect(VERIFY_AGENT.permissionMode).toBeUndefined();
   });
 });
 
@@ -64,7 +64,7 @@ describe("GENERAL_PURPOSE_AGENT", () => {
   it("tools = undefined(全部)", () => {
     expect(GENERAL_PURPOSE_AGENT.tools).toBeUndefined();
   });
-  it("permissionMode = auto(子代理写操作走 AI 分类器,后台无人也能自答)", () => {
-    expect(GENERAL_PURPOSE_AGENT.permissionMode).toBe("auto");
+  it("不声明 permissionMode(沿用父级权限模式)", () => {
+    expect(GENERAL_PURPOSE_AGENT.permissionMode).toBeUndefined();
   });
 });

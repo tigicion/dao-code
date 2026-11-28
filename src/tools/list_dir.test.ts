@@ -36,13 +36,8 @@ describe("ListDir tool", () => {
     expect(listDirTool.name).toBe("ListDir");
   });
 
-  it("工作区外路径:未授权返回 Error(不再硬抛)", async () => {
+  it("工作区外路径:直接可列(读不设边界,凭据由权限引擎拦)", async () => {
     const out = await listDirTool.handler({ path: ".." }, { workspaceRoot: root });
-    expect(out).toContain("工作区之外");
-  });
-
-  it("工作区外路径:授权后可列", async () => {
-    const out = await listDirTool.handler({ path: ".." }, { workspaceRoot: root, approveExternalRead: async () => true });
     expect(out).not.toContain("工作区之外"); // 列出了父目录内容
   });
 });

@@ -21,7 +21,7 @@ interface BridgeOptions {
   tasks: () => unknown[];
   todos: () => unknown[];
   getPermissionMode?: () => string;
-  setPermissionMode?: (mode: 'default' | 'auto' | 'plan' | 'bypassPermissions') => void;
+  setPermissionMode?: (mode: 'default' | 'plan' | 'bypassPermissions') => void;
 }
 type Receipt = { id: string; text: string; status: "queued" | "consumed" | "rejected" | "canceled"; at: number };
 const clip = (text: string, max = 24000) => text.length > max ? text.slice(0, max) + "\n…（已截断）" : text;
@@ -113,9 +113,9 @@ export function createDeckBridge(options: BridgeOptions) {
       if(input.type==='permission') {
         if (!options.writable) { json(409, { error: "一次性 Dao 任务不支持切换权限" }); return; }
         if(!options.setPermissionMode || !options.getPermissionMode){json(409,{error:'当前 Dao 版本未接入权限切换，请更新入口并恢复会话'});return;}
-        if(!['default','auto','plan','bypassPermissions'].includes(input.mode||'')){json(400,{error:'未知权限模式'});return;}
+        if(!['default','plan','bypassPermissions'].includes(input.mode||'')){json(400,{error:'未知权限模式'});return;}
         if(!['idle','paused'].includes(scheduler.status().state)||attention||prompts.size){json(409,{error:'请先暂停执行并结束当前审批，再切换权限'});return;}
-        options.setPermissionMode(input.mode as 'default' | 'auto' | 'plan' | 'bypassPermissions');
+        options.setPermissionMode(input.mode as 'default' | 'plan' | 'bypassPermissions');
         event('permission',`权限模式已切换为 ${options.getPermissionMode()}`);
         result={id:input.id,status:'applied',permissionMode:options.getPermissionMode()};
       } else if (input.type === "message") {

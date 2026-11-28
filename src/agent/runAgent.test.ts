@@ -103,7 +103,7 @@ describe("filterIncompleteToolCalls", () => {
 
 // ---- 集成测试:阶段 2/3/4/7 接线(memory/hooks/worktree/subagentsDir/system 消息) ----
 
-const stubGate: ApprovalGate = { decide: () => "allow", decideAsync: async () => "allow", requestBatch: async () => new Map() };
+const stubGate: ApprovalGate = { decide: () => "allow", requestBatch: async () => new Map() };
 
 function mkTool(name: string): Tool {
   return { name, description: name, schema: z.object({}), handler: async () => "" } as unknown as Tool;
@@ -475,63 +475,24 @@ describe("runAgent 阶段接线", () => {
   });
 });
 
-describe("runAgent 子代理权限门(auto 模式分类器上下文)", () => {
-  // 复盘 session 20260721-215548-uq75:auto 模式主 agent 派子代理,子代理跑 npm run typecheck
-  // 这类完全无害、跟自己任务高度相关的命令,却被反复转人工确认。根因是子代理的 gate 虽然靠
-  // withModeOverride 换了 mode,但分类器绑死的还是根 session 的转录——子代理自己在做什么,
-  // 分类器完全看不见,"相关性"判断必然失真。这里验证 runAgent 把子代理自己的 sub.messages
-  // 接给了子代理 gate 的分类器,而不是父级传进来的那份。
-  it("子代理是真实 PermissionGate 时,分类器收到的是子代理自己的 messages,不是父级传入的", async () => {
-    const received: ChatMessage[][] = [];
-    const parentMessages: ChatMessage[] = [{ role: "user", content: "根会话消息,不该被子代理分类器看到" }];
-    const parentGate = new PermissionGate(
-      () => "default", // 父级 mode 无所谓,agentDef.permissionMode="auto" 会覆盖
-      () => emptyPermissions(),
-      async (reqs) => new Map(reqs.map((r) => [r.id, "deny" as const])),
-      async () => {},
-      () => {},
-      async (_t, _a, messages) => { received.push(messages); return true; },
-      () => parentMessages,
-    );
-    const params = baseParams({
-      gate: parentGate,
-      agentDef: { agentType: "t", whenToUse: "", source: "built-in", permissionMode: "auto", getSystemPrompt: () => "子代理系统提示" } as BuiltInAgentDef,
-      runTurn: async (deps) => {
-        await deps.gate.requestBatch([
-          { id: "1", toolName: "Bash", capability: "exec", summary: "", argsJson: '{"command":"npm run typecheck"}' },
-        ]);
-        deps.session.messages.push({ role: "assistant", content: "done" });
-      },
-    });
-    await drain(runAgent(params));
-    expect(received).toHaveLength(1);
-    expect(received[0]).not.toBe(parentMessages);
-    expect(received[0]!.some((m) => m.role === "system" && String(m.content).includes("子代理系统提示"))).toBe(true);
+describe("runAgent 子代理权限门", () => {
+  const mkGate = (mode: "default" | "bypassPermissions", onPrompt?: () => void) => new PermissionGate({
+    getMode: () => mode,
+    getRules: () => emptyPermissions(),
+    prompt: async (reqs) => { onPrompt?.(); return new Map(reqs.map((r) => [r.id, "deny" as const])); },
+    getWorkspaceRoot: () => "/tmp/dao-runagent-ws",
+    persistRule: () => {},
+    persistDir: () => {},
   });
 
-  // 真实撞见(2026-08-01,torch-tensor-parallelism + video-processing 两次独立 terminal-bench trial):
-  // headless(--yolo --eval,无人可应答审批)会话派 verify/general-purpose 子代理时,子代理的综合
-  // Bash 调用被"用户拒绝执行该工具"拒掉——根因是 VERIFY_AGENT/GENERAL_PURPOSE_AGENT 都声明了
-  // permissionMode:"auto",而 auto 下敏感目标/危险命令仍会落到 ask,ask 在无人应答的 headless
-  // 场景下恒等于拒绝。父级会话本身是 bypassPermissions(yolo)时,子代理不该被自己声明的权限模式
-  // 降级到一个"必须有人应答"的模式——没有人能应答。
-  it("父级 gate 处于 bypassPermissions(yolo)时,子代理即便声明 permissionMode=auto,exec 类调用也不会被降级到需要人工应答的 ask", async () => {
+  it("子代理沿用父级模式:父级 yolo 时子代理即便声明其它 permissionMode 也是 yolo", async () => {
     let promptCalled = false;
-    const parentGate = new PermissionGate(
-      () => "bypassPermissions",
-      () => emptyPermissions(),
-      async (reqs) => { promptCalled = true; return new Map(reqs.map((r) => [r.id, "deny" as const])); },
-      async () => {},
-      () => {},
-      undefined,
-      () => [],
-    );
     let decision: string | undefined;
     const params = baseParams({
-      gate: parentGate,
-      agentDef: { agentType: "verify", whenToUse: "", source: "built-in", permissionMode: "auto", getSystemPrompt: () => "" } as BuiltInAgentDef,
+      gate: mkGate("bypassPermissions", () => { promptCalled = true; }),
+      agentDef: { agentType: "verify", whenToUse: "", source: "built-in", permissionMode: "default", getSystemPrompt: () => "" } as BuiltInAgentDef,
       runTurn: async (deps) => {
-        decision = deps.gate.decide("Bash", '{"command":"python3 script.py"}', { capability: "exec" } as Tool);
+        decision = deps.gate.decide("Write", '{"path":"/usr/local/x"}', { capability: "write" } as Tool);
         deps.session.messages.push({ role: "assistant", content: "done" });
       },
     });
@@ -540,22 +501,13 @@ describe("runAgent 子代理权限门(auto 模式分类器上下文)", () => {
     expect(promptCalled).toBe(false);
   });
 
-  it("父级 gate 处于普通交互模式(如 default)时,子代理声明的 permissionMode=auto 照常生效(不受上面 yolo 特判影响)", async () => {
-    const parentGate = new PermissionGate(
-      () => "default",
-      () => emptyPermissions(),
-      async (reqs) => new Map(reqs.map((r) => [r.id, "deny" as const])),
-      async () => {},
-      () => {},
-      undefined,
-      () => [],
-    );
+  it("子代理不能借 agentDef 把自己升级到 yolo", async () => {
     let decision: string | undefined;
     const params = baseParams({
-      gate: parentGate,
-      agentDef: { agentType: "verify", whenToUse: "", source: "built-in", permissionMode: "auto", getSystemPrompt: () => "" } as BuiltInAgentDef,
+      gate: mkGate("default"),
+      agentDef: { agentType: "x", whenToUse: "", source: "built-in", permissionMode: "bypassPermissions", getSystemPrompt: () => "" } as BuiltInAgentDef,
       runTurn: async (deps) => {
-        decision = deps.gate.decide("Bash", '{"command":"python3 script.py"}', { capability: "exec" } as Tool);
+        decision = deps.gate.decide("Write", '{"path":"/usr/local/x"}', { capability: "write" } as Tool);
         deps.session.messages.push({ role: "assistant", content: "done" });
       },
     });

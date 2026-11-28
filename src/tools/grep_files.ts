@@ -122,13 +122,7 @@ export const grepFilesTool = defineTool({
     ),
   }),
   handler: async (args, ctx) => {
-    const { abs: root, external } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path ?? ".");
-    if (external && !(await (ctx.approveExternalRead?.(root) ?? Promise.resolve(false)))) {
-      return msg(
-        `Error: ${args.path} 在工作区之外,未获授权访问(可在弹出的授权中放行)。`,
-        `Error: ${args.path} is outside the workspace; access not authorized (you may grant access in the popup).`,
-      );
-    }
+    const { abs: root } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path ?? ".");
     let re: RegExp;
     const flags = args.ignore_case ? "gi" : "g";
     try {

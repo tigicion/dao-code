@@ -3,9 +3,9 @@ import type { ToolCall, ToolMessage } from "../client/types.js";
 import type { Capability, ToolContext } from "./types.js";
 import type { ToolRegistry } from "./registry.js";
 import type { ApprovalGate, ApprovalRequest } from "../approval/types.js";
-import { isSensitiveCall, isDangerousCall } from "../permissions/engine.js";
+import { commandOf } from "../permissions/engine.js";
+import { hardlineReason } from "../permissions/hardline.js";
 import { auditDecision } from "../permissions/audit.js";
-import { rememberRule } from "../permissions/identity.js";
 import { getLang } from "../i18n/i18n.js";
 
 // 给审批/展示用的人类可读摘要:命令保留【真实换行】(而非原始 JSON 的字面 \n),路径类只显路径。
@@ -159,41 +159,34 @@ export async function executeToolCalls(
   }
 
   // 1. 逐次裁决:产出"待运行"集合与即时拒绝消息。
-  // async for-of:Bash 的 Bash 工具需 AST 解析(精确子命令提取 + too-complex fail-closed)。
   const gatedRequests: ApprovalRequest[] = [];
   const toRun = new Set<string>();
   for (const tc of runnable) {
     const tool = registry.get(tc.function.name);
     const args = effArgs.get(tc.id)!; // 最终入参(已 apply updatedInput);裁决一律基于它
-    let decision = tool ? await gate.decideAsync(tc.function.name, args, tool) : "allow";
+    let decision = tool ? gate.decide(tc.function.name, args, tool) : "allow";
     const cap0 = tool?.capability ?? "unknown";
     // PreToolUse 钩子的"最后一公里"裁决覆盖规则判定:
-    // block/deny 最强(直接拒);ask 强制人工审批;allow 仅在非敏感/非危险时把 ask 降为放行,绝不覆盖规则 deny。
+    // block/deny 最强(直接拒);ask 强制人工审批;allow 可把 ask 降为放行,但硬黑名单除外。
     const hook = preHooks.get(tc.id);
     if (hook?.block || hook?.permissionDecision === "deny") decision = "deny";
     else if (hook?.permissionDecision === "ask" && decision !== "deny") decision = "ask";
     else if (hook?.permissionDecision === "allow" && decision === "ask") {
-      const risky = isSensitiveCall(tc.function.name, args) || isDangerousCall(tc.function.name, args);
-      if (!risky) decision = "allow";
+      const cmd = commandOf(tc.function.name, args);
+      if (!(cmd && hardlineReason(cmd))) decision = "allow";
     }
     if (decision === "allow") { toRun.add(tc.id); ctx.permAudit?.decided(tc.function.name, cap0, "allow", "rule"); }
     else if (decision === "deny") {
       const reason = hook?.block || hook?.permissionDecision === "deny"
         ? `[被 hook 阻止] ${hook.reason || "权限被 hook 拒绝(deny)。"}`
-        : "该操作被权限规则拒绝(deny)。deny 是不可协商的硬拦截,无法通过用户同意覆盖--不要重试、不要询问用户能否执行。如需放行,请用户在 .dao/settings.json 调整 permissions。";
+        : "该操作被工具自身的安全检查拒绝(deny),无法通过用户同意覆盖--不要重试同一调用。";
       results.set(tc.id, rejectMsg(tc, reason)); ctx.permAudit?.decided(tc.function.name, cap0, "deny", "rule");
     }
     else {
-      // sensitive=true 标记敏感目标/危险命令:auto 模式跳过分类器直接走人工;
-      // dangerous=true 标记极端危险命令(rm -rf /、提权等)——子开关开启后仍要确认,
-      // 审批界面据此不提供"开启敏感操作整体放行"选项。
-      const sensitive = isSensitiveCall(tc.function.name, args) || isDangerousCall(tc.function.name, args);
-      const dangerous = isDangerousCall(tc.function.name, args);
+      // 硬黑名单/凭据等标记与"始终允许"的记忆键由 gate.requestBatch 补全。
       gatedRequests.push({
         id: tc.id, toolName: tc.function.name, capability: tool!.capability,
         summary: describeCall(tc.function.name, args), argsJson: args,
-        sensitive, dangerous,
-        noPersist: rememberRule(tc.function.name, args) === null, // 记不成规则 → 才不提供"始终允许"
       });
     }
   }
@@ -204,12 +197,7 @@ export async function executeToolCalls(
   for (const r of gatedRequests) {
     const tc = toolCalls.find((t) => t.id === r.id)!;
     const capA = registry.get(tc.function.name)?.capability ?? "unknown";
-    // 区分这次是分类器自动放行的还是真弹窗问了人——gate 没实现该方法(如测试假 gate)时默认按
-    // "human"记,宁可高估打扰次数也不能把真人审批悄悄记成分类器。
-    const source = gate.lastApprovalSource?.(tc.id) ?? "human";
-    if (approvals.get(tc.id)) { toRun.add(tc.id); ctx.permAudit?.decided(tc.function.name, capA, "ask-approved", source); }
-    // 走到这里的拒绝都是人工审批里用户选了"否"(auto 模式不再自动拒绝,拿不准的会转人工;
-    // 分类器本身从不产出"拒绝",denied 恒为 human)。
+    if (approvals.get(tc.id)) { toRun.add(tc.id); ctx.permAudit?.decided(tc.function.name, capA, "ask-approved", "human"); }
     else { results.set(tc.id, rejectMsg(tc, "用户拒绝执行该工具。")); ctx.permAudit?.decided(tc.function.name, capA, "ask-denied", "human"); }
   }
 

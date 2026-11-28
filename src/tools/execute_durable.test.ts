@@ -8,7 +8,7 @@ import {executeToolCalls} from "./execute.js";
 import {ToolRegistry} from "./registry.js";
 import {defineTool} from "./types.js";
 import type {ApprovalGate} from "../approval/types.js";
-const gate:ApprovalGate={decide:()=>"allow",decideAsync:async()=>"allow",requestBatch:async()=>new Map()};
+const gate:ApprovalGate={decide:()=>"allow",requestBatch:async()=>new Map()};
 const call={id:"write",type:"function" as const,function:{name:"Write",arguments:"{}"}};
 function fixture(){
  const dir=mkdtempSync(path.join(tmpdir(),"dao-tool-journal-"));

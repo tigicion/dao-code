@@ -51,9 +51,9 @@ describe("Monitor", () => {
     await waitUntil(() => taskManager.get(taskId)?.status === "canceled");
   });
 
-  it("危险命令走 checkPermissions 强制确认(ask)", () => {
-    const result = monitorTool.checkPermissions!(JSON.stringify({ command: "rm -rf /", description: "危险" }));
-    expect(result).toBe("ask");
+  it("隐藏 Unicode 的命令走 checkPermissions 强制确认(ask);灾难命令由权限引擎的硬黑名单统一判定", () => {
+    expect(monitorTool.checkPermissions!(JSON.stringify({ command: "ls\u200b -la", description: "x" }))).toBe("ask");
+    expect(monitorTool.checkPermissions!(JSON.stringify({ command: "rm -rf /", description: "危险" }))).toBeNull();
   });
 
   it("普通命令 checkPermissions 不干预", () => {

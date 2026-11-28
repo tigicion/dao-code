@@ -42,13 +42,7 @@ export const readFileTool = defineTool({
     limit: z.number().int().min(1).optional().describe("最多读取的行数"),
   }),
   handler: async (args, ctx) => {
-    const { abs, external } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path);
-    if (external && !(await (ctx.approveExternalRead?.(abs) ?? Promise.resolve(false)))) {
-      return msg(
-        `Error: ${args.path} 在工作区之外,未获授权访问(可在弹出的授权中放行)。`,
-        `Error: ${args.path} is outside the workspace; access not authorized (you may grant access in the popup).`,
-      );
-    }
+    const { abs } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path);
     // 大小护栏:超大文件不整读(防 OOM/爆上下文),提示用 offset/limit 或 Grep。
     const st = await fs.stat(abs);
     const MAX_BYTES = 5 * 1024 * 1024;

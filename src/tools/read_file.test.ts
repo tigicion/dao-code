@@ -39,16 +39,11 @@ describe("Read tool", () => {
     expect(readFileTool.name).toBe("Read");
   });
 
-  it("工作区外路径:未授权返回 Error(不再硬抛)", async () => {
-    const out = await readFileTool.handler({ path: "../escape.txt" }, { workspaceRoot: root });
-    expect(out).toContain("工作区之外");
-  });
-
-  it("工作区外路径:授权后可读", async () => {
+  it("工作区外路径:直接可读(读不设边界,凭据由权限引擎拦)", async () => {
     await fs.writeFile(path.join(root, "..", "outside-read.txt"), "外部内容", "utf8");
     const out = await readFileTool.handler(
       { path: "../outside-read.txt" },
-      { workspaceRoot: root, approveExternalRead: async () => true },
+      { workspaceRoot: root },
     );
     expect(out).toContain("外部内容");
   });

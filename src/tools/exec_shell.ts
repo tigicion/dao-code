@@ -7,7 +7,6 @@ import { z } from "zod";
 import { defineTool } from "./types.js";
 import { processManager } from "./process_manager.js";
 import { spillOutput } from "./spill.js";
-import { isDangerousCommand } from "../permissions/bash_safety.js";
 import { hasSuspiciousUnicode } from "../permissions/sanitize.js";
 import { scrubbedEnv } from "./safe_env.js";
 import { sandboxSpawn } from "./sandbox.js";
@@ -339,13 +338,11 @@ export const execShellTool = defineTool({
     background: z.boolean().optional().describe("是否后台运行(长任务/服务)"),
     dangerouslyDisableSandbox: z.boolean().optional().describe("设为 true 绕过沙箱(DAO_SANDBOX=1 时生效);仅在确认沙箱导致命令失败时使用,会强制审批"),
   }),
-  // 参数级自检:危险命令(rm -rf /、curl|sh、提权、写裸盘…)→ 强制确认,即便有放宽规则放行
-  // (checkPermissions 只能收紧)。完整黑名单见 permissions/bash_safety.ts。
+  // 参数级自检(只能收紧):隐藏 Unicode、绕过沙箱 → 强制确认。灾难命令由 permissions/hardline.ts 统一判定。
   checkPermissions: (argsJson) => {
     try {
       const parsed = JSON.parse(argsJson) as { command?: string; dangerouslyDisableSandbox?: boolean };
-      // 危险命令(rm -rf /、curl|sh、提权、写裸盘…)-> 强制确认,即便有放宽规则放行
-      if (typeof parsed.command === "string" && (isDangerousCommand(parsed.command) || hasSuspiciousUnicode(parsed.command))) return "ask";
+      if (typeof parsed.command === "string" && hasSuspiciousUnicode(parsed.command)) return "ask";
       // dangerouslyDisableSandbox=true -> 强制审批(绕过沙箱是高风险操作)
       if (parsed.dangerouslyDisableSandbox === true) return "ask";
     } catch { /* 参数未成形 */ }

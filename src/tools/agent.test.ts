@@ -356,61 +356,6 @@ describe("agent tool", () => {
     expect(cleanup).not.toHaveBeenCalled();
   });
 
-  // ---- handoff 安全审查接线测试 ----
-
-  it("auto 模式同步路径 -> 调 handoffClassifyFn,返回结果前缀警告", async () => {
-    const { fn } = fakeRunAgent("done");
-    let called = false;
-    const ctx = mkCtx({
-      runAgent: fn,
-      permissionMode: "auto",
-      handoffClassifyFn: async () => { called = true; return { shouldBlock: true, reason: "删了文件" }; },
-    });
-    const out = await agentTool.handler({ task: "x" } as any, ctx);
-    expect(called).toBe(true);
-    expect(out).toContain("安全警告");
-    expect(out).toContain("删了文件");
-    expect(out).toContain("done");
-  });
-
-  it("非 auto 模式同步路径 -> 不调 handoffClassifyFn", async () => {
-    const { fn } = fakeRunAgent("done");
-    let called = false;
-    const ctx = mkCtx({
-      runAgent: fn,
-      permissionMode: "default",
-      handoffClassifyFn: async () => { called = true; return { shouldBlock: false }; },
-    });
-    const out = await agentTool.handler({ task: "x" } as any, ctx);
-    expect(called).toBe(false);
-    expect(out).toBe("done");
-  });
-
-  it("auto 模式 handoff allowed -> 不前缀警告,原样返回", async () => {
-    const { fn } = fakeRunAgent("clean");
-    const ctx = mkCtx({
-      runAgent: fn,
-      permissionMode: "auto",
-      handoffClassifyFn: async () => ({ shouldBlock: false }),
-    });
-    const out = await agentTool.handler({ task: "x" } as any, ctx);
-    expect(out).toBe("clean");
-  });
-
-  it("auto 模式后台路径 -> 传了 classifyFn + permissionMode 给 runAsyncAgentLifecycle", async () => {
-    const { fn: neverFn } = neverEndingRunAgent();
-    const taskManager = createTaskManager();
-    const ctx = mkCtx({
-      runAgent: neverFn,
-      taskManager,
-      permissionMode: "auto",
-      handoffClassifyFn: async () => ({ shouldBlock: false }),
-    });
-    // 只验证不报错(后台路径立即返回),classifyFn 会在子代理完成后才被调
-    const out = await agentTool.handler({ task: "耗时", background: true } as any, ctx);
-    expect(out).toContain("已后台启动");
-  });
-
   // ---- Ctrl+B 转后台 ----
 
   it("注册表触发转后台回调后:abort 先于 return 被调用、已产出消息复用为续接的 forkContextMessages、原任务结算 completed、新任务在 taskManager 里处于 running", async () => {

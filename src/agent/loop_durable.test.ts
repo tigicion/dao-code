@@ -25,7 +25,7 @@ function fixture(calls: ToolCall[]) {
   const deps: TurnDeps = {
     session, registry, ctx: { workspaceRoot: dir, durableStore: store },
     config: { baseUrl: "https://unused", apiKey: "unused" },
-    gate: { decide: () => "allow", decideAsync: async () => "allow", requestBatch: async () => new Map() },
+    gate: { decide: () => "allow", requestBatch: async () => new Map() },
     write: () => {}, executeToolCalls, onCheckpoint: save,
     streamChat: (() => (async function* () { return { role: "assistant" as const, content: null, tool_calls: calls }; })()) as TurnDeps["streamChat"],
   };
