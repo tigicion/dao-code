@@ -83,7 +83,7 @@ Session log + crash recovery (`dao -c`); **shadow-git checkpoints** (`/restore` 
 
 Rich Ink rendering + a Taiji splash + light/dark adaptation; `@` file references, slash-command Tab completion, **steering (type while a turn is running, queued)**, diffs with line numbers + syntax highlighting, thinking blocks, todo checklists, a Taoist-verb spinner; **ESC interrupts** (model stream and shell stop together); non-TTY auto-fallback to a plain-text REPL.
 
-> **Basics (mirror CC, all shipped):** 24 tools · layered `allow/ask/deny` permissions + `auto` smart approval + defense-in-depth (secret scanning / SSRF / sandbox / keychain) · Skills (incl. **auto-adapting foreign skills'** tool names & model tiers) · MCP (stdio + HTTP/SSE, tools/resources/prompts) · Hooks (5 lifecycle events) · custom subagents / slash commands / plugins · multi-account profiles (`/account`) · OS cron scheduling (`/schedule`). See [Extension system](#-extension-system) and the tool overview below.
+> **Basics (mirror CC, all shipped):** 24 tools · boundary-based permissions (workspace allowed + catastrophic-command hardline) + defense-in-depth (secret scanning / SSRF / sandbox / keychain) · Skills (incl. **auto-adapting foreign skills'** tool names & model tiers) · MCP (stdio + HTTP/SSE, tools/resources/prompts) · Hooks (5 lifecycle events) · custom subagents / slash commands / plugins · multi-account profiles (`/account`) · OS cron scheduling (`/schedule`). See [Extension system](#-extension-system) and the tool overview below.
 
 ---
 
@@ -140,7 +140,7 @@ Common slash commands (full list via `/help`):
 |---|---|
 | `/init` | Scan the repo and generate `DAO.md` (project overview/conventions, auto-loaded in future sessions) |
 | `/model [id]` | Switch model (no arg toggles `deepseek-v4-pro` / `deepseek-flash`) |
-| `/mode [x]` | Permission mode `default` / `auto` (smart approval) / `yolo` (also **Shift+Tab** to cycle) |
+| `/mode [x]` | Permission mode `default` / `yolo` (also **Shift+Tab** to toggle) |
 | `/plan` | Quick toggle plan (read-only + propose) / normal |
 | `/goal <objective>` | Autonomous long-task mode (auto-approve + keep going; large tasks auto-staged) |
 | `/cost` | Token usage & cache hit rate |
@@ -164,7 +164,7 @@ dao
 - Type a message and press Enter; `↑/↓` browse history; `Esc` interrupts the current turn; lines starting with `/` are slash commands (with completion hints).
 - Inline editing: `←/→` move cursor, `Ctrl-A/E` line start/end, `Ctrl-W` delete word, `Backspace/Delete` delete at cursor; paste supported (no auto-submit).
 - `@` to reference a file: type `@` + a path fragment to list matches, `Tab` to complete.
-- Write/exec operations go through the approval gate (`[y] once  [a] remember (write allow rule)  [n] deny`); you can also pre-allow or block with allow/ask/deny rules in `.dao/settings.json` (see "Extension system · Permissions"); `/yolo` or `--yolo` auto-approves everything (deny still blocks).
+- In-workspace reads/writes and commands run directly; outside writes, credential files, MCP tools and catastrophic commands go through the approval gate (`[y] once [s] session [a] always [n] deny`, see "Extension system · Permissions"); `/yolo` or `--yolo` auto-approves everything (catastrophic commands still ask).
 
 Press **Ctrl+T** during execution to inspect subagent status, elapsed time, tool-call count and recent output. The panel reads local records every second without model requests. Use `↑/↓` to select a task, `PgUp/PgDn` for history, and `Esc` or `Ctrl+T` to close without interrupting tasks. Completed and failed tasks remain visible. Use `DAO_SUBAGENT_MAX_TURNS=800 dao` for a larger budget; an agent definition’s `maxTurns` takes precedence.
 
@@ -211,13 +211,13 @@ Built for long tasks that "run autonomously for a long time without drifting, ar
 
 ## 🧩 Extension system
 
-- **Permissions**: three-state rules `allow / ask / deny`, syntax `Tool(specifier)` — `Bash(npm run test:*)` (command prefix), `Edit(src/**)`/`Read(//etc/**)` (gitignore-style path glob), `WebFetch(domain:example.com)`, bare tool names, `mcp__server__tool`. Priority **deny > dangerous commands > bypass > sensitive targets > ask > allow > mode/capability default** (deny is a hard blacklist, blocking even under YOLO; dangerous commands like `rm -rf /` also always require confirmation).
-  - **Layering** (low→high priority): `~/.dao/settings.json` (user) < `.dao/settings.json` (project, committed) < `.dao/settings.local.json` (local, not committed) < **CLI** (`--allow`/`--deny`/`--add-dir`/`--permission-mode`) < **enterprise managed policy** (`/etc/dao/managed-settings.json` etc., not overridable by lower layers).
-  - **Compound commands checked per-segment**: `cd /tmp && rm -rf x` is split on `&&`/`||`/`;`/`|`; any sub-command hitting deny blocks the whole line (no bypass).
-  - **Permission modes** (`/mode <x>` or **Shift+Tab** to cycle; shown in the status bar): `default` (approve on demand) / `auto` (AI-classifier smart approval: read-only and in-workspace edits auto-pass, sensitive targets and uncertain calls go to the classifier, which blocks secrets like `~/.ssh/id_rsa` and asks a human when unsure) / `bypassPermissions` (= YOLO, no approval except deny + dangerous commands; switchable in-session via `/mode yolo` or `/yolo`). `plan` (read-only planning, write/exec denied) is also a permission mode but not in the `/mode` cycle — enter via `/plan`, `settings.defaultMode`, or `--permission-mode plan`.
-  - **Four approval choices**: `[y]` once / `[s]` this session / `[a]` remember (write an allow rule to `.dao/settings.local.json`) / `[n]` deny.
-  - `additionalDirectories`: pre-authorized directories outside the workspace, read without prompting.
-  - Engine: `src/permissions/` (rules / identity / settings / engine / gate), with end-to-end tests.
+- **Permissions**: no static guessing about commands (regex or an AI classifier guessing bash/python either asks too much or misses too much); only a few deterministic checks:
+  - **Hardline list** (confirmation in every mode incl. YOLO, "once" only): `rm -r` of root/home/system dirs, `mkfs`, `dd`/redirect to raw disks, fork bomb, `curl|sh`, shutdown/reboot, `git push --force`. Only command positions count — quoted strings and heredoc bodies are data (a commit message mentioning `rm -rf ~` is not blocked).
+  - **Default mode**: Bash and in-workspace reads/writes run directly; it asks only for **writes outside the workspace**, **credential/key files** (`~/.ssh`, `~/.aws`, `.env`, `*.pem`…), and **first use of an MCP tool**.
+  - **YOLO** (`/yolo`, `/mode yolo`, Shift+Tab, `--yolo`): only the hardline list still asks. `plan` is not a permission mode but a read-only session state (write/exec tools are removed).
+  - **Approval**: `[y]` once / `[s]` this session / `[a]` always / `[n]` deny. "Always" remembers the category, not the literal call: an outside write adds its directory (git repo root) to `additionalDirectories`; a credential file is remembered by path; an MCP tool by name. Inspect/remove via `/permissions`.
+  - **Config**: `permissions.allow` (rules, `Tool(specifier)` syntax), `permissions.additionalDirectories`, `permissions.defaultMode` (`default`/`bypassPermissions`); layered `~/.dao/settings.json` < `.dao/settings.json` < `.dao/settings.local.json` < CLI (`--allow`/`--add-dir`/`--permission-mode`) < enterprise policy. Legacy `deny`/`ask`/`autoMode` keys are ignored; use a PreToolUse hook for custom blocking.
+  - Engine: `src/permissions/` (hardline / engine / gate / rules / settings).
 - **Custom subagent types**: `.dao/agents/<name>.md` (frontmatter: name/description/tools allowlist/model + body prompt). Pick with the `agent` tool's `agent_type`; each has its own role and tools.
 - **Custom slash commands**: `.dao/commands/<name>.md` (body is a prompt template, `$ARGUMENTS`/`$1`). `/<name> args` expands into a single turn.
 - **Skills (ready-to-use skills)**: `.dao/skills/<name>/SKILL.md`. Progressive disclosure: startup lists only name+description; the model loads the body on demand via the `skill` tool.

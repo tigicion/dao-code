@@ -85,7 +85,7 @@ Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读�
 
 Ink 富渲染 + 太极开屏 + 亮暗自适应;`@` 引文件、slash Tab 补全、**steering(回合运行中打字排队)**、带行号+语法高亮的 diff、思考块、todo 复选框、道家动词 spinner;**ESC 一键打断**(模型流与 shell 一并停);非 TTY 自动回退纯文本 REPL。
 
-> **基本功(均已落地)**:24 个工具 · `allow/ask/deny` 分层权限 + `auto` 智能审批 + 安全纵深(密钥扫描/SSRF/沙箱/钥匙串)· Skills(含**外来技能自动适配**工具名与模型档)· MCP(stdio + HTTP/SSE,tools/resources/prompts)· Hooks(5 生命周期事件)· 自定义子代理 / slash 命令 / 插件 · profile 多账户(`/account`)· OS 定时调度(`/schedule`)。详见 [扩展系统](#-扩展系统)与下方工具一览。
+> **基本功(均已落地)**:24 个工具 · 边界式权限(工作区内放行 + 灾难命令硬黑名单)+ 安全纵深(密钥扫描/SSRF/沙箱/钥匙串)· Skills(含**外来技能自动适配**工具名与模型档)· MCP(stdio + HTTP/SSE,tools/resources/prompts)· Hooks(5 生命周期事件)· 自定义子代理 / slash 命令 / 插件 · profile 多账户(`/account`)· OS 定时调度(`/schedule`)。详见 [扩展系统](#-扩展系统)与下方工具一览。
 
 ---
 
@@ -142,7 +142,7 @@ npm install && npm run build && npm link   # 之后可全局 dao
 |---|---|
 | `/init` | 扫描本仓库生成 `DAO.md`(项目概览/约定,供以后会话自动加载) |
 | `/model [id]` | 切换模型(不带参数在 `deepseek-v4-pro` / `deepseek-flash` 间切换) |
-| `/mode [x]` | 权限模式 `default` / `auto`(智能审批)/ `yolo`(亦 **Shift+Tab** 循环) |
+| `/mode [x]` | 权限模式 `default` / `yolo`(亦 **Shift+Tab** 切换) |
 | `/plan` | 快捷切换 plan(只读+提方案)/ normal |
 | `/goal <目标>` | 长任务自主模式(自动批准 + 连续推进,大任务自动分阶段) |
 | `/cost` | 查看 token 用量与缓存命中率 |
@@ -166,7 +166,7 @@ dao
 - 输入消息回车发送;`↑/↓` 翻历史;`Esc` 打断当前回合;`/` 开头走斜杠命令(带补全提示)。
 - 行内编辑:`←/→` 移光标、`Ctrl-A/E` 行首尾、`Ctrl-W` 删词、`Backspace/Delete` 按光标删;支持粘贴(不自动提交)。
 - `@` 引用文件:输入 `@` + 路径片段,列出匹配文件,`Tab` 补全。
-- 写/执行类操作经审批门(`[y]本次 [a]记住(写 allow 规则) [n]拒绝`);也可在 `.dao/settings.json` 用 allow/ask/deny 规则预先放行或拦截(见「扩展系统 · 权限控制」);`/yolo` 或 `--yolo` 全自动批准(deny 仍拦)。
+- 工作区内的读写与命令直接执行;越界写入、凭据文件、MCP 工具和灾难命令才经审批门(`[y]本次 [s]本会话 [a]始终允许 [n]拒绝`,见「扩展系统 · 权限控制」);`/yolo` 或 `--yolo` 全自动批准(灾难命令仍需确认)。
 
 运行中按 **Ctrl+T** 查看子 agent 执行情况:状态、耗时、工具调用次数和最近输出(每秒读取本地记录,不请求模型)。`↑/↓` 切换任务,`PgUp/PgDn` 翻看历史,`Esc` 或 `Ctrl+T` 关闭面板且不打断任务。已完成和失败的任务也保留在列表中。需要更大预算时可运行 `DAO_SUBAGENT_MAX_TURNS=800 dao`;单个 agent 定义中的 `maxTurns` 优先于该变量。
 
@@ -213,13 +213,13 @@ dao "把 src/utils.ts 里的 formatDate 改成支持时区"
 
 ## 🧩 扩展系统
 
-- **权限控制**:规则三态 `allow / ask / deny`,语法 `Tool(specifier)`——`Bash(npm run test:*)`(命令前缀)、`Edit(src/**)`/`Read(//etc/**)`(gitignore 式路径 glob)、`WebFetch(domain:example.com)`、裸工具名、`mcp__server__tool`。优先级 **deny > 危险命令 > bypass > 敏感目标 > ask > allow > 模式/能力默认**(deny 是硬黑名单,YOLO 下也拦;`rm -rf /` 这类危险命令任何模式都强制确认)。
-  - **分层**(低→高优先级):`~/.dao/settings.json`(用户)< `.dao/settings.json`(项目,入库)< `.dao/settings.local.json`(本地,不入库)< **CLI**(`--allow`/`--deny`/`--add-dir`/`--permission-mode`)< **企业托管策略**(`/etc/dao/managed-settings.json` 等,不可被下层覆盖)。
-  - **复合命令逐段检查**:`cd /tmp && rm -rf x` 会按 `&&`/`||`/`;`/`|` 拆开,任一子命令命中 deny 即整条拦截(杜绝绕过)。
-  - **权限模式**(`/mode <x>` 或 **Shift+Tab** 循环;状态栏显示):`default`(按需审批)/ `auto`(AI 分类器智能审批:只读与工作区内编辑自动放行,敏感目标与拿不准的调用交分类器——私钥如 `~/.ssh/id_rsa` 会被分类器 BLOCK、拿不准转人工)/ `bypassPermissions`(=YOLO,免审批,仅 deny 与危险命令仍拦;可 `/mode yolo` 或 `/yolo` 会话内切换)。`plan`(只读规划,写/exec 一律 deny)也是权限模式,但不参与 `/mode` 切换——用 `/plan`、`settings.defaultMode` 或 `--permission-mode plan` 进入。
-  - **审批四档**:`[y]` 本次 / `[s]` 本会话 / `[a]` 记住(写 allow 规则到 `.dao/settings.local.json`)/ `[n]` 拒绝。
-  - `additionalDirectories`:预授权的工作区外目录,读取不弹窗。
-  - 引擎:`src/permissions/`(rules / identity / settings / engine / gate),含端到端测试。
+- **权限控制**:不静态猜命令(正则/AI 分类器猜 bash/python 只会在"问太多"与"漏太多"间二选一),只看几件确定的事:
+  - **硬黑名单**(任何模式含 YOLO 都要确认,且只能"仅本次"):`rm -r` 删根/家/系统目录、`mkfs`、`dd`/重定向写裸盘、fork bomb、`curl|sh`、关机重启、`git push --force`。只看命令位置,引号字符串与 heredoc 正文不算(commit message 里写 `rm -rf ~` 不会被拦)。
+  - **默认模式**:Bash 与工作区内读写直接放行;只在 **写工作区外路径**、**读写凭据/密钥文件**(`~/.ssh`、`~/.aws`、`.env`、`*.pem` 等)、**首次调用 MCP 工具** 时询问。
+  - **YOLO**(`/yolo`、`/mode yolo`、Shift+Tab、`--yolo`):只剩硬黑名单要确认。`plan` 不是权限模式,而是会话只读状态(写/执行工具直接移除)。
+  - **审批**:`[y]` 仅本次 / `[s]` 本会话 / `[a]` 始终允许 / `[n]` 拒绝。"始终允许"按类别记,下次同类不再问:越界写入 → 把该目录(所在 git 仓库根)加进 `additionalDirectories`;凭据文件 → 记该文件;MCP → 记工具名。`/permissions` 查看与移除。
+  - **配置**:`permissions.allow`(放行规则,语法 `Tool(specifier)`)、`permissions.additionalDirectories`、`permissions.defaultMode`(`default`/`bypassPermissions`);分层 `~/.dao/settings.json` < `.dao/settings.json` < `.dao/settings.local.json` < CLI(`--allow`/`--add-dir`/`--permission-mode`)< 企业托管策略。旧的 `deny`/`ask`/`autoMode` 字段已废弃,自定义拦截请用 PreToolUse hook。
+  - 引擎:`src/permissions/`(hardline / engine / gate / rules / settings)。
 - **自定义子代理类型**:`.dao/agents/<name>.md`(frontmatter:name/description/tools 白名单/model + 正文 prompt)。`agent` 工具 `agent_type` 指定;各有专属角色与工具。
 - **自定义 slash 命令**:`.dao/commands/<name>.md`(正文为 prompt 模板,`$ARGUMENTS`/`$1`)。`/<name> 参数` 展开成一个回合跑。
 - **Skill(开箱即用技能)**:`.dao/skills/<name>/SKILL.md`。渐进式披露:启动只列 name+description,模型用 `skill` 工具按需加载正文。
