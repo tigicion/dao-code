@@ -63,6 +63,8 @@ interface BgProc {
   exitCode: number | null;
   signal: string | null;
   notified: boolean; // 进程退出时已入队通知(防 poll/JobStop 重复入队)
+  stopNote?: string; // 停止原因(如 Monitor 超时),附在终态结果里
+  beforeSettle?: () => void; // 进程退出、发布终态之前同步调用(Monitor 送出最后一批输出)
 }
 
 export interface PollResult {
@@ -142,12 +144,29 @@ class ProcessManager {
       if (!this.listeners.size) for (const p of this.procs.values()) p.child.unref();
     };
   }
-  private publish(p: BgProc, type: "started" | "progress" | "completed" | "failed" | "canceled") {
+  private publish(p: BgProc, type: "started" | "progress" | "completed" | "failed" | "canceled" | "message", message?: string) {
     const snapshot: ExecutionSnapshot = { taskId: p.id, runId: p.runId, kind: "shell", background: true,
       recovery:"legacy-adopted", description: p.command, status: p.status === "running" ? (p.cancelRequested ? "canceling" : "running") : (p.cancelRequested ? "canceled" : p.exitCode === 0 ? "completed" : "failed"),
-      result: p.status === "exited" ? `exit=${p.exitCode}, signal=${p.signal}; stdout: ${p.stdoutPath}; stderr: ${p.stderrPath}` : undefined };
-    for (const cb of this.listeners) cb({ type, snapshot });
+      result: p.status === "exited" ? `${p.stopNote ? `${p.stopNote}; ` : ""}exit=${p.exitCode}, signal=${p.signal}; stdout: ${p.stdoutPath}; stderr: ${p.stderrPath}` : undefined };
+    for (const cb of this.listeners) cb(type === "message" ? { type, snapshot, message, requiresAttention: true } : { type, snapshot });
     this.notify();
+  }
+  /** 以本进程的名义推送一条需要模型处理的消息(Monitor 的输出批次)。进程已结束则忽略。 */
+  message(id: string, text: string): void {
+    const p = this.own(id);
+    if (p && p.status === "running") this.publish(p, "message", text);
+  }
+  /** 登记进程退出、发布终态之前要同步执行的收尾(每个进程一个)。 */
+  beforeSettle(id: string, fn: () => void): void {
+    const p = this.own(id);
+    if (p) p.beforeSettle = fn;
+  }
+  /** 从调用方自己的偏移读 stdout 新增内容,不影响 JobOutput 的读取进度。 */
+  read(id: string, offset: number): { text: string; offset: number; status: "running" | "exited"; exitCode: number | null; signal: string | null } {
+    const p = this.own(id);
+    if (!p) throw new Error(`未知后台进程:${id}`);
+    const out = readNewBytes(p.stdoutPath, offset);
+    return { text: out.text, offset: out.newOffset, status: p.status, exitCode: p.exitCode, signal: p.signal };
   }
 
   // 已退出进程保留供 JobOutput 查最终状态,但无限累积会泄漏内存。
@@ -208,6 +227,7 @@ class ProcessManager {
       this.publish(proc, proc.cancelRequested ? "canceled" : "failed");
     });
     child.on("close", (code, signal) => {
+      try { proc.beforeSettle?.(); } catch { /* 观察者出错不影响结算 */ }
       proc.status = "exited";
       proc.exitCode = code;
       proc.signal = signal;
@@ -268,6 +288,7 @@ class ProcessManager {
       this.publish(proc, proc.cancelRequested ? "canceled" : "failed");
     });
     child.on("close", (exitCode, exitSignal) => {
+      try { proc.beforeSettle?.(); } catch { /* 观察者出错不影响结算 */ }
       proc.status = "exited";
       proc.exitCode = exitCode;
       proc.signal = exitSignal;
@@ -311,12 +332,12 @@ class ProcessManager {
   // (成功/失败都有文案,供 JobStop 工具的返回值里附带告知模型)。未知 id 仍然是同步抛错——
   // 不是 async function,throw 发生在返回 Promise 之前,调用方 expect(() => kill(...)).toThrow()
   // 这类同步断言不受影响。
-  kill(id: string): Promise<string | undefined> {
+  kill(id: string, note?: string): Promise<string | undefined> {
     const managed=this.managed.get(id);if(managed){managed.cancel();return Promise.resolve(undefined);}
     const p = this.own(id);
     if (!p) throw new Error(`未知后台进程:${id}`);
-    if (p.status === "exited") return Promise.resolve(undefined);
-    p.cancelRequested = true;
+    if (p.status === "exited" || p.cancelRequested) return Promise.resolve(undefined);
+    p.cancelRequested = true; p.stopNote = note;
     killTree(p.child, "SIGTERM");
     this.publish(p, "progress");
     if (!PKG_MGR_TIMEOUT_RE.test(p.command)) return Promise.resolve(undefined);

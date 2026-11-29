@@ -45,77 +45,51 @@ export const monitorTool = defineTool({
       .describe(`超时后自动终止(毫秒),默认 ${DEFAULT_TIMEOUT_MS};persistent:true 时忽略`),
   }),
   handler: async (args, ctx) => {
-    if (!ctx.taskManager) return "当前环境不支持任务追踪,monitor 需要它才能推送通知。";
     const cwd = ctx.cwd ?? ctx.workspaceRoot;
-    const procId = processManager.start(args.command, cwd);
+    // Monitor 就是一个后台 Shell 作业:只有这一个 id,终态由 Shell 退出回执结算,JobStop 停的也是它。
+    // 这里只订阅它的输出,按窗口批量推送为需要处理的消息。
+    const id = processManager.start(args.command, cwd);
     const timeoutMs = args.persistent ? undefined : (args.timeout_ms ?? DEFAULT_TIMEOUT_MS);
+    let offset = 0;
+    let lineBuffer = "";
+    let pending: string[] = [];
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      flushTimer = undefined;
+      if (pending.length) processManager.message(id, pending.join("\n"));
+      pending = [];
+    };
+    const stop = () => {
+      clearInterval(poller);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (flushTimer) clearTimeout(flushTimer);
+    };
+    // 超时由监控计时,到点请求 Shell 停止;不在 Shell 上另设超时。persistent 时不计时。
+    const timeoutTimer = timeoutMs !== undefined
+      ? setTimeout(() => { try { void processManager.kill(id, `监控超时(${timeoutMs}ms)已自动终止`); } catch { /* 已不在本会话 */ } }, timeoutMs)
+      : undefined;
+    const take = () => {
+      const r = processManager.read(id, offset);
+      offset = r.offset;
+      if (!r.text) return;
+      const parts = (lineBuffer + r.text).split("\n");
+      lineBuffer = parts.pop() ?? ""; // 末尾不完整的一行留到下次拼接
+      for (const line of parts) if (line.length > 0) pending.push(line);
+    };
+    const poller = setInterval(() => {
+      try { take(); } catch { stop(); return; } // reset/切换会话后进程已不可见
+      // 节流而非防抖:持续有输出时也每个窗口送达一次。
+      if (pending.length && !flushTimer) flushTimer = setTimeout(flush, BATCH_WINDOW_MS);
+    }, POLL_INTERVAL_MS);
+    // 进程退出时,在终态通知之前同步送出剩余输出。
+    processManager.beforeSettle(id, () => {
+      stop();
+      take();
+      if (lineBuffer.trim()) pending.push(lineBuffer);
+      flush();
+    });
 
-    const taskId = ctx.taskManager.launch(args.description, (signal, id) =>
-      new Promise<string>((resolve) => {
-        let finished = false;
-        let lineBuffer = "";
-        let pendingLines: string[] = [];
-        let flushTimer: ReturnType<typeof setTimeout> | undefined;
-
-        const flush = () => {
-          if (pendingLines.length === 0) return;
-          const batch = pendingLines.join("\n");
-          pendingLines = [];
-          ctx.taskManager!.emitFromTask(id, batch);
-        };
-
-        const finish = (summary: string) => {
-          if (finished) return;
-          finished = true;
-          clearInterval(poller);
-          if (flushTimer) clearTimeout(flushTimer);
-          if (timeoutTimer) clearTimeout(timeoutTimer);
-          signal.removeEventListener("abort", onAbort);
-          flush();
-          resolve(summary);
-        };
-
-        const onAbort = () => {
-          try { processManager.kill(procId).catch(() => {}); } catch { /* 进程可能已经退出 */ }
-          finish(`监控已被取消:${args.description}`);
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-
-        const timeoutTimer = timeoutMs !== undefined
-          ? setTimeout(() => {
-            try { processManager.kill(procId).catch(() => {}); } catch { /* 进程可能已经退出 */ }
-            finish(`监控超时(${timeoutMs}ms)已自动终止:${args.description}`);
-          }, timeoutMs)
-          : undefined;
-
-        const poller = setInterval(() => {
-          // processManager.reset() 会 clear procs——poller 不知道,下一次触发会抛"未知后台进程"。
-          // 捕获后走 finish 收尾,避免未捕获异常(退出时 reset → flushObs 窗口里 poller 仍可能触发)。
-          let r: ReturnType<typeof processManager.poll>;
-          try {
-            r = processManager.poll(procId);
-          } catch {
-            finish(`监控已被终止:${args.description}`);
-            return;
-          }
-          if (r.stdout) {
-            const parts = (lineBuffer + r.stdout).split("\n");
-            lineBuffer = parts.pop() ?? ""; // 末尾不完整的一行留到下次拼接
-            for (const line of parts) if (line.length > 0) pendingLines.push(line);
-            if (pendingLines.length > 0) {
-              if (flushTimer) clearTimeout(flushTimer);
-              flushTimer = setTimeout(flush, BATCH_WINDOW_MS);
-            }
-          }
-          if (r.status === "exited") {
-            if (lineBuffer.trim()) { pendingLines.push(lineBuffer); lineBuffer = ""; }
-            finish(`监控结束(命令已退出,exit ${r.exitCode ?? ""}${r.signal ? ` signal ${r.signal}` : ""}):${args.description}`);
-          }
-        }, POLL_INTERVAL_MS);
-      }),
-    );
-
-    return `已在后台启动监控(task id=${taskId}):${args.description}。命令输出会按行批量作为通知推送给你,不用轮询;` +
-      `想提前结束用 JobStop。`;
+    return `已在后台启动监控(id=${id}):${args.description}。命令输出会按行批量作为通知推送给你,不用轮询;` +
+      `结束时会收到一次终态通知,想提前结束用 JobStop。`;
   },
 });

@@ -1,4 +1,4 @@
-// 停止一个后台任务:子代理 / Monitor 走 taskManager.cancel,后台 shell 走 processManager.kill(杀整个进程组)。
+// 停止一个后台任务:子代理走 taskManager.cancel,后台 shell(含 Monitor)走 processManager.kill(杀整个进程组)。
 // approval=auto:清理的是已经批准过、正在跑的工作。停止不会撤销它已经做过的文件改动。
 import { z } from "zod";
 import { defineTool } from "./types.js";
