@@ -70,6 +70,16 @@ describe("processManager", () => {
     expect(processManager.poll(adopted).status).toBe("running");
     processManager.setSession(undefined);
   });
+  it("拦截 SIGTERM 的进程在宽限期后被 SIGKILL,以 canceled 结算", async () => {
+    processManager.killGraceMs = 300;
+    try {
+      const id = processManager.start("trap '' TERM; while true; do sleep 0.1; done", workDir);
+      await new Promise((r) => setTimeout(r, 200));
+      processManager.kill(id);
+      const r = await waitExited(id, 5000);
+      expect(r.signal).toBe("SIGKILL");
+    } finally { processManager.killGraceMs = 5000; }
+  });
   it("throws on unknown id", () => {
     expect(() => processManager.poll("proc-999")).toThrow(/未知后台进程/);
     expect(() => processManager.kill("proc-999")).toThrow(/未知后台进程/);

@@ -99,6 +99,8 @@ class ProcessManager {
   private managed = new Map<string, ManagedShell>();
   private managedOffsets = new Map<string, {out:number;err:number}>();
   private sessionId?: string;
+  /** SIGTERM 之后等待多久再补 SIGKILL(测试可调小)。 */
+  killGraceMs = 5000;
   bindStore(store: DurableStore) { this.durable=store; this.sessionId=store.sessionId; }
   /** 当前会话;此后新进程归属它,列表/查询/停止只针对它的进程。 */
   setSession(id: string | undefined) { this.sessionId = id; }
@@ -318,6 +320,9 @@ class ProcessManager {
     if (p.status === "exited" || p.cancelRequested) return Promise.resolve(undefined);
     p.cancelRequested = true; p.stopNote = note;
     killTree(p.child, "SIGTERM");
+    // 拦截了 SIGTERM 的进程:宽限期后仍未退出就强制 SIGKILL,不让任务永远卡在 canceling。
+    const child = p.child;
+    setTimeout(() => { if (p.status === "running") killTree(child, "SIGKILL"); }, this.killGraceMs).unref();
     this.publish(p, "progress");
     if (!PKG_MGR_TIMEOUT_RE.test(p.command)) return Promise.resolve(undefined);
     return attemptDpkgRecovery().then((fix) =>
