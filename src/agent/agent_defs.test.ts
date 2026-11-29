@@ -2,6 +2,35 @@ import { describe, it, expect } from "vitest";
 import { parseAgentDef, type AgentDef } from "./agent_defs.js";
 
 describe("parseAgentDef", () => {
+  it("frontmatter 带已删字段(hooks/mcpServers/skills/effort 等)时仍成功解析,只保留 name/description/tools/model", () => {
+    const raw = `---
+name: legacy
+description: 旧格式
+tools: "Read, Grep"
+model: deepseek-v4-flash
+disallowedTools: "Write"
+permissionMode: plan
+maxTurns: 50
+skills: "code-review"
+effort: high
+background: true
+isolation: worktree
+initialPrompt: hi
+mcpServers: "github"
+hooks:
+  SubagentStart:
+    - command: echo hi
+---
+正文`;
+    const def = parseAgentDef("legacy", raw) as Record<string, unknown> | null;
+    expect(def).not.toBeNull();
+    expect(def!.tools).toEqual(["Read", "Grep"]);
+    expect(def!.model).toBe("deepseek-v4-flash");
+    for (const k of ["disallowedTools", "permissionMode", "maxTurns", "skills", "effort", "background", "isolation", "initialPrompt", "mcpServers", "hooks"]) {
+      expect(def![k], k).toBeUndefined();
+    }
+  });
+
   it("解析最小 frontmatter(只有 name + body)", () => {
     const raw = `---
 name: my-agent
@@ -14,40 +43,6 @@ description: 测试 agent
     expect(def!.whenToUse).toBe("测试 agent");
     expect(def!.source).toBe("userSettings");
     expect(def!.getSystemPrompt()).toBe("你是一个测试 agent。");
-  });
-
-  it("解析完整 frontmatter(所有字段)", () => {
-    const raw = `---
-name: reviewer
-description: 代码审查
-tools: "Read, Grep"
-disallowedTools: "Write"
-model: deepseek-v4-flash
-permissionMode: plan
-maxTurns: 50
-skills: "code-review"
-memory: project
-background: true
-isolation: worktree
-color: red
-omitClaudeMd: true
-initialPrompt: "/review"
----
-审查代码`;
-    const def = parseAgentDef("reviewer", raw) as AgentDef;
-    expect(def!.agentType).toBe("reviewer");
-    expect(def!.tools).toEqual(["Read", "Grep"]);
-    expect(def!.disallowedTools).toEqual(["Write"]);
-    expect(def!.model).toBe("deepseek-v4-flash");
-    expect(def!.permissionMode).toBe("plan");
-    expect(def!.maxTurns).toBe(50);
-    expect(def!.skills).toEqual(["code-review"]);
-    expect("memory" in def!).toBe(false); // frontmatter 的 memory 字段已废弃,忽略
-    expect(def!.background).toBe(true);
-    expect(def!.isolation).toBe("worktree");
-    expect(def!.color).toBe("red");
-    expect(def!.omitClaudeMd).toBe(true);
-    expect(def!.initialPrompt).toBe("/review");
   });
 
   it("省略 tools = undefined(全部工具)", () => {
@@ -87,32 +82,4 @@ description: 空 body
     expect(parseAgentDef("empty", raw)).toBeNull();
   });
 
-  it("hooks 解析", () => {
-    const raw = `---
-name: hooked
-description: 有 hooks
-hooks:
-  SubagentStart:
-    - command: "echo start"
-  SubagentStop:
-    - command: "echo stop"
----
-body`;
-    const def = parseAgentDef("hooked", raw);
-    expect(def!.hooks).toBeDefined();
-    expect(def!.hooks!.SubagentStart).toEqual([{ command: "echo start" }]);
-    expect(def!.hooks!.SubagentStop).toEqual([{ command: "echo stop" }]);
-  });
-
-  it("mcpServers 解析(字符串引用)", () => {
-    const raw = `---
-name: mcp-agent
-description: mcp
-mcpServers:
-  - slack
----
-body`;
-    const def = parseAgentDef("mcp-agent", raw);
-    expect(def!.mcpServers).toEqual(["slack"]);
-  });
 });

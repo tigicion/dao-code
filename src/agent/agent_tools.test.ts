@@ -4,7 +4,6 @@ import { defineTool } from "../tools/types.js";
 import { z } from "zod";
 import {
   ALL_AGENT_DISALLOWED_TOOLS,
-  ONE_SHOT_AGENT_TYPES,
   filterToolsForAgent,
   resolveAgentTools,
   createProgressTracker,
@@ -113,14 +112,6 @@ describe("createProgressTracker", () => {
       tool_calls: [{ id: "1", type: "function", function: { name: "Read", arguments: "{}" } }],
     } as never);
     expect(t.getProgress().toolUseCount).toBe(1);
-  });
-});
-
-describe("ONE_SHOT_AGENT_TYPES", () => {
-  it("包含 explore 和 plan", () => {
-    expect(ONE_SHOT_AGENT_TYPES.has("explore")).toBe(true);
-    expect(ONE_SHOT_AGENT_TYPES.has("plan")).toBe(true);
-    expect(ONE_SHOT_AGENT_TYPES.has("verify")).toBe(false);
   });
 });
 

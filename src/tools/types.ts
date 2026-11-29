@@ -77,8 +77,6 @@ export interface ToolContext {
     worktreePath?: string;
     description?: string;
   }) => AsyncGenerator<import("../client/types.js").ChatMessage, void>;
-  // Agent 恢复
-  resumeAgent?: (agentId: string, prompt: string) => Promise<string>;
   // 可用 agent 定义(替代旧 agentTypes)
   agentDefinitions?: import("../agent/agent_defs.js").AgentDef[];
   // 直达人类桌面的即时通知(NotifyUser 用):不经任何代理层排队,当下就弹。

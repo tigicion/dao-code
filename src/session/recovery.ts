@@ -43,7 +43,12 @@ export async function recoverBackground(store: DurableStore, runtime: Background
             }
         }
         else {
-            if (snapshot.status === "running" || snapshot.status === "canceling") {
+            if ((snapshot.status === "running" || snapshot.status === "canceling") && snapshot.kind === "agent") {
+                // 子代理不支持续跑:重启时直接以 failed 结算,结果作为普通后台消息送达,由模型决定是否重新派发。
+                snapshot = { ...snapshot, status: "failed", result: "进程重启时该子代理被中断,未继续执行;如仍需要,请重新派发。" };
+                runtime.publish({ type: "failed", snapshot, eventId: `${snapshot.runId}:interrupted` });
+            }
+            else if (snapshot.status === "running" || snapshot.status === "canceling") {
                 snapshot = { ...snapshot, status: "interrupted", result: "原执行进程已结束；请检查检查点后显式继续，未自动重放。" };
                 runtime.publish({ type: "interrupted", snapshot, requiresAttention: true, eventId: `${snapshot.runId}:interrupted` });
             }

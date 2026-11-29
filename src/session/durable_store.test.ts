@@ -50,3 +50,25 @@ describe("durable recovery transactions", () => {
     });
 
 });
+
+describe("重启恢复:中断的子代理", () => {
+    it("重启时仍在跑的子代理直接标 failed(不再要求 /recovery continue),用户一发消息就能继续且收到失败结果", async () => {
+        const { recoverBackground } = await import("./recovery.js");
+        const { createTaskManager } = await import("../agent/tasks.js");
+        const s = open(); const r = new BackgroundRuntime(); r.bind(s);
+        const agentRun = { taskId: "agent-1", runId: "agent-run-1", kind: "agent" as const, background: true, description: "调查", status: "running" as const };
+        r.publish({ type: "started", snapshot: agentRun }); s.save(checkpoint(), r.checkpoint()); s.close();
+        const next = open(s.dir); const restored = new BackgroundRuntime();
+        await recoverBackground(next, restored, createTaskManager());
+        expect(restored.snapshot("agent-1")?.status).toBe("failed");
+        expect(restored.snapshot("agent-1")?.result).toContain("重新派发");
+        let calls = 0; const session = new Session("sys", "test");
+        const scheduler = new SessionScheduler({ runtime: restored, session, save: () => {}, user: async () => {}, run: async () => { calls++; return { kind: "completed" }; } });
+        scheduler.recover(); await scheduler.finished();
+        scheduler.submit("继续"); await scheduler.finished();
+        expect(calls).toBe(1);
+        expect(scheduler.status().state).toBe("idle");
+        expect(session.messages.some((m) => m.role === "user" && String(m.content).includes("重新派发"))).toBe(true);
+        scheduler.close();
+    });
+});

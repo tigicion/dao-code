@@ -6,14 +6,11 @@ import path from "node:path";
 import type { ChatMessage } from "../client/types.js";
 import type { ToolContext, Tool } from "../tools/types.js";
 import { ToolRegistry } from "../tools/registry.js";
-import type { Mode } from "../tools/tools_for_mode.js";
 import { PermissionGate } from "../permissions/gate.js";
 import { Session } from "../session/session.js";
 import type { TurnDeps } from "./loop.js";
 import type { AgentDef } from "./agent_defs.js";
 import { resolveAgentTools, createProgressTracker } from "./agent_tools.js";
-import { recordSidechainMessage, writeAgentMetadata } from "./resume_agent.js";
-import { registerAgentHooks, clearAgentHooks, executeSubagentStartHooks, executeSubagentStopHooks, type AgentHookRegistry } from "./agent_hooks.js";
 
 
 
@@ -42,8 +39,6 @@ export interface RunAgentParams {
   worktreePath?: string;
   /** 任务描述(持久化用) */
   description?: string;
-  /** sidechain 转录目录(未传时兜底用 process.cwd()/.dao/subagents) */
-  subagentsDir?: string;
   /** 父会话的完整项目指令(CLAUDE.md/DAO.md/gitStatus 等已组装好的 system prompt);
    *  agentDef.omitClaudeMd!==true 时拼进子代理 system prompt,省 token 的一次性 agent(explore/plan)不拼。 */
   projectInstructions?: string;
@@ -66,19 +61,9 @@ export interface RunAgentParams {
   writeTranscript?: (messages: ChatMessage[]) => void;
   /** 缓存审计 sink */
   auditSink?: TurnDeps["auditSink"];
-  /** 全局 MCP 配置(供 agent 专属 mcpServers 引用名解析) */
-  mcpConfig?: import("../mcp/mcp.js").McpConfig;
 }
 
 // ---- 子代理上下文 ----
-// 消息过滤(filterIncompleteToolCalls)、转录持久化(recordSidechainMessage/writeAgentMetadata)
-// 与 resume_agent.ts 共用同一份实现(此前两处各写一份,写读目录拼法还不一致,resume 时会
-// 读不到 runAgent 刚写的转录)——canonical 实现在 resume_agent.ts,这里只导入复用。
-
-/** 默认 sidechain 转录目录(未显式传 subagentsDir 时的兜底) */
-function defaultSubagentDir(): string {
-  return path.join(process.cwd(), ".dao", "subagents");
-}
 
 /** 生成 agent ID */
 function createAgentId(): string {
@@ -147,10 +132,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   // 工具解析:父工具池 - 全局禁用 - agent 定义的白/黑名单
   const resolvedTools: ToolRegistry = resolveAgentTools(agentDef, availableTools ?? new ToolRegistry()).resolvedTools;
 
-  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo);permissionMode: plan 只决定
-  // Session 只读(写/执行工具从工具表移除),与权限门无关。worktree 子代理以 worktree 为工作区边界。
-  const rawPermMode = agentDef.permissionMode;
-  const agentMode: Mode = rawPermMode === "plan" ? "plan" : "normal";
+  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo)。worktree 子代理以 worktree 为工作区边界。
   const parentGate = gate as unknown as PermissionGate | undefined;
   let agentGate = gate;
   if (parentGate instanceof PermissionGate) {
@@ -195,80 +177,13 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
       `\n- 工具调用前不要使用冒号。像"让我读一下文件:"后跟一个 Read 工具调用,应写成"让我读一下文件。"(句号结尾)。`;
   }
 
-  // criticalSystemReminder:追加到 system prompt 末尾(参考 criticalSystemReminder_EXPERIMENTAL)。
-  // system prompt 是 session.messages[0],每轮发给 LLM 且不会被压缩裁剪--等价于 CC 的每轮注入,
-  // 但无需每轮临时拼接(缓存安全:内容会话内固定)。
-  if (agentDef.criticalSystemReminder) {
-    agentSystemPrompt += `\n\n${agentDef.criticalSystemReminder}`;
-  }
-
-  // ---- 阶段 3:Agent 级资源初始化 ----
-  // Skills:agentDef.skills 预加载指定 skill 正文作为 system 消息(参考 agent 预加载 skills)。
-  // MCP:agentDef.mcpServers 连接专属 MCP server,工具注入子代理工具池,finally 清理。
-  let agentMcpConnections: import("../mcp/mcp.js").McpConnections | undefined;
-  if (agentDef.mcpServers && agentDef.mcpServers.length > 0 && params.mcpConfig) {
-    const McpConfig = params.mcpConfig;
-    // agent 的 mcpServers 是引用名(如 "github")或内联定义;从全局配置解析。
-    const agentServerConfig: Record<string, import("../mcp/mcp.js").McpServerConfig> = {};
-    for (const spec of agentDef.mcpServers) {
-      if (typeof spec === "string") {
-        // 引用名:从全局 MCP 配置查找
-        const found = McpConfig.mcpServers?.[spec];
-        if (found) agentServerConfig[spec] = found;
-      } else {
-        // 内联定义:{ name: { command, args, env } }
-        for (const [name, cfg] of Object.entries(spec)) agentServerConfig[name] = cfg;
-      }
-    }
-    if (Object.keys(agentServerConfig).length > 0) {
-      try {
-        const { connectMcpServers } = await import("../mcp/mcp.js");
-        agentMcpConnections = await connectMcpServers({ mcpServers: agentServerConfig });
-        for (const t of agentMcpConnections.tools) resolvedTools.register(t);
-      } catch { /* MCP 连接失败不阻塞子代理启动 */ }
-    }
-  }
-
-  // Hooks:注册 + 执行 SubagentStart,additionalContext 作为一条 system 消息注入
-  const hookRegistry: AgentHookRegistry = new Map();
-  if (agentDef.hooks) registerAgentHooks(agentId, agentDef.hooks, hookRegistry);
-  const startOutcome = await executeSubagentStartHooks(agentId, agentDef.agentType, hookRegistry, worktreePath ?? toolUseContext.workspaceRoot);
 
   // 初始消息:system 消息必须在首位(loop.ts 按 session.messages[0] 取 system prompt)。
   const initialMessages: ChatMessage[] = [{ role: "system", content: agentSystemPrompt }, ...promptMessages];
-  // initialPrompt:作为首条 user 消息注入(参考 agent initialPrompt)。
-  if (agentDef.initialPrompt) {
-    initialMessages.push({ role: "user", content: agentDef.initialPrompt });
-  }
-  // skills 预加载:把指定 skill 正文作为 system 消息注入(参考 agent skills 预加载)。
-  if (agentDef.skills && agentDef.skills.length > 0) {
-    const allSkills = toolUseContext.skills ?? [];
-    for (const skillName of agentDef.skills) {
-      const skill = allSkills.find((s) => s.name === skillName || s.slug === skillName);
-      if (skill) {
-        initialMessages.push({ role: "system", content: `[预加载技能: ${skill.name}]
-${skill.body}` });
-      }
-    }
-  }
-  if (startOutcome.additionalContext) {
-    initialMessages.push({ role: "system", content: `[hook 注入的上下文]\n${startOutcome.additionalContext}` });
-  }
-
-  // 转录:写入初始消息 + 元数据(fire-and-forget)
-  const subagentsDir = params.subagentsDir ?? defaultSubagentDir();
-  for (const m of initialMessages) void recordSidechainMessage(subagentsDir, agentId, m).catch(() => {});
-  void writeAgentMetadata(subagentsDir, agentId, {
-    agentType: agentDef.agentType,
-    ...(description && { description }),
-    ...(worktreePath && { worktreePath }),
-    model: resolvedModel,
-  }).catch(() => {});
 
   // ---- 阶段 4:会话创建 ----
 
   const sub = new Session(agentSystemPrompt, resolvedModel);
-  sub.mode = agentMode;
   // 替换默认 system message 为组装好的消息序列(已在上面保证包含 system 消息)。
   // 包一层 push 通知:runTurn 往 sub.messages push 新消息时同步唤醒下面的查询循环——
   // 同进程同事件循环内自己写的数组,没道理靠"每 200ms 醒来看一眼长度变没变"的轮询感知
@@ -304,7 +219,6 @@ ${skill.body}` });
       const msg = sub.messages[yieldedCount]!;
       onQueryProgress?.();
       tracker.updateFromMessage(msg);
-      void recordSidechainMessage(subagentsDir, agentId, msg).catch(() => {});
       yieldedCount++;
       yield msg;
     }
@@ -332,8 +246,7 @@ ${skill.body}` });
           signal: agentAbortController.signal,
           background: true, // 子代理:遇 529 不重试/不回退
           selfChallenge: true, // 子代理跑确定性卡住检测
-          maxTurns: subagentMaxTurns(maxTurnsOverride, agentDef.maxTurns),
-          ...(agentDef.effort ? { reasoningEffort: agentDef.effort } : {}),
+          maxTurns: subagentMaxTurns(maxTurnsOverride),
           ...(auditSink ? { auditSink, auditId: { agent: "sub" as const, subId: agentId, depth: subDepth } } : {}),
         });
         if (outcome?.kind === "failed") throw outcome.error;
@@ -371,15 +284,8 @@ ${skill.body}` });
 
   } finally {
     // ---- 阶段 7:清理 ----
-    // - 摘掉兜底链的父 abort 监听器(若有):不摘的话,同一个父 signal 被反复派发的
-    //   isolate/fork/兜底子代理每次都挂一个 {once:true} 监听器,正常跑完的那些永远不触发、
-    //   永远不会自动摘,长会话攒下去就是无界的监听器 + 闭包泄漏。
+    // 摘掉兜底链的父 abort 监听器(若有),避免长会话在同一个父 signal 上堆积监听器。
     detachParentAbort?.();
-    // - Hooks 注销 + 执行 SubagentStop(会话已结束,不再收集 additionalContext)
-    await executeSubagentStopHooks(agentId, agentDef.agentType, hookRegistry, worktreePath ?? toolUseContext.workspaceRoot).catch(() => {});
-    clearAgentHooks(agentId, hookRegistry);
-    // - MCP 连接清理:agent 专属 MCP server(阶段3 连接的)
-    if (agentMcpConnections) { try { await agentMcpConnections.close(); } catch { /* 已死 */ } }
     // - readFileState 释放(子代理独立 Set/Map,随 GC 回收)
     // - shell tasks / todos 清理(Phase 2,留待后续:子代理派生的后台 shell/TodoWrite 残留目前不清)
   }

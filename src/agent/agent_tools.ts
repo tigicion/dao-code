@@ -16,13 +16,6 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   "Monitor", "SendUserMessage",
 ]);
 
-export const CUSTOM_AGENT_DISALLOWED_TOOLS = new Set([
-  ...ALL_AGENT_DISALLOWED_TOOLS,
-]);
-
-// 一次性 agent(不支持 resume)
-export const ONE_SHOT_AGENT_TYPES = new Set(["explore", "plan"]);
-
 // ---- 工具过滤 ----
 
 export function filterToolsForAgent({
@@ -36,7 +29,6 @@ export function filterToolsForAgent({
   const filtered = new ToolRegistry();
   for (const [name, tool] of internal.tools) {
     if (ALL_AGENT_DISALLOWED_TOOLS.has(name)) continue;
-    if (!isBuiltIn && CUSTOM_AGENT_DISALLOWED_TOOLS.has(name)) continue;
     filtered.register(tool);
   }
   return filtered;

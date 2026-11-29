@@ -57,7 +57,6 @@ import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "./agent/bundled_agents.js";
 import { formatAgentLine } from "./agent/agent_prompt.js";
-import { resumeAgentBackground } from "./agent/resume_agent.js";
 import { createWorktree } from "./agent/worktree.js";
 import { runDiagnosticsCmd, detectDiagnosticsCmd } from "./tools/diagnostics.js";
 import { shouldTrustProject, addTrusted } from "./config/trust.js";
@@ -1133,15 +1132,8 @@ async function main() {
       backgroundRuntime.publish({type:id as "completed"|"failed"|"canceled",snapshot:{...snapshot,status:id as "completed"|"failed"|"canceled",result:`[用户核实] ${rest.join(" ")}`},eventId:`${snapshot.runId}:user-decision`});recordDecision(line);});
       return "已记录该任务的核实结果；请发送下一条指令继续。";
     }
-    if(verb==="continue") {
-      if(!scope||!id)return "用法：/recovery continue <taskId> <继续指令>";
-      if(store.unresolved().length)return "仍有未决操作，请先 /recovery resolve。";
-      recoveryAgentAuthorization=scope;
-      try {return JSON.stringify(await ctx.resumeAgent!(scope,[id,...rest].join(" ")));} finally {recoveryAgentAuthorization=undefined;}
-    }
-    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>；继续代理：/recovery continue <taskId> <指令>";
+    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>";
   };
-  let recoveryAgentAuthorization:string|undefined;
   const preserveStop=()=>{try{backgroundRuntime.setState("paused",true);}catch{}};
   process.once("SIGTERM",preserveStop);process.once("SIGINT",preserveStop);
 
@@ -1150,7 +1142,7 @@ async function main() {
     ...params,
     toolUseContext: { ...ctx, sessionModel: session.model },
     availableTools: registry,
-    projectInstructions: systemPrompt, // CLAUDE.md/DAO.md/gitStatus 等;omitClaudeMd 的 agent(explore/plan)自己会跳过
+    projectInstructions: systemPrompt, // CLAUDE.md/DAO.md/gitStatus 等;omitClaudeMd 的 agent(explore)自己会跳过
     config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
     streamChat,
     executeToolCalls,
@@ -1158,25 +1150,7 @@ async function main() {
     runTurn,
     write: subagentWrite,
     auditSink: cacheSink,
-    subagentsDir: path.join(workspaceRoot, ".dao", "subagents"),
-    mcpConfig,
   });
-  ctx.resumeAgent = async (agentId, prompt) => {
-    if(taskManager.get(agentId)?.status === "interrupted" && recoveryAgentAuthorization!==agentId) throw new Error("中断代理须由用户 /recovery continue 明确继续。");
-    await resumeAgentBackground({
-      parentModel: session.model,
-      agentId, prompt, durableStore:ctx.durableStore,
-      subagentsDir: path.join(workspaceRoot, ".dao", "subagents"),
-      agentDefs,
-      runAgent: ctx.runAgent!,
-      registerAsyncAgent: (o) => taskManager.registerAsyncAgent(o),
-      taskManager: {
-        appendMessage: (id, m, runId) => taskManager.appendMessage(id, m, runId),
-        update: (id, patch, runId) => taskManager.update(id, patch, runId),
-      },
-    });
-    return `已恢复子代理 ${agentId}。`;
-  };
 
   // L2.1:上下文窗口按模型默认值初始化(glm-5.2=200K,其他=1M,不区分渠道),可被 env 覆盖。
   // 真正的安全网是反应式压缩(见 loop.ts compact 钩子):即便此值偏大,撞上下文超限也会自动压缩重试。

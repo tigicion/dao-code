@@ -6,7 +6,6 @@ import { z } from "zod";
 import { getAgentModel, runAgent, type RunAgentParams } from "./runAgent.js";
 import { EXPLORE_AGENT, BUNDLED_AGENTS } from "./bundled_agents.js";
 import type { AgentDef } from "./agent_defs.js";
-import { getAgentTranscript } from "./resume_agent.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { Tool } from "../tools/types.js";
 import type { ApprovalGate } from "../approval/types.js";
@@ -75,7 +74,6 @@ describe("runAgent 阶段接线", () => {
   const definitions: AgentDef[] = [
     ...BUNDLED_AGENTS,
     { agentType: "custom", whenToUse: "", source: "projectSettings", model: "Custom-Pro-joybuilder", getSystemPrompt: () => "SYS" },
-    { agentType: "plugin-review", whenToUse: "", source: "plugin", plugin: "test", model: "inherit", getSystemPrompt: () => "SYS" },
   ];
   it.each(definitions.map((agentDef) => ({ agentDef })))(
     "$agentDef.agentType 的模型选择:定义里写了 model 用它,否则继承主模型", async ({ agentDef }) => {
@@ -162,7 +160,7 @@ describe("runAgent 阶段接线", () => {
     expect(sysText).toContain("我是通用子代理");
   });
 
-  it("agentDef.omitClaudeMd=true 时不拼 projectInstructions(explore/plan 省 token,只留自己的角色 prompt)", async () => {
+  it("agentDef.omitClaudeMd=true 时不拼 projectInstructions(explore 省 token,只留自己的角色 prompt)", async () => {
     let capturedMessages: ChatMessage[] | undefined;
     const params = baseParams({
       agentDef: { agentType: "explore", whenToUse: "", source: "built-in", omitClaudeMd: true, getSystemPrompt: () => "我是探查子代理" } as BuiltInAgentDef,
@@ -178,52 +176,6 @@ describe("runAgent 阶段接线", () => {
     expect(sysText).toContain("我是探查子代理");
   });
 
-  it("agentDef.hooks.SubagentStart 的 additionalContext 作为消息注入", async () => {
-    let capturedMessages: ChatMessage[] | undefined;
-    const params = baseParams({
-      agentDef: {
-        agentType: "hook-agent", whenToUse: "", source: "built-in",
-        hooks: { SubagentStart: [{ command: "echo '来自hook的上下文'" }] },
-        getSystemPrompt: () => "SYS",
-      } as BuiltInAgentDef,
-      runTurn: async (deps) => {
-        capturedMessages = [...deps.session.messages];
-        deps.session.messages.push({ role: "assistant", content: "done" });
-      },
-    });
-    await drain(runAgent(params));
-    const joined = capturedMessages!.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
-    expect(joined).toContain("来自hook的上下文");
-  });
-
-  it("agentDef.hooks.SubagentStop 在 finally 里真的执行(用真实命令验证接线,而非只留注释)", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "dao-hook-stop-"));
-    const marker = path.join(dir, "stopped.txt");
-    const params = baseParams({
-      agentDef: {
-        agentType: "hook-agent", whenToUse: "", source: "built-in",
-        hooks: { SubagentStop: [{ command: `touch ${marker}` }] },
-        getSystemPrompt: () => "SYS",
-      } as BuiltInAgentDef,
-    });
-    await drain(runAgent(params));
-    await new Promise((r) => setTimeout(r, 50)); // hook 命令异步执行,给它一点时间落盘
-    expect(existsSync(marker)).toBe(true);
-  });
-
-  it("未传调用级 mode 时,回退到 agentDef.permissionMode", async () => {
-    let capturedMode: string | undefined;
-    const params = baseParams({
-      agentDef: { agentType: "t", whenToUse: "", source: "built-in", permissionMode: "plan", getSystemPrompt: () => "SYS" } as BuiltInAgentDef,
-      runTurn: async (deps) => {
-        capturedMode = deps.session.mode;
-        deps.session.messages.push({ role: "assistant", content: "done" });
-      },
-    });
-    await drain(runAgent(params));
-    expect(capturedMode).toBe("plan");
-  });
-
   it("worktreePath 覆盖子代理的 workspaceRoot", async () => {
     let capturedWorkspaceRoot: string | undefined;
     const params = baseParams({
@@ -235,19 +187,6 @@ describe("runAgent 阶段接线", () => {
     });
     await drain(runAgent(params));
     expect(capturedWorkspaceRoot).toBe("/tmp/some-worktree");
-  });
-
-  it("subagentsDir 透传:转录写到指定目录,而不是 process.cwd() 硬编码", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "dao-subagentsdir-"));
-    const params = baseParams({
-      subagentsDir: dir,
-      override: { agentId: "fixed-agent-id" },
-    });
-    await drain(runAgent(params));
-    await new Promise((r) => setTimeout(r, 20));
-    const transcript = await getAgentTranscript(dir, "fixed-agent-id");
-    expect(transcript).not.toBeNull();
-    expect(transcript!.messages.some((m) => m.role === "assistant")).toBe(true);
   });
 
   it("消息在 runTurn 期间逐条 yield(而非跑完后一次性),验证流式", async () => {
@@ -377,7 +316,7 @@ describe("runAgent 子代理权限门", () => {
     let decision: string | undefined;
     const params = baseParams({
       gate: mkGate("bypassPermissions", () => { promptCalled = true; }),
-      agentDef: { agentType: "verify", whenToUse: "", source: "built-in", permissionMode: "default", getSystemPrompt: () => "" } as BuiltInAgentDef,
+      agentDef: { agentType: "verify", whenToUse: "", source: "built-in", getSystemPrompt: () => "" } as BuiltInAgentDef,
       runTurn: async (deps) => {
         decision = deps.gate.decide("Write", '{"path":"/usr/local/x"}', { capability: "write" } as Tool);
         deps.session.messages.push({ role: "assistant", content: "done" });
@@ -392,7 +331,7 @@ describe("runAgent 子代理权限门", () => {
     let decision: string | undefined;
     const params = baseParams({
       gate: mkGate("default"),
-      agentDef: { agentType: "x", whenToUse: "", source: "built-in", permissionMode: "bypassPermissions", getSystemPrompt: () => "" } as BuiltInAgentDef,
+      agentDef: { agentType: "x", whenToUse: "", source: "built-in", getSystemPrompt: () => "" } as BuiltInAgentDef,
       runTurn: async (deps) => {
         decision = deps.gate.decide("Write", '{"path":"/usr/local/x"}', { capability: "write" } as Tool);
         deps.session.messages.push({ role: "assistant", content: "done" });
