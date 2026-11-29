@@ -13,6 +13,8 @@ export interface ExecutionSnapshot {
   progress?: string;
   /** 常驻服务(Bash service=true):会话不等它结束,一次性运行可先退出;缺省按有限任务处理。 */
   service?: boolean;
+  /** 派出它的那一批工具调用(同一条助手消息);同批成功结果攒齐再唤醒模型。 */
+  batch?: string;
 }
 export interface ExecutionEvent {
   type: "started" | "progress" | "completed" | "failed" | "canceled" | "message" | "interrupted" | "unknown";

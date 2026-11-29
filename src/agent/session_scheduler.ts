@@ -95,7 +95,7 @@ export class SessionScheduler {
     if(this.deps.runtime.fault) return true;
     if (this.inputs.length) return true;
     if (this.wait) return this.deps.runtime.ready(this.wait);
-    return this.deps.runtime.events().length > 0;
+    return this.deps.runtime.events().length > 0 && !this.deps.runtime.batchPending();
   }
   private schedule() {
     if (this.active || this.scheduled || !this.canRun()) return;
@@ -106,7 +106,7 @@ export class SessionScheduler {
   }
   private async boundary(mode?: "peek"): Promise<boolean> {
     if (this.state === "paused" || this.state === "closed" || this.controller?.signal.aborted) return false;
-    if (mode === "peek") return this.inputs.length > 0 || this.deps.runtime.events().length > 0;
+    if (mode === "peek") return this.inputs.length > 0 || (this.deps.runtime.events().length > 0 && !this.deps.runtime.batchPending());
     const historyEnd = this.deps.session.messages.length;
     let accepted = false;
     while (this.inputs.length) {
@@ -146,7 +146,7 @@ export class SessionScheduler {
         const running = this.deps.runtime.awaited(); // 常驻服务不等
         // 回合结束仍有后台任务在跑:按事件等待,不列举目标;任一任务进入终态(收件箱有事件)即唤醒。
         // 交互与 headless 一致;用户输入/Esc 会释放。
-        if (running.length && !this.inputs.length && !this.deps.runtime.events().length) {
+        if (running.length && !this.inputs.length && (!this.deps.runtime.events().length || this.deps.runtime.batchPending())) {
           this.deps.runtime.setState("waiting", true);
           await this.deps.save();
           if (epoch !== this.epoch || this.status().state === "paused" || this.status().state === "closed") return;

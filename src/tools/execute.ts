@@ -1,4 +1,4 @@
-import { toolExecution } from "../session/tool_execution.js";
+import { toolBatch, toolExecution } from "../session/tool_execution.js";
 import type { ToolCall, ToolMessage } from "../client/types.js";
 import type { Capability, ToolContext } from "./types.js";
 import type { ToolRegistry } from "./registry.js";
@@ -109,6 +109,16 @@ const rejectMsg = (tc: ToolCall, content: string): ToolMessage => ({
 // - 执行:安全工具(read/network/plan)成批并行(限 MAX_CONCURRENCY);write/exec 作屏障独占运行
 // - 结果按原顺序返回
 export async function executeToolCalls(
+  toolCalls: ToolCall[],
+  registry: ToolRegistry,
+  ctx: ToolContext,
+  gate: ApprovalGate,
+): Promise<ToolMessage[]> {
+  // 这批调用启动的后台任务记为同一批(以首个调用 id 标识),同批成功结果攒齐再唤醒模型。
+  return toolBatch.run(toolCalls[0]?.id ?? "", () => executeBatch(toolCalls, registry, ctx, gate));
+}
+
+async function executeBatch(
   toolCalls: ToolCall[],
   registry: ToolRegistry,
   ctx: ToolContext,

@@ -120,6 +120,29 @@ describe('background wake end to end', () => {
     } finally { scheduler.close(); }
   });
 
+  it('同一条消息派出的三个任务错峰完成:只新增一个汇总回合,不出现"收到,继续等"的回合', async () => {
+    const runtime = new BackgroundRuntime();
+    const handles: Record<string, ReturnType<typeof execution>> = {};
+    const h = harness(runtime, [
+      { role: 'assistant', content: null, tool_calls: ['a', 'b', 'c'].map((id) => call('Spawn', { id }, `s-${id}`)) },
+      { role: 'assistant', content: '已派出三项调查' },
+      { role: 'assistant', content: '三项结果汇总' },
+    ]);
+    h.deps.registry.register(defineTool({ name: 'Spawn', description: '', capability: 'read', approval: 'auto', schema: z.object({ id: z.string() }),
+      handler: async ({ id }) => { handles[id] = execution(runtime, id); return `started ${id}`; } }));
+    const scheduler = new SessionScheduler({ runtime, session: h.session, save: () => {}, user: async () => {},
+      run: (signal, onBoundary) => runTurn({ ...h.deps, signal, onBoundary }) });
+    scheduler.submit('go'); await scheduler.settled();
+    expect(h.requests()).toBe(2); expect(scheduler.status().state).toBe('waiting');
+    expect(new Set(runtime.snapshots().map((x) => x.batch)).size).toBe(1);
+    handles.a!.finish(); await tick(); handles.b!.finish(); await tick();
+    expect(h.requests()).toBe(2);
+    handles.c!.finish(); await scheduler.finished();
+    expect(h.requests()).toBe(3);
+    const data = h.session.messages.filter((m) => m.role === 'user' && String(m.content).startsWith('[后台任务数据'));
+    expect(data).toHaveLength(1);
+    scheduler.close();
+  });
   it('模型结束回合后进入等待,后台完成事件自动开新一轮并注入 [后台任务数据]', async () => {
     const runtime = new BackgroundRuntime(); const a = execution(runtime);
     const h = harness(runtime, [{ role: 'assistant', content: '已派出,先结束本回合' }, { role: 'assistant', content: 'done' }]);

@@ -124,6 +124,50 @@ describe('SessionScheduler', () => {
     expect(run).toHaveBeenCalledTimes(3); expect(scheduler.status().state).toBe('idle');
     scheduler.close();
   });
+  it('同一批派出的任务全部成功才唤醒一次;一项先失败立即唤醒;不同批的独立任务立即交付', async () => {
+    const run = vi.fn<SchedulerDeps['run']>(async () => ({ kind: 'completed' }));
+    const { runtime, session, scheduler } = setup(run);
+    const start = (id: string, batch: string) => runtime.publish({ type: 'started', snapshot: { taskId: id, runId: `${id}-1`, kind: 'agent', background: true, description: id, status: 'running', batch } });
+    const done = (id: string, status: 'completed' | 'failed' = 'completed') => runtime.publish({ type: status, snapshot: { taskId: id, runId: `${id}-1`, kind: 'agent', background: true, description: id, status, result: `${id} r` } });
+    start('a', 'b1'); start('b', 'b1'); start('c', 'b1');
+    scheduler.submit('go'); await scheduler.settled();
+    expect(scheduler.status().state).toBe('waiting');
+    done('a'); await tick(); done('b'); await tick();
+    expect(run).toHaveBeenCalledTimes(1); expect(scheduler.status().state).toBe('waiting');
+    done('c'); await scheduler.finished();
+    expect(run).toHaveBeenCalledTimes(2);
+    const data = session.messages.filter((m) => String(m.content).includes('[后台任务数据'));
+    expect(data).toHaveLength(1); expect(String(data[0]!.content).match(/"taskId"/g)).toHaveLength(3);
+    // 一项先失败:立即唤醒
+    start('d', 'b2'); start('e', 'b2');
+    scheduler.submit('again'); await scheduler.settled();
+    done('d', 'failed'); await scheduler.settled();
+    expect(run).toHaveBeenCalledTimes(4);
+    done('e'); await scheduler.finished();
+    // 不同批:立即交付
+    start('f', 'b3'); start('g', 'b4');
+    scheduler.submit('indep'); await scheduler.settled();
+    const before = run.mock.calls.length;
+    done('f'); await scheduler.settled();
+    expect(run.mock.calls.length).toBe(before + 1);
+    done('g'); await scheduler.finished();
+    scheduler.close();
+  });
+  it('批内结果暂缓时,用户输入照常开回合并带上已到的结果;收尾检查不因暂缓结果续跑', async () => {
+    let peeked: boolean | undefined;
+    const run = vi.fn<SchedulerDeps['run']>(async (_s, boundary) => { peeked = await boundary('peek'); return { kind: 'completed' }; });
+    const { runtime, session, scheduler } = setup(run);
+    const start = (id: string) => runtime.publish({ type: 'started', snapshot: { taskId: id, runId: `${id}-1`, kind: 'agent', background: true, description: id, status: 'running', batch: 'b' } });
+    start('a'); start('b');
+    scheduler.submit('go'); await scheduler.settled();
+    runtime.publish({ type: 'completed', snapshot: { taskId: 'a', runId: 'a-1', kind: 'agent', background: true, description: 'a', status: 'completed', result: 'ra' } });
+    await tick(); expect(run).toHaveBeenCalledTimes(1);
+    expect(peeked).toBe(false);
+    scheduler.submit('现在怎样'); await scheduler.settled();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(session.messages.some((m) => String(m.content).includes('ra'))).toBe(true);
+    scheduler.close();
+  });
   it('submit during interrupted run waits for it to stop, then starts one new run', async () => {
     const gate = deferred<void>(); const run = vi.fn<SchedulerDeps['run']>()
       .mockImplementationOnce(async () => { await gate.promise; return { kind: 'interrupted', reason: 'user' }; })

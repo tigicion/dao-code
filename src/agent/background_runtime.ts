@@ -3,7 +3,7 @@ import {mkdirSync} from "node:fs";
 import path from "node:path";
 import {durableText} from "../session/durable_file.js";
 import {clampOutput} from "../tools/output.js";
-import { toolExecution } from "../session/tool_execution.js";
+import { toolBatch, toolExecution } from "../session/tool_execution.js";
 import type { DurableStore, BackgroundCheckpoint } from "../session/durable_store.js";
 import { spillOutput } from "../tools/spill.js";
 import { randomUUID } from "node:crypto";
@@ -72,8 +72,10 @@ export class BackgroundRuntime {
   private notify() { for (const listener of this.listeners) listener(); }
   publish(event: ExecutionEvent) {
     if (this.closed || !event.snapshot.background) return;
-    const s = event.snapshot;
-    const old = this.runs.get(s.runId);
+    const old = this.runs.get(event.snapshot.runId);
+    // 批次在启动时从当前工具批上下文取得,之后的事件沿用(执行器发来的快照不带它)。
+    const batch = event.snapshot.batch ?? old?.batch ?? (event.type === "started" ? toolBatch.getStore() : undefined);
+    const s = batch ? { ...event.snapshot, batch } : event.snapshot;
     if (event.type !== "started" && !old) return; // old session/run after a reset
     if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; this.record("event_deduplicated", { taskId: s.taskId, runId: s.runId }); return; }
     const producesEvent = event.type !== "progress" && event.type !== "started" && (event.type !== "message" || event.requiresAttention);
@@ -98,6 +100,16 @@ export class BackgroundRuntime {
   running() { return this.snapshots().filter((s) => s.status === "running" || s.status === "canceling"); }
   /** 会话需要等它结束的运行中任务:排除常驻服务。 */
   awaited() { return this.running().filter((s) => !s.service); }
+  /**
+   * 收件箱里只有成功结果,且每条结果所在的批还有有限任务在跑:暂缓唤醒,攒齐同批再一起交给模型。
+   * 失败、取消、需要处理的消息或不属于任何批的结果都不暂缓。
+   */
+  batchPending(): boolean {
+    const events = this.events();
+    if (!events.length || events.some((e) => e.type !== "completed" || !e.snapshot.batch)) return false;
+    const open = new Set(this.awaited().map((s) => s.batch).filter(Boolean));
+    return events.every((e) => open.has(e.snapshot.batch));
+  }
   events() { return [...this.inbox.values()]; }
   acknowledge(ids: string[]) {
     let count = 0; for (const id of ids) { this.consumed.delete(id); if (this.inbox.delete(id)) count++; }
