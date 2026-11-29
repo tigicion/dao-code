@@ -1,52 +1,19 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { Mode } from "../tools/tools_for_mode.js";
 import type { ToolContext } from "../tools/types.js";
 
 // Agent 来源
-export type AgentSource = "built-in" | "userSettings" | "projectSettings" | "plugin";
+export type AgentSource = "built-in" | "userSettings" | "projectSettings";
 
-// MCP 服务器规格:字符串引用 或 内联定义
-export type AgentMcpServerSpec =
-  | string
-  | { [name: string]: { command?: string; args?: string[]; env?: Record<string, string> } };
-
-// Hook 命令
-export interface HookCommand {
-  command: string;
-}
-
-// Agent 生命周期 hooks
-export interface AgentHooks {
-  SubagentStart?: HookCommand[];
-  SubagentStop?: HookCommand[];
-}
-
-
-// 基础字段(所有来源共用)
+// 基础字段(所有来源共用)。自定义 agent(.md)只认 name/description/tools/model + 正文;
+// disallowedTools / omitClaudeMd 只供内置 agent 使用(explore 的只读限制、省略项目指令)。
 export interface BaseAgentDef {
   agentType: string;
   whenToUse: string;
   tools?: string[];
   disallowedTools?: string[];
   model?: string;
-  // 只有 plan 有意义:Session 只读(写/执行工具移除)。权限模式一律继承父级;其它旧值(default/auto/
-  // bypassPermissions/normal)读入后忽略。
-  permissionMode?: Mode | string;
-  maxTurns?: number;
-  // reasoning effort(参考 effort):控制子代理思考强度。"max"/"high"/"medium"/"low"。
-  // 按模型支持与否生效--DeepSeek 支持 reasoning_effort,其他模型忽略。
-  effort?: string;
-  skills?: string[];
-  hooks?: AgentHooks;
-  background?: boolean;
-  isolation?: "worktree" | "remote";
-  color?: string;
   omitClaudeMd?: boolean;
-  initialPrompt?: string;
-  criticalSystemReminder?: string;
-  mcpServers?: AgentMcpServerSpec[];
-  requiredMcpServers?: string[];
   source: AgentSource;
   filename?: string;
   baseDir?: string;
@@ -64,131 +31,43 @@ export interface CustomAgentDef extends BaseAgentDef {
   getSystemPrompt: () => string;
 }
 
-// 插件 agent
-export interface PluginAgentDef extends BaseAgentDef {
-  source: "plugin";
-  getSystemPrompt: () => string;
-  plugin: string;
-}
-
-export type AgentDef = BuiltInAgentDef | CustomAgentDef | PluginAgentDef;
+export type AgentDef = BuiltInAgentDef | CustomAgentDef;
 
 // ---- frontmatter 解析 ----
-
-function parseFrontmatter(raw: string): { fm: Record<string, string>; fmRaw: Record<string, unknown>; body: string } {
+// 只做单行 key: value;旧格式里的 hooks/mcpServers/skills 等字段读到也忽略。
+function parseFrontmatter(raw: string): { fm: Record<string, string>; body: string } {
   const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!m) return { fm: {}, fmRaw: {}, body: raw };
+  if (!m) return { fm: {}, body: raw };
   const fm: Record<string, string> = {};
-  const fmRaw: Record<string, unknown> = {};
   for (const line of m[1]!.split(/\r?\n/)) {
     const i = line.indexOf(":");
-    if (i > 0) {
-      const key = line.slice(0, i).trim();
-      const val = line.slice(i + 1).trim().replace(/^["']|["']$/g, "");
-      fm[key.toLowerCase()] = val;
-      // 简单值:不解析复杂 YAML,字符串值直接存
-      fmRaw[key] = val;
-    }
+    if (i > 0) fm[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, "");
   }
-  // 简单解析 hooks(多行嵌套)和 mcpServers(列表)
-  // 对 hooks 和 mcpServers 做特殊处理
-  const fullFm = m[1]!;
-  parseHooksSection(fullFm, fmRaw);
-  parseMcpServersSection(fullFm, fmRaw);
-  return { fm, fmRaw, body: (m[2] ?? "").trim() };
-}
-
-function parseHooksSection(fmText: string, fmRaw: Record<string, unknown>): void {
-  // 匹配 hooks: 下面的 SubagentStart/SubagentStop 段
-  const hooksMatch = fmText.match(/hooks:\s*\n([\s\S]*?)(?=\n\S|\n---|$)/);
-  if (!hooksMatch) return;
-  const hooksBlock = hooksMatch[1]!;
-  const hooks: AgentHooks = {};
-  for (const evt of ["SubagentStart", "SubagentStop"] as const) {
-    const evtMatch = hooksBlock.match(new RegExp(`  ${evt}:\\s*\\n([\\s\\S]*?)(?=\\n  \\S|\\n*$|$)`));
-    if (!evtMatch) continue;
-    const cmds: HookCommand[] = [];
-    for (const line of evtMatch[1]!.split(/\n/)) {
-      const cmdMatch = line.match(/^\s*-\s*command:\s*"?(.+?)"?\s*$/);
-      if (cmdMatch) cmds.push({ command: cmdMatch[1]! });
-    }
-    if (cmds.length > 0) hooks[evt] = cmds;
-  }
-  if (Object.keys(hooks).length > 0) fmRaw.hooks = hooks;
-}
-
-function parseMcpServersSection(fmText: string, fmRaw: Record<string, unknown>): void {
-  const mcpMatch = fmText.match(/mcpServers:\s*\n([\s\S]*?)(?=\n\S|\n---|$)/);
-  if (!mcpMatch) return;
-  const specs: AgentMcpServerSpec[] = [];
-  for (const line of mcpMatch[1]!.split(/\n/)) {
-    const ref = line.match(/^\s*-\s+(\S+)\s*$/);
-    if (ref) {
-      specs.push(ref[1]!);
-    }
-  }
-  if (specs.length > 0) fmRaw.mcpServers = specs;
+  return { fm, body: (m[2] ?? "").trim() };
 }
 
 export function parseAgentDef(filename: string, raw: string, source: "userSettings" | "projectSettings" = "userSettings"): CustomAgentDef | null {
-  const { fm, fmRaw, body } = parseFrontmatter(raw);
+  const { fm, body } = parseFrontmatter(raw);
   const name = fm.name?.trim();
   if (!name || !body) return null;
 
+  // tools: 逗号分隔;"*" 或省略 = 全部工具;"!名字" 表示排除。
   const toolsRaw = fm.tools ?? fm["allowed-tools"] ?? fm.allowedtools ?? "";
   const tokens = toolsRaw ? toolsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
   const exclude = tokens.filter((t) => t.startsWith("!")).map((t) => t.slice(1).trim()).filter(Boolean);
   const include = tokens.filter((t) => t !== "*" && !t.startsWith("!"));
-  const hasStar = tokens.includes("*");
-  const tools = include.length > 0 && !hasStar ? include : undefined;
-  const disallowedTools = exclude.length > 0 ? exclude : fm.disallowedtools ? fm.disallowedtools.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+  const tools = include.length > 0 && !tokens.includes("*") ? include : undefined;
 
-  const modelRaw = fm.model;
-  let model: string | undefined;
-  if (modelRaw) {
-    const trimmed = modelRaw.trim();
-    model = trimmed.toLowerCase() === "inherit" ? "inherit" : trimmed;
-  }
-
-  const skillsRaw = fm.skills;
-  const skills = skillsRaw ? skillsRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
-
-  const maxTurnsRaw = fm.maxturns;
-  const maxTurns = maxTurnsRaw ? parseInt(maxTurnsRaw, 10) || undefined : undefined;
-  const effort = fm.effort || undefined;
-
-  const permissionMode = fm.permissionmode as Mode | undefined;
-  const background = fm.background === "true";
-  const isolation = fm.isolation === "worktree" ? "worktree" as const : fm.isolation === "remote" ? "remote" as const : undefined;
-  const color = fm.color || undefined;
-  const omitClaudeMd = fm.omitclaudemd === "true";
-  const initialPrompt = fm.initialprompt || undefined;
-  const criticalSystemReminder = fm.criticalsystemreminder || undefined;
-
-  const hooks = fmRaw.hooks as AgentHooks | undefined;
-  const mcpServers = fmRaw.mcpServers as AgentMcpServerSpec[] | undefined;
-
-  const systemPrompt = body;
+  const modelRaw = fm.model?.trim();
+  const model = modelRaw ? (modelRaw.toLowerCase() === "inherit" ? "inherit" : modelRaw) : undefined;
 
   return {
     agentType: name,
     whenToUse: fm.description ?? "",
     ...(tools !== undefined ? { tools } : {}),
-    ...(disallowedTools !== undefined ? { disallowedTools } : {}),
+    ...(exclude.length > 0 ? { disallowedTools: exclude } : {}),
     ...(model !== undefined ? { model } : {}),
-    ...(permissionMode ? { permissionMode } : {}),
-    ...(maxTurns !== undefined ? { maxTurns } : {}),
-    ...(effort ? { effort } : {}),
-    ...(skills !== undefined ? { skills } : {}),
-    ...(hooks ? { hooks } : {}),
-    ...(background ? { background } : {}),
-    ...(isolation ? { isolation } : {}),
-    ...(color ? { color } : {}),
-    ...(omitClaudeMd ? { omitClaudeMd } : {}),
-    ...(initialPrompt ? { initialPrompt } : {}),
-    ...(criticalSystemReminder ? { criticalSystemReminder } : {}),
-    ...(mcpServers ? { mcpServers } : {}),
-    getSystemPrompt: () => systemPrompt,
+    getSystemPrompt: () => body,
     source,
     filename,
   };

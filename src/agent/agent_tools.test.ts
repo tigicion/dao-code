@@ -4,8 +4,6 @@ import { defineTool } from "../tools/types.js";
 import { z } from "zod";
 import {
   ALL_AGENT_DISALLOWED_TOOLS,
-  ASYNC_AGENT_ALLOWED_TOOLS,
-  ONE_SHOT_AGENT_TYPES,
   filterToolsForAgent,
   resolveAgentTools,
   createProgressTracker,
@@ -45,44 +43,33 @@ const customAgent: AgentDef = {
 };
 
 describe("ALL_AGENT_DISALLOWED_TOOLS", () => {
-  it("包含 agent/AskUserQuestion/TaskStop", () => {
-    expect(ALL_AGENT_DISALLOWED_TOOLS.has("Agent")).toBe(true);
-    expect(ALL_AGENT_DISALLOWED_TOOLS.has("AskUserQuestion")).toBe(true);
-    expect(ALL_AGENT_DISALLOWED_TOOLS.has("TaskStop")).toBe(true);
-  });
-});
-
-describe("ASYNC_AGENT_ALLOWED_TOOLS", () => {
-  it("含 MessageParent(后台子代理给父发 mid-run 消息的唯一出口,DAO 特有,漏掉等于后台子代理哑掉)", () => {
-    expect(ASYNC_AGENT_ALLOWED_TOOLS.has("MessageParent")).toBe(true);
+  it("包含 Agent/AskUserQuestion/JobOutput/JobStop(子代理不派子代理、不管理后台任务)", () => {
+    for (const name of ["Agent", "AskUserQuestion", "JobOutput", "JobStop"]) expect(ALL_AGENT_DISALLOWED_TOOLS.has(name)).toBe(true);
   });
 });
 
 describe("filterToolsForAgent", () => {
   it("内置 agent 过滤全局禁用工具", () => {
     const r = mkRegistry(["Agent", "AskUserQuestion", "Read", "Grep"]);
-    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: true, isAsync: false });
+    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: true });
     const names = [...filtered["tools" as never] as Map<string, unknown>].map(([, v]) => (v as { name: string }).name);
     expect(names).not.toContain("Agent");
     expect(names).not.toContain("AskUserQuestion");
     expect(names).toContain("Read");
   });
 
-  it("异步 agent 只保留白名单工具", () => {
-    const r = mkRegistry(["Read", "AskUserQuestion", "Agent", "Bash"]);
-    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: false, isAsync: true });
+  it("保留 MCP/LSP/RepoMap 等能力工具,过滤会话级与交互类工具(子代理一律后台,不再用后台白名单)", () => {
+    const r = mkRegistry(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search", "EnterPlanMode", "EnterWorktree", "CronCreate", "Config", "Monitor", "SendUserMessage", "JobOutput"]);
+    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: false });
     const names = [...filtered["tools" as never] as Map<string, unknown>].map(([, v]) => (v as { name: string }).name);
-    expect(names).toContain("Read");
-    expect(names).toContain("Bash");
-    expect(names).not.toContain("AskUserQuestion");
-    expect(names).not.toContain("Agent");
+    expect(names).toEqual(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search"]);
   });
 });
 
 describe("resolveAgentTools", () => {
   it("tools=undefined -> 全部(减禁用)", () => {
     const r = mkRegistry(["Read", "Agent", "Grep"]);
-    const { resolvedTools, hasWildcard } = resolveAgentTools(builtinAgent, r, false);
+    const { resolvedTools, hasWildcard } = resolveAgentTools(builtinAgent, r);
     expect(hasWildcard).toBe(true);
     // resolvedTools 是 ToolRegistry,检查不含 agent
     const names = [...(resolvedTools as any).tools.keys()];
@@ -93,7 +80,7 @@ describe("resolveAgentTools", () => {
   it("tools 白名单 -> 只含白名单", () => {
     const agent: AgentDef = { ...customAgent, tools: ["Read", "Grep"] };
     const r = mkRegistry(["Read", "Grep", "Bash", "Agent"]);
-    const { resolvedTools, hasWildcard } = resolveAgentTools(agent, r, false);
+    const { resolvedTools, hasWildcard } = resolveAgentTools(agent, r);
     expect(hasWildcard).toBe(false);
     const names = [...(resolvedTools as any).tools.keys()];
     expect(names).toEqual(["Read", "Grep"]);
@@ -102,7 +89,7 @@ describe("resolveAgentTools", () => {
   it("disallowedTools 排除", () => {
     const agent: AgentDef = { ...customAgent, disallowedTools: ["Bash"] };
     const r = mkRegistry(["Read", "Bash", "Grep"]);
-    const { resolvedTools } = resolveAgentTools(agent, r, false);
+    const { resolvedTools } = resolveAgentTools(agent, r);
     const names = [...(resolvedTools as any).tools.keys()];
     expect(names).not.toContain("Bash");
     expect(names).toContain("Read");
@@ -125,14 +112,6 @@ describe("createProgressTracker", () => {
       tool_calls: [{ id: "1", type: "function", function: { name: "Read", arguments: "{}" } }],
     } as never);
     expect(t.getProgress().toolUseCount).toBe(1);
-  });
-});
-
-describe("ONE_SHOT_AGENT_TYPES", () => {
-  it("包含 explore 和 plan", () => {
-    expect(ONE_SHOT_AGENT_TYPES.has("explore")).toBe(true);
-    expect(ONE_SHOT_AGENT_TYPES.has("plan")).toBe(true);
-    expect(ONE_SHOT_AGENT_TYPES.has("verify")).toBe(false);
   });
 });
 

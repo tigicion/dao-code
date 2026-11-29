@@ -310,3 +310,13 @@ describe("LONG_TASK_DIRECTIVE", () => {
     expect(LONG_TASK_DIRECTIVE_EN).toContain("Long-task autonomous mode");
   });
 });
+
+describe("后台等待口径", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const prompt = buildSystemPrompt({ modelId: "m", toolSummaries: "", lang, interactive: true });
+    it(`${lang}:不再提 TaskWait,统一为结束回合等结果送达`, () => {
+      expect(prompt).not.toContain("TaskWait");
+      expect(prompt).toContain(lang === "zh" ? "一句话说明状态后结束回合" : "give a one-line status, then end your turn");
+    });
+  }
+});

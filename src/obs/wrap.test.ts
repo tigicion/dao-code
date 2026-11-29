@@ -136,9 +136,9 @@ describe("wrapToolExec", () => {
 });
 
 describe("wrapRunTurn", () => {
-  it("preserves structured waiting outcome with tracing enabled", async () => {
+  it("preserves structured turn outcome with tracing enabled", async () => {
     setBackend(makeFake().backend);
-    const result = { kind: "waiting", wait: { waitId: "w" } };
+    const result = { kind: "interrupted", reason: "user" };
     expect(await wrapRunTurn(async () => result)({})).toBe(result);
   });
   beforeEach(() => { setBackend(null); setObsSession(undefined); setObsMeta({ version: undefined }); });

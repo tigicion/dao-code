@@ -3,7 +3,7 @@ import {mkdirSync} from "node:fs";
 import path from "node:path";
 import {durableText} from "../session/durable_file.js";
 import {clampOutput} from "../tools/output.js";
-import { toolExecution } from "../session/tool_execution.js";
+import { toolBatch, toolExecution } from "../session/tool_execution.js";
 import type { DurableStore, BackgroundCheckpoint } from "../session/durable_store.js";
 import { spillOutput } from "../tools/spill.js";
 import { randomUUID } from "node:crypto";
@@ -72,8 +72,10 @@ export class BackgroundRuntime {
   private notify() { for (const listener of this.listeners) listener(); }
   publish(event: ExecutionEvent) {
     if (this.closed || !event.snapshot.background) return;
-    const s = event.snapshot;
-    const old = this.runs.get(s.runId);
+    const old = this.runs.get(event.snapshot.runId);
+    // 批次在启动时从当前工具批上下文取得,之后的事件沿用(执行器发来的快照不带它)。
+    const batch = event.snapshot.batch ?? old?.batch ?? (event.type === "started" ? toolBatch.getStore() : undefined);
+    const s = batch ? { ...event.snapshot, batch } : event.snapshot;
     if (event.type !== "started" && !old) return; // old session/run after a reset
     if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; this.record("event_deduplicated", { taskId: s.taskId, runId: s.runId }); return; }
     const producesEvent = event.type !== "progress" && event.type !== "started" && (event.type !== "message" || event.requiresAttention);
@@ -96,6 +98,18 @@ export class BackgroundRuntime {
   snapshot(id: string) { const run = this.latest.get(id); return run ? this.runs.get(run) : undefined; }
   snapshots() { return [...this.latest.values()].flatMap((id) => this.runs.get(id) ?? []); }
   running() { return this.snapshots().filter((s) => s.status === "running" || s.status === "canceling"); }
+  /** 会话需要等它结束的运行中任务:排除常驻服务。 */
+  awaited() { return this.running().filter((s) => !s.service); }
+  /**
+   * 收件箱里只有成功结果,且每条结果所在的批还有有限任务在跑:暂缓唤醒,攒齐同批再一起交给模型。
+   * 失败、取消、需要处理的消息或不属于任何批的结果都不暂缓。
+   */
+  batchPending(): boolean {
+    const events = this.events();
+    if (!events.length || events.some((e) => e.type !== "completed" || !e.snapshot.batch)) return false;
+    const open = new Set(this.awaited().map((s) => s.batch).filter(Boolean));
+    return events.every((e) => open.has(e.snapshot.batch));
+  }
   events() { return [...this.inbox.values()]; }
   acknowledge(ids: string[]) {
     let count = 0; for (const id of ids) { this.consumed.delete(id); if (this.inbox.delete(id)) count++; }
@@ -105,7 +119,7 @@ export class BackgroundRuntime {
   }
   prepare(request: WaitRequest): { handle: WaitHandle; ready: boolean } {
     const ids = [...new Set(request.ids)];
-    if (!ids.length || ids.length > 32) throw new Error("TaskWait 需要 1–32 个不同任务 ID。");
+    if (!ids.length || ids.length > 32) throw new Error("等待需要 1–32 个不同任务 ID。");
     const targets = ids.map((taskId) => {
       const s = this.snapshot(taskId);
       if (s?.status === "unknown" || s?.status === "interrupted") throw new Error(`任务 ${taskId} 需要恢复核实，不能等待未知执行。`);
@@ -141,6 +155,8 @@ export class BackgroundRuntime {
     this.gc();
   }
   get activeWaits() { return this.waits.size; }
+  /** 会话是否在等后台任务:旧记录的等待句柄,或新会话按事件等待(无句柄)。 */
+  get waiting() { return this.waits.size > 0 || this.desiredState === "waiting"; }
   private gc() {
     const pinned = new Set([...this.waits.values()].flatMap((w) => w.targets.map((t) => t.runId)));
     for (const e of this.inbox.values()) pinned.add(e.snapshot.runId);
@@ -156,30 +172,4 @@ export class BackgroundRuntime {
     this.activated.clear(); this.waits.clear(); this.inbox.clear(); this.runs.clear(); this.latest.clear(); this.notify();
   }
   dispose() { this.disposedCheckpoint ??= this.checkpoint(); this.closed = true; this.unsubscribers.forEach((fn) => fn()); this.unsubscribers = []; this.reset(); this.listeners.clear(); }
-}
-
-/** Each runTurn has its own controller. No control state is stored in the shared tool context. */
-export class WaitControl {
-  private handle?: WaitHandle;
-  private readyResult = false;
-  private consumed: string[] = [];
-  constructor(readonly runtime: BackgroundRuntime) {}
-  request(request: WaitRequest): string {
-    this.rollback();
-    const { handle, ready } = this.runtime.prepare(request);
-    this.handle = handle; this.readyResult = ready;
-    this.consumed = ready ? this.runtime.resultEventIds(handle) : [];
-    if (ready) this.runtime.markReady(handle);
-    this.runtime.stageConsumed(this.consumed);
-    return JSON.stringify({ status: ready ? "ready" : "waiting", waitId: handle.waitId, mode: handle.mode, targets: this.runtime.result(handle).map((s) => ({ ...s, result: s.result === undefined ? undefined : this.runtime.renderResult(s.result) })) });
-  }
-  commit(): WaitHandle | undefined {
-    const handle = this.handle;
-    this.handle = undefined;
-    this.runtime.acknowledge(this.consumed); this.consumed = [];
-    if (handle && this.readyResult) { this.runtime.release(handle); return; }
-    return handle;
-  }
-  rollback() { this.runtime.unstageConsumed(this.consumed); if (this.handle) this.runtime.release(this.handle); this.handle = undefined; this.consumed = []; }
-  get pending() { return !!this.handle; }
 }

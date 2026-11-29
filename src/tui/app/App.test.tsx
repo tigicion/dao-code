@@ -1,7 +1,7 @@
 import React from "react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { App } from "./App.js";
@@ -353,10 +353,10 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    expect(lastFrame()!).toContain("哪个 provider");
+    expect(lastFrame()!).toContain("选择服务商");
   });
 
-  it("/account 添加账户:provider 选择器(数字键选)→ key → name,provider 透传给 addAccount 且粘贴提示带上 provider 标签", async () => {
+  it("/account 添加账户:选择服务商后只需提交密钥,输入与转录均不显示密钥", async () => {
     let seenProvider: string | undefined;
     const { lastFrame, stdin } = render(
       <App {...makeDeps({
@@ -374,11 +374,13 @@ describe("App", () => {
     expect(lastFrame()!).toContain("千帆 token plan"); // 粘贴提示报出选中的 provider,不再写死 DeepSeek
     for (const ch of "qf-key") stdin.write(ch);
     await delay();
+    expect(lastFrame()).toContain("••••••");
+    expect(lastFrame()).not.toContain("qf-key");
     stdin.write("\r"); // 粘贴 key
     await delay();
-    stdin.write("\r"); // 起名(留空用默认)
-    await delay();
     expect(seenProvider).toBe("qianfan");
+    expect(lastFrame()).toContain("已添加");
+    expect(lastFrame()).not.toContain("qf-key");
   });
 
   it("/account 添加账户:↓↓ + ⏎ 选到 volcengine", async () => {
@@ -403,12 +405,10 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("\r");
-    await delay();
     expect(seenProvider).toBe("volcengine");
   });
 
-  it("/account 添加账户:↓↓↓ + ⏎ 选到 zhipu(排最后,custom 之前)", async () => {
+  it("/account 添加账户:↓↓↓ + ⏎ 选到 zhipu", async () => {
     let seenProvider: string | undefined;
     const { stdin } = render(
       <App {...makeDeps({
@@ -432,12 +432,10 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("\r");
-    await delay();
     expect(seenProvider).toBe("zhipu");
   });
 
-  it("/account 添加账户:选自定义网关 → baseUrl → token → 拉列表选 model → 起名,参数透传给 addAccount", async () => {
+  it("/account 添加自定义网关:输入地址和密钥,选完模型即连接", async () => {
     let seen: { key?: string; name?: string; provider?: string; baseUrl?: string; model?: string } = {};
     let fetchedWith: { baseUrl?: string; key?: string } = {};
     const { lastFrame, stdin } = render(
@@ -452,7 +450,7 @@ describe("App", () => {
     stdin.write("\r"); // 无账户,直接进添加
     await delay();
     expect(lastFrame()!).toContain("自定义网关"); // 选择器列出自定义网关项
-    stdin.write("5"); // 数字键选第 5 项:自定义网关(zhipu 加入后 custom 顺延)
+    stdin.write("6"); // 自定义网关
     await delay();
     for (const ch of "http://llm-gw.jd.local/v1") stdin.write(ch);
     await delay();
@@ -460,13 +458,12 @@ describe("App", () => {
     await delay();
     for (const ch of "gw-token") stdin.write(ch);
     await delay();
+    expect(lastFrame()).not.toContain("gw-token");
     stdin.write("\r"); // token → 触发拉列表
     await delay();
     expect(fetchedWith).toEqual({ baseUrl: "http://llm-gw.jd.local/v1", key: "gw-token" });
     expect(lastFrame()!).toContain("GLM-5.3-joybuilder"); // 模型列表选择器
     stdin.write("1"); // 选第 1 个模型
-    await delay();
-    stdin.write("\r"); // 起名(留空用默认)
     await delay();
     expect(seen).toEqual({ key: "gw-token", name: undefined, provider: "deepseek", baseUrl: "http://llm-gw.jd.local/v1", model: "GLM-5.3-joybuilder" });
   });
@@ -484,7 +481,7 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("5"); // 自定义网关(第 5 项)
+    stdin.write("6"); // 自定义网关
     await delay();
     for (const ch of "http://gw/v1") stdin.write(ch);
     await delay();
@@ -499,9 +496,42 @@ describe("App", () => {
     await delay();
     stdin.write("\r"); // model
     await delay();
-    stdin.write("\r"); // 起名
-    await delay();
     expect(seenModel).toBe("my-model");
+  });
+
+  it("/account add 直接打开保密引导,可用 Esc 取消 OpenAI 密钥输入", async () => {
+    const addAccount = vi.fn(async () => ({ ok: true, name: "openai" }));
+    const ui = render(<App {...makeDeps({ addAccount })} />);
+    ui.stdin.write("/account add"); await delay();
+    ui.stdin.write("\r"); await delay();
+    ui.stdin.write("5"); await delay();
+    expect(ui.lastFrame()).toContain("OpenAI");
+    ui.stdin.write("private-test-value"); await delay();
+    expect(ui.lastFrame()).not.toContain("private-test-value");
+    ui.stdin.write("\x1b"); await delay();
+    expect(addAccount).not.toHaveBeenCalled();
+    expect(ui.lastFrame()).toContain("已取消");
+  });
+
+  it("带密钥的旧账户命令不回显、不进历史,运行中仍交给命令处理", async () => {
+    let finish!: () => void;
+    const runCommand = vi.fn(() => ({ handled: true, output: "账户已处理" }));
+    const queueSteering = vi.fn();
+    const ui = render(<App {...makeDeps({
+      submit: () => new Promise<void>((resolve) => { finish = resolve; }),
+      runCommand, queueSteering,
+    })} />);
+    ui.stdin.write("work"); await delay();
+    ui.stdin.write("\r"); await delay();
+    const line = "/account add private-test-value openai work";
+    ui.stdin.write(line); await delay();
+    expect(ui.lastFrame()).not.toContain("private-test-value");
+    ui.stdin.write("\r"); await delay();
+    expect(queueSteering).not.toHaveBeenCalled();
+    expect(runCommand).toHaveBeenCalledWith(line);
+    finish(); await delay();
+    ui.stdin.write("\x1b[A"); await delay();
+    expect(ui.lastFrame()).toContain("work▎");
   });
 
   it("/account 添加账户:provider 选择器按 Esc → 取消,不调用 addAccount", async () => {
@@ -593,6 +623,46 @@ describe("App", () => {
     stdin.write("\x1b"); // Esc
     await delay();
     expect(called).toBe(false);
+  });
+
+  it("/model 每次打开时刷新,当前账户返回的空列表不会被旧模型替换", async () => {
+    const listAccountModels = vi.fn<NonNullable<AppDeps["listAccountModels"]>>()
+      .mockResolvedValueOnce({ source: "account", models: ["new-model"] })
+      .mockResolvedValueOnce({ source: "account", models: [] });
+    const runCommand = vi.fn(() => ({ handled: true }));
+    const ui = render(<App {...makeDeps({ listAccountModels, runCommand, listModels: () => [{ model: "outdated", active: false }] })} />);
+    const open = async () => { ui.stdin.write("/model"); await delay(); ui.stdin.write("\r"); await delay(); };
+    await open();
+    expect(ui.lastFrame()).toContain("new-model");
+    expect(ui.lastFrame()).not.toContain("outdated");
+    ui.stdin.write("\r"); await delay();
+    expect(runCommand).toHaveBeenLastCalledWith("/model new-model");
+    await open();
+    expect(listAccountModels).toHaveBeenCalledTimes(2);
+    expect(ui.lastFrame()).toContain("无可选模型");
+    expect(ui.lastFrame()).not.toContain("outdated");
+  });
+
+  it("/model 取消慢请求后,过期结果不会覆盖新打开的套餐目录或本地回退", async () => {
+    let finish!: (value: { source: "account"; models: string[] }) => void;
+    const listAccountModels = vi.fn<NonNullable<AppDeps["listAccountModels"]>>()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ source: "plan", models: ["plan-model"] })
+      .mockRejectedValueOnce(new Error("offline"));
+    const ui = render(<App {...makeDeps({ listAccountModels, listModels: () => [{ model: "fallback-model", active: true }] })} />);
+    const open = async () => { ui.stdin.write("/model"); await delay(); ui.stdin.write("\r"); await delay(); };
+    await open();
+    expect(ui.lastFrame()).toContain("正在获取");
+    ui.stdin.write("\x1b"); await delay();
+    await open();
+    finish({ source: "account", models: ["stale-model"] }); await delay();
+    expect(ui.lastFrame()).toContain("套餐模型目录");
+    expect(ui.lastFrame()).toContain("plan-model");
+    expect(ui.lastFrame()).not.toContain("stale-model");
+    ui.stdin.write("\x1b"); await delay();
+    await open();
+    expect(ui.lastFrame()).toContain("显示本地模型列表");
+    expect(ui.lastFrame()).toContain("fallback-model");
   });
 
   it("/skills 无参:默认只列第三方,⏎ 切换选中;按 t 显示内置", async () => {
@@ -1272,25 +1342,6 @@ describe("App", () => {
     expect(lastFrame()).toContain("免审批"); // yolo 状态栏文案(中文名)
   });
 
-  it("后台任务通知 → 自动作为新回合处理(注入结果)", async () => {
-    const notes = ["<task-notification>结果ABC</task-notification>"];
-    const submitted: string[] = [];
-    const { lastFrame } = render(
-      <App
-        {...makeDeps({
-          drainNotifications: () => notes.splice(0),
-          subscribeTasks: () => {},
-          runningTasks: () => 0,
-          submit: async (t: string | ContentPart[], { events }) => { submitted.push(typeof t === "string" ? t : "[img]"); events.assistantDone({ role: "assistant", content: "已处理" }); },
-        })}
-      />,
-    );
-    await delay();
-    await delay();
-    expect(submitted.some((s) => s.includes("结果ABC"))).toBe(true);
-    expect(lastFrame()).toContain("收到");
-  });
-
   it("submit 抛错 → 显示出错 notice,不崩", async () => {
     const { lastFrame, stdin } = render(
       <App {...makeDeps({ submit: async () => { throw new Error("boom"); } })} />,
@@ -1575,6 +1626,62 @@ describe("App", () => {
 });
 
 describe('App shared scheduler', () => {
+  it.each([
+    ["zh", "运行中可按回车追加消息", "已追加，将随下一次模型请求发送。"],
+    ["en", "Press Enter to add a message", "Added to the next model request."],
+  ] as const)("运行中追加的图文在本回合的下一次请求被读取，界面只回显预览 (%s)", async (lang, hint, notice) => {
+    setLang(lang);
+    const { BackgroundRuntime } = await import("../../agent/background_runtime.js");
+    const { SessionScheduler } = await import("../../agent/session_scheduler.js");
+    const { Session } = await import("../../session/session.js");
+    const { deferred } = await import("../../agent/background_test_helpers.js");
+    const nextStep = deferred<void>();
+    const session = new Session("", "m");
+    const run = vi.fn(async (_signal: AbortSignal, boundary: () => Promise<boolean>) => {
+      await nextStep.promise;
+      await boundary();
+      return { kind: "completed" as const };
+    });
+    const scheduler = new SessionScheduler({
+      runtime: new BackgroundRuntime(), session, save: () => {}, run,
+      user: async text => { session.addUser(text); },
+    });
+    const dir = mkdtempSync(path.join(os.tmpdir(), "dao-steering-"));
+    const file = path.join(dir, "shot.png");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    writeFileSync(file, png);
+    const paste = "review this\na\nb\nc\nd\ne\nlast line only for the model";
+    const ui = render(<App {...makeDeps({ scheduler })} />);
+    try {
+      scheduler.submit("start");
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain(hint));
+      ui.stdin.write(`\x1b[200~${paste}\x1b[201~`);
+      ui.stdin.write(`\x1b[200~${file}\x1b[201~`);
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain("[图片#2]"));
+      ui.stdin.write("\r");
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain(notice));
+      const frame = ui.lastFrame()!;
+      expect(frame.match(/review this/g)).toHaveLength(1);
+      expect(frame).not.toContain("last line only for the model");
+      expect(frame).not.toContain("base64");
+      expect(frame).toContain("[图片#2]");
+      expect(session.messages.at(-1)?.content).toBe("start");
+
+      nextStep.resolve();
+      await scheduler.finished();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(session.messages.at(-1)?.content).toEqual([
+        { type: "text", text: paste },
+        { type: "image_url", image_url: { url: `data:image/png;base64,${png.toString("base64")}` } },
+      ]);
+    } finally {
+      nextStep.resolve();
+      ui.unmount();
+      scheduler.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('后台等待不点亮圆点,正常完成用绿点,后续失败用黄点', async () => {
     const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
     const { SessionScheduler } = await import('../../agent/session_scheduler.js');
@@ -1584,7 +1691,7 @@ describe('App shared scheduler', () => {
     const tabAttention = { mark: vi.fn(), clear: vi.fn() };
     let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session: new Session('', 'm'), save: () => {}, user: async () => {},
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle }
+      run: async () => ++runs === 1 ? { kind: 'completed' }
         : runs === 3 ? { kind: 'failed', error: new Error('后续请求失败') } : { kind: 'completed' } });
     const ui = render(<App {...makeDeps({ scheduler, tabAttention })} />);
     try {
@@ -1603,7 +1710,7 @@ describe('App shared scheduler', () => {
       expect(tabAttention.mark).toHaveBeenCalledTimes(2);
     } finally { ui.unmount(); scheduler.close(); }
   });
-  it.each(['/cost', '/tasks', '/status', '/theme'])('%s preserves background waiting and automatic completion', async (command) => {
+  it.each(['/cost', '/tasks', '/status', '/theme', '/mode', '/no-such-command'])('%s preserves background waiting and automatic completion', async (command) => {
     setLang('zh');
     const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
     const { SessionScheduler } = await import('../../agent/session_scheduler.js');
@@ -1611,16 +1718,42 @@ describe('App shared scheduler', () => {
     const { execution } = await import('../../agent/background_test_helpers.js');
     const runtime = new BackgroundRuntime(); const task = execution(runtime); const session = new Session('', 'm'); let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async () => {},
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle } : { kind: 'completed' } });
+      run: async () => { runs++; return { kind: 'completed' }; } });
     const runCommand = vi.fn(() => ({ handled: true, output: 'status result' }));
     const ui = render(<App {...makeDeps({ scheduler, runCommand })} />);
     try {
       scheduler.submit('start'); await scheduler.settled(); await delay();
       ui.stdin.write(command); await delay(); ui.stdin.write('\r'); await delay();
-      expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(1);
+      expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(0); expect(runtime.waiting).toBe(true);
       if (command !== '/theme') expect(runCommand).toHaveBeenCalledWith(command);
       task.finish(); await scheduler.finished(); expect(runs).toBe(2); expect(runtime.events()).toEqual([]);
     } finally { ui.unmount(); scheduler.close(); }
+  });
+
+  it('真实调度器:运行中回车追加后按 Esc 只取消排队输入,当前回合继续', async () => {
+    setLang('zh');
+    const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
+    const { SessionScheduler } = await import('../../agent/session_scheduler.js');
+    const { Session } = await import('../../session/session.js');
+    const { deferred } = await import('../../agent/background_test_helpers.js');
+    const runtime = new BackgroundRuntime(); const session = new Session('', 'm'); const gate = deferred<void>(); let runs = 0;
+    const user = vi.fn(async (text: string | unknown) => { session.addUser(text as string); });
+    const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user,
+      run: async (_signal, boundary) => { runs++; await gate.promise; await boundary(); return { kind: 'completed' }; } });
+    const ui = render(<App {...makeDeps({ scheduler })} />);
+    try {
+      await delay(); scheduler.submit('start'); await delay();
+      expect(scheduler.status().state).toBe('running');
+      ui.stdin.write('补充要求'); await delay(); ui.stdin.write('\r'); await delay();
+      expect(scheduler.queuedCount()).toBe(1);
+      ui.stdin.write('\x1b'); await delay();
+      expect(scheduler.queuedCount()).toBe(0);
+      expect(scheduler.status().state).toBe('running');
+      expect(ui.lastFrame()).toContain('已取消排队中的补充输入');
+      gate.resolve(); await scheduler.finished();
+      expect(runs).toBe(1); expect(user.mock.calls.map((c) => c[0])).toEqual(['start']);
+      expect(scheduler.status().state).toBe('idle');
+    } finally { gate.resolve(); ui.unmount(); scheduler.close(); }
   });
 
   it('renders waiting, Esc pauses automatic wakeup, new user input resumes', async () => {
@@ -1631,16 +1764,17 @@ describe('App shared scheduler', () => {
     const { execution } = await import('../../agent/background_test_helpers.js');
     const runtime = new BackgroundRuntime(); const a = execution(runtime); const session = new Session('', 'm'); let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async (text) => { session.addUser(text); },
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle } : { kind: 'completed' } });
+      run: async () => { runs++; return { kind: 'completed' }; } });
     const ui = render(<App {...makeDeps({ scheduler })} />);
     try {
       scheduler.submit('start'); await scheduler.settled(); await delay();
       expect(ui.lastFrame()).toContain('等待 1 个后台任务');
       ui.stdin.write('\x1b'); await delay();
-      expect(ui.lastFrame()).toContain('会话已暂停，输入新消息继续');
+      expect(scheduler.status().state).toBe('paused');
+      expect(ui.lastFrame()).not.toContain('会话已暂停');
       expect(ui.lastFrame()).toContain('后台任务仍在运行');
       a.finish(); await delay(); expect(runs).toBe(1);
-      expect(ui.lastFrame()).toContain('会话已暂停，输入新消息继续');
+      expect(ui.lastFrame()).not.toContain('会话已暂停');
       expect(ui.lastFrame()).not.toContain('后台任务仍在运行');
       ui.stdin.write('continue'); await delay(); ui.stdin.write('\r'); await delay();
       expect(runs).toBe(2); expect(runtime.events()).toEqual([]);

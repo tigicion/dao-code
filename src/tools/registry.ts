@@ -294,7 +294,7 @@ export class ToolRegistry implements ToolDispatcher {
       // 延迟加载工具未激活时,toApiTools 发给模型的是空占位 schema(properties:{})——模型没意识到
       // 要先 ToolSearch 就直接按这个空 schema 调用(通常传 {}),真实 schema 一校验缺参数就报错。
       // 原始 ZodError.message 是一段 JSON 数组,模型读不出"该去 ToolSearch"这个动作,会反复重试
-      // 同一个必然还是失败的调用(真实撞见:TaskGet/TaskOutput 被这样连续问了好几次)。
+      // 同一个必然还是失败的调用(真实撞见:JobOutput 被这样连续问了好几次)。
       if (tool.shouldDefer && !this.activatedDeferred.has(name)) {
         throw new Error(
           `${name} 是延迟加载工具,还没激活——你刚才看到的参数列表是占位的空 schema,不是真实参数。` +

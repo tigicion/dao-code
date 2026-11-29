@@ -167,16 +167,16 @@ export class ManagedShell {
     }
     disconnect() { this.ended = true; if (this.retryTimer)
         clearTimeout(this.retryTimer); this.socket?.destroy(); this.watcher?.close(); }
-    static async start(store: DurableStore, command: string, cwd: string, emit: (event: ExecutionEvent) => void): Promise<ManagedShell> {
+    static async start(store: DurableStore, command: string, cwd: string, emit: (event: ExecutionEvent) => void, opts: { service?: boolean } = {}): Promise<ManagedShell> {
         store.assertOwner();
         const runId = randomUUID(), taskId = `proc-${runId.slice(0, 8)}`;
         const dir = path.join(store.dir, "runs", runId);
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const snapshot: ExecutionSnapshot = { taskId, runId, kind: "shell", background: true, description: command, status: "running", runnerDir: dir, recovery: "runner" };
+        const snapshot: ExecutionSnapshot = { taskId, runId, kind: "shell", background: true, description: command, status: "running", runnerDir: dir, recovery: "runner", ...(opts.service ? { service: true } : {}) };
         const sb = sandboxSpawn(command, cwd);
         if (sb && "error" in sb)
             throw new Error(sb.error);
-        const manifest: RunnerManifest = { sessionId: store.sessionId, taskId, runId, command, cwd, endpoint: runnerEndpoint(runId), spawnSpec: sb ?? undefined };
+        const manifest: RunnerManifest = { sessionId: store.sessionId, taskId, runId, command, cwd, endpoint: runnerEndpoint(runId), spawnSpec: sb ?? undefined, ...(opts.service ? { service: true } : {}) };
         store.saveRun(snapshot);
         store.setLaunch(runId, { granted: false, tool: toolExecution.getStore() });
         durableJson(path.join(dir, "manifest.json"), manifest);

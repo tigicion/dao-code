@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 import { createDeckBridge } from "./agent/deck_bridge.js";
-import { recoverBackground, repairToolPairs } from "./session/recovery.js";
+import { decideRecovery, recoverBackground, repairToolPairs } from "./session/recovery.js";
 import type { SessionStore } from "./session/log.js";
 import { runShellRunner } from "./tools/shell_runner.js";
 import { getBackend } from "./obs/backend.js";
 import { BackgroundRuntime } from "./agent/background_runtime.js";
 import { SessionScheduler } from "./agent/session_scheduler.js";
 import type { TurnOutcome } from "./agent/background_types.js";
-import { taskWaitTool } from "./tools/task_wait.js";
 import { plainEvents, type TurnEvents } from "./tui/render.js";
 import { createInterface, type Interface } from "node:readline/promises";
 import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
@@ -16,12 +15,13 @@ import { execSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
-import { loadProfiles, saveProfiles, setActive, removeProfile } from "./config/profiles_store.js";
+import { loadProfiles, saveProfiles, setActive, removeProfile, nextAccountName } from "./config/profiles_store.js";
 import { DEFAULTS, MODELS_BY_PROVIDER, contextWindowFor, type Provider, type ResolvedCredential } from "./config/profiles.js";
 import { resolveExtractModel } from "./tools/fetch_extract.js";
 import { getAgentModel, defaultAuxiliaryModel } from "./config/model_selection.js";
 import { resolveCredential, persistKey } from "./config/credential.js";
 import { validateCredential, fetchModels } from "./config/validate_key.js";
+import { discoverModels, prepareAccount, type AccountModels } from "./config/account_models.js";
 import { runtimeKeychain, noopKeychain, keychainAvailable, keychainDelete } from "./config/keychain.js";
 import { migrateLegacyDir } from "./config/migrate_dirs.js";
 import { streamChat as streamChatRaw, isContextLengthError, isRateLimitError } from "./client/client.js";
@@ -43,8 +43,8 @@ import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentD
 import { loadProjectInstructions } from "./project_doc.js";
 import { gatherEnvSnapshotData, formatEnvSnapshot, probeTopLevelDir, probeMemory, formatFastEnvFields, wrapDelayedEnvNotice } from "./env_snapshot.js";
 import { execShellTool, cleanupDbBackups } from "./tools/exec_shell.js";
-import { execShellPollTool } from "./tools/exec_shell_poll.js";
-import { execShellKillTool } from "./tools/exec_shell_kill.js";
+import { jobOutputTool, jobRows } from "./tools/job_output.js";
+import { jobStopTool } from "./tools/job_stop.js";
 import { grepFilesTool } from "./tools/grep_files.js";
 import { fileSearchTool } from "./tools/file_search.js";
 import { askUserTool } from "./tools/ask_user.js";
@@ -58,7 +58,6 @@ import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "./agent/bundled_agents.js";
 import { formatAgentLine } from "./agent/agent_prompt.js";
-import { resumeAgentBackground } from "./agent/resume_agent.js";
 import { createWorktree } from "./agent/worktree.js";
 import { runDiagnosticsCmd, detectDiagnosticsCmd } from "./tools/diagnostics.js";
 import { shouldTrustProject, addTrusted } from "./config/trust.js";
@@ -72,17 +71,9 @@ import { BUNDLED_SKILLS, toggleBundled } from "./skills/bundled.js";
 import { loadUsage, saveUsage, recordUsage } from "./skills/usage.js";
 import { makeSkillAdapter } from "./skills/convert.js";
 import { skillTool } from "./tools/skill.js";
-import { taskSendTool } from "./tools/task_send.js";
-import { messageParentTool } from "./tools/message_parent.js";
 import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
-import { taskCreateTool } from "./tools/task_create.js";
-import { taskListTool } from "./tools/task_list.js";
-import { taskGetTool } from "./tools/task_get.js";
-import { taskOutputTool } from "./tools/task_output.js";
 import { monitorTool } from "./tools/monitor.js";
-import { taskUpdateTool } from "./tools/task_update.js";
-import { taskStopTool } from "./tools/task_stop.js";
 import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
 import { enterWorktreeTool } from "./tools/enter_worktree.js";
 import { exitWorktreeTool } from "./tools/exit_worktree.js";
@@ -115,7 +106,7 @@ import { createPermAuditSink, type PermAuditSink, summarizePermTrace, formatPerm
 import { createSkillAuditSink, type SkillAuditSink, readAllSkillTraces, summarizeSkillTrace, formatSkillReport } from "./skills/skill_audit.js";
 import { createCheckpointer } from "./session/checkpoint.js";
 import { runRepl } from "./repl.js";
-import { dispatchCommand } from "./commands/commands.js";
+import { dispatchCommand, type CommandResult } from "./commands/commands.js";
 import { runBuiltinCommand } from "./commands/builtin.js";
 import { buildWelcome } from "./tui/banner.js";
 import { detectCapabilities } from "./tui/capabilities.js";
@@ -388,17 +379,32 @@ async function main() {
   // 交互模式只有 profile 一条路径;headless 通过 --api-key + --provider CLI 参数传入。
   const kc = keychainAvailable() ? runtimeKeychain : noopKeychain; // keychain 优先,文件兜底
   let profilesCfg = await loadProfiles(keyFile); // 自动迁移旧版 { apiKey }
+  // 持久化一个新账户:写 keychain/文件 → 落盘 config;落盘失败时回滚已写入的 keychain 条目。
+  const storeAccount = async (key: string, provider: Provider, baseUrl: string, model: string, name?: string): Promise<ResolvedCredential> => {
+    const target = name || nextAccountName(profilesCfg, provider, baseUrl);
+    if (profilesCfg.profiles[target]) throw new Error(`账户已存在：${target}`);
+    const stored = await persistKey(profilesCfg, target, { provider, baseUrl, model }, key, kc, { preferKeychain: keychainAvailable() });
+    const next = { ...stored.cfg, onboardingComplete: true };
+    try {
+      await saveProfiles(keyFile, next);
+    } catch (error) {
+      if (stored.stored === "keychain") await kc.delete(`dao/${target}`);
+      throw error;
+    }
+    profilesCfg = next;
+    return { key, provider, baseUrl, model, source: `profile:${target}` };
+  };
   let resolved: ResolvedCredential | null = null;
+  if (apiKeyIdx >= 0 && (!cliApiKey || cliApiKey.startsWith("--") || !cliProvider)) {
+    throw new Error("请同时提供 --api-key 和有效的 --provider。");
+  }
   if (cliApiKey && cliProvider) {
-    // headless 临时 key:构造合成凭证(不持久化,不存 profile)
-    // --model 可覆盖默认模型(如 --model kimi-k2.8-preview);未给则用 provider 默认模型。
-    resolved = {
-      key: cliApiKey,
-      provider: cliProvider,
-      baseUrl: DEFAULTS[cliProvider].baseUrl,
-      model: cliModel || DEFAULTS[cliProvider].model,
-      source: "cli:--api-key",
-    };
+    // headless 临时 key:构造合成凭证(不持久化,不存 profile)。
+    // --model 显式指定则直接用;未给则按账户目录选首选模型(prepareAccount)。
+    const account: { provider: Provider; baseUrl: string; key: string } = { provider: cliProvider, baseUrl: DEFAULTS[cliProvider].baseUrl, key: cliApiKey };
+    const selected = cliModel ? { ok: true as const, model: cliModel } : await prepareAccount(account);
+    if (!selected.ok) throw new Error(t(`validate.reason.${selected.reason}`));
+    resolved = { ...account, model: selected.model, source: "cli:--api-key" };
   } else {
     resolved = await resolveCredential(profilesCfg, kc);
   }
@@ -418,7 +424,7 @@ async function main() {
   };
   const gitBranch = readGitBranch();
   const welcomeInfo = {
-    model: resolved?.model ?? DEFAULTS.deepseek.model, // 首启尚无凭证 → 默认模型(banner 仅展示;runInkApp 首启 skipBanner)
+    model: cliModel || resolved?.model || "", // 首启尚无凭证时为空,引导完成后回填(banner 仅展示;runInkApp 首启 skipBanner)
     thinking: process.env.DAO_REASONING_EFFORT || "max",
     cwd: workspaceRoot,
     version: VERSION,
@@ -436,21 +442,17 @@ async function main() {
       const ob = await runOnboarding({
         welcome,                       // 与 runInkApp 同一束
         detectedLang: getLang(),       // setLang(resolveLang(...)) 已在前(B 接线)
+        prepareAccount,
+        fetchModels: (c) => fetchModels(c.baseUrl, c.key),
         validate: (c) => validateCredential(c),
-        persist: async (provider, meta, key) => {
-          // 一账户一 key:default 若已存在(如钥匙串项被外部删除导致 resolved 为空触发重新引导)先删旧再建新,不原地覆盖。
-          const base = profilesCfg.profiles.default ? removeProfile(profilesCfg, "default") : profilesCfg;
-          const { cfg } = await persistKey(base, "default", { provider, ...meta }, key, kc, { preferKeychain: keychainAvailable() });
-          profilesCfg = { ...cfg, onboardingComplete: true };
-          await saveProfiles(keyFile, profilesCfg);
-          return { resolved: { key, provider, baseUrl: meta.baseUrl, model: meta.model, source: "profile:default" } };
-        },
+        persist: async (provider, meta, key) => ({ resolved: await storeAccount(key, provider, meta.baseUrl, meta.model) }),
         writeLang: (lang) => writeUserLang(lang),
         trustCurrent: () => addTrusted(workspaceRoot),
         workspaceRoot,
       });
       if (!ob) { write(`${t("onboard.abortNoKey")}\n`); process.exit(1); }
       resolved = ob.resolved;
+      welcomeInfo.model = cliModel || resolved.model;
       trustProject = ob.trusted;       // onboarding 内已处理信任,跳过后续 readline 信任问答
       if (!ob.trusted) write(`${t("trust.untrusted")}\n`); // 首启在 onboarding 拒绝信任时也要提示项目配置不加载(对标非首启 readline 路径)
       firstRun = true;
@@ -471,7 +473,7 @@ async function main() {
 
   // cfg 形态保持 { apiKey, baseUrl, model } 不变(下游 20+ 处沿用);keySource 仅用于呈现来源。
   let keySource = resolved.source;
-  const cfg = { apiKey: resolved.key, baseUrl: resolved.baseUrl, model: resolved.model, provider: resolved.provider };
+  const cfg = { apiKey: resolved.key, baseUrl: resolved.baseUrl, model: cliModel || resolved.model, provider: resolved.provider };
 
   // ---- 目录信任(P2-37):紧接 key 之后,作为首次 onboarding 的第二步 ----
   // 未信任目录【不加载】其项目级 settings/hooks,防恶意仓库自动执行。必须在加载任何项目级配置之前决定。
@@ -500,92 +502,140 @@ async function main() {
   const listAccounts = () =>
     Object.keys(profilesCfg.profiles).map((n) => {
       const p = profilesCfg.profiles[n]!;
-      return { name: n, active: n === profilesCfg.activeProfile, detail: `${p.provider}/${p.model} · ${p.keyRef ? "钥匙串" : "文件"}` };
+      return { name: n, active: keySource === `profile:${n}`, detail: `${p.provider}/${p.model} · ${p.keyRef ? "钥匙串" : "文件"}` };
     });
-  // /model 无参选择器:内置 provider 列 MODELS_BY_PROVIDER;自定义网关(baseUrl 与默认不同)只列当前 model,
-  // 由 openModelPicker 异步拉取网关 /models 替换列表。
+  // 账户模型目录:账户切换(generation)或更新的请求(request)会让旧结果作废,防止旧账户的目录覆盖新账户。
+  let accountGeneration = 0;
+  let catalogRequest = 0;
+  let lastCatalog: AccountModels | null | undefined;
+  const listAccountModels = async (): Promise<AccountModels | null> => {
+    const generation = accountGeneration;
+    const request = ++catalogRequest;
+    if (!cfg.apiKey) return null;
+    const result = await discoverModels({ provider: cfg.provider, baseUrl: cfg.baseUrl, key: cfg.apiKey });
+    if (generation !== accountGeneration || request !== catalogRequest) return null;
+    lastCatalog = "models" in result ? result : null;
+    return lastCatalog;
+  };
+  // /model 本地备选:当前模型 + 内置 provider 的 MODELS_BY_PROVIDER(自定义网关只列当前模型);目录由 listAccountModels 异步补充。
   const listModels = () => {
-    const activeProf = profilesCfg.profiles[profilesCfg.activeProfile];
-    const isCustomGw = activeProf && activeProf.baseUrl !== DEFAULTS[activeProf.provider].baseUrl;
-    if (isCustomGw) return [{ model: session.model, active: true }];
-    return (MODELS_BY_PROVIDER[cfg.provider] ?? MODELS_BY_PROVIDER.deepseek).map((m) => ({ model: m.id, active: m.id === session.model }));
+    if (!cfg.apiKey) return [];
+    const local = cfg.baseUrl === DEFAULTS[cfg.provider].baseUrl ? MODELS_BY_PROVIDER[cfg.provider].map((m) => m.id) : [];
+    return [...new Set([session.model, ...local])].map((model) => ({ model, active: model === session.model }));
   };
-  // 切换:钥匙串读取是异步的,但 model/provider/baseUrl 都在 profile 文件里,可同步生效(让 StatusBar 立即刷新);
-  // 只有 apiKey 需要等钥匙串异步解析(下一回合 streamChat 读 cfg.apiKey)。
-  const switchAccount = (name: string): boolean => {
-    if (!profilesCfg.profiles[name]) return false;
-    profilesCfg = setActive(profilesCfg, name);
-    saveProfiles(keyFile, profilesCfg).catch(() => {});
-    const p = profilesCfg.profiles[name];
-    if (p) {
-      cfg.baseUrl = p.baseUrl; cfg.model = p.model; cfg.provider = p.provider;
-      session.setModel(p.model); // 实际发请求用的字段;不重放会拿旧 provider 的模型串打新 baseUrl
+  // 账户/模型变更串行执行,避免并发的切换、删除、添加交错写 config。
+  let changes: Promise<unknown> = Promise.resolve();
+  const changeAccount = <T,>(operation: () => Promise<T>): Promise<T> => {
+    const result = changes.then(operation);
+    changes = result.then(() => {}, () => {});
+    return result;
+  };
+  const applyModel = (model: string) => {
+    cfg.model = model;
+    session.setModel(model);
+    if (!contextWindowManuallySet) {
+      CONTEXT_WINDOW = contextWindowFor(model, cfg.provider, cfg.baseUrl);
+      process.env.DAO_CONTEXT_WINDOW = String(CONTEXT_WINDOW);
     }
-    resolveCredential(profilesCfg, kc).then((r) => {
-      if (r) { cfg.apiKey = r.key; keySource = r.source; }
-    }).catch(() => {});
-    return true;
   };
-  // 限流重试用的版本:和 switchAccount 逻辑一致,但 await 凭据解析完成才返回——
-  // 调用方紧接着就要用新账号重试请求,不能像 switchAccount 那样 fire-and-forget
-  // (那样的话 apiKey 大概率还没解析完,重试会用错账号的 key)。
-  const switchAccountAndWait = async (name: string): Promise<boolean> => {
-    if (!profilesCfg.profiles[name]) return false;
-    profilesCfg = setActive(profilesCfg, name);
-    saveProfiles(keyFile, profilesCfg).catch(() => {});
-    const p = profilesCfg.profiles[name];
-    if (p) {
-      cfg.baseUrl = p.baseUrl; cfg.model = p.model; cfg.provider = p.provider;
-      session.setModel(p.model);
+  // 切到某个凭证(null = 无可用账户):清空目录缓存并让进行中的目录请求作废。
+  const activate = (credential: ResolvedCredential | null) => {
+    accountGeneration++;
+    lastCatalog = undefined;
+    cfg.apiKey = credential?.key ?? "";
+    keySource = credential?.source ?? "";
+    if (credential) {
+      cfg.provider = credential.provider;
+      cfg.baseUrl = credential.baseUrl;
+      applyModel(credential.model);
     }
-    const r = await resolveCredential(profilesCfg, kc);
-    if (!r) return false;
-    cfg.apiKey = r.key; keySource = r.source;
+  };
+  // 先解析出新账户的凭据,成功后才落盘并激活;解析失败不改任何状态。
+  const switchAccountAndWait = (name: string): Promise<boolean> => changeAccount(async () => {
+    if (!profilesCfg.profiles[name]) return false;
+    const next = setActive(profilesCfg, name);
+    const credential = await resolveCredential(next, kc);
+    if (!credential) return false;
+    await saveProfiles(keyFile, next);
+    profilesCfg = next;
+    activate(credential);
     return true;
-  };
-  const removeAccount = (name: string): void => {
-    const ref = profilesCfg.profiles[name]?.keyRef;
-    if (ref?.startsWith("keychain:")) keychainDelete(ref.slice("keychain:".length)).catch(() => {});
-    profilesCfg = removeProfile(profilesCfg, name);
-    saveProfiles(keyFile, profilesCfg).catch(() => {});
-  };
-  // 起名:未指定时取 default / account-2 / account-3… 第一个空位。
-  const nextAccountName = (): string => {
-    if (!profilesCfg.profiles.default) return "default";
-    for (let i = 2; ; i++) if (!profilesCfg.profiles[`account-${i}`]) return `account-${i}`;
-  };
-  // 添加:一账户一 key,同名已存在直接拒绝(想换 key 先 /account rm 再新建)→ 校验 → 持久化(钥匙串优先)→ 激活并即时生效。
-  // baseUrl/model 可选:自定义网关(OpenAI 兼容,如京东 llm-gw)传入实际值,不传则回退 provider 默认。
-  const addAccount = async (key: string, name?: string, provider: Provider = "deepseek", baseUrl?: string, model?: string): Promise<{ ok: boolean; name?: string; reason?: string }> => {
-    const targetName = name?.trim() || nextAccountName();
-    if (profilesCfg.profiles[targetName]) return { ok: false, reason: `账户已存在:${targetName}(先 /account rm ${targetName} 再新建)` };
-    const meta = { provider, baseUrl: baseUrl?.trim() || DEFAULTS[provider].baseUrl, model: model?.trim() || DEFAULTS[provider].model };
-    // 自定义 model(自定义网关选完模型)→ 按该 model 探针,确认这个 token 对它有授权(京东网关未授权返回 4012)。
-    const v = await validateCredential({ baseUrl: meta.baseUrl, key, provider: meta.provider, ...(model?.trim() ? { model: meta.model } : {}) });
-    if (!v.ok) return { ok: false, reason: v.reason };
-    const { cfg: nc } = await persistKey(profilesCfg, targetName, meta, key, kc, { preferKeychain: keychainAvailable() });
-    profilesCfg = { ...nc, onboardingComplete: true };
-    await saveProfiles(keyFile, profilesCfg);
-    cfg.apiKey = key; cfg.baseUrl = meta.baseUrl; cfg.model = meta.model; cfg.provider = meta.provider; keySource = `profile:${targetName}`;
-    session.setModel(meta.model);
+  });
+  // 删除当前账户时先解析替代账户的凭据,解析不到就不删;删完再清理钥匙串条目。
+  const removeAccount = (name: string): Promise<boolean> => changeAccount(async () => {
+    const profile = profilesCfg.profiles[name];
+    if (!profile) return false;
+    const next = removeProfile(profilesCfg, name);
+    const replacing = keySource === `profile:${name}`;
+    const replacement = replacing ? await resolveCredential(next, kc) : null;
+    if (replacing && next.profiles[next.activeProfile] && !replacement) return false;
+    await saveProfiles(keyFile, next);
+    profilesCfg = next;
+    if (replacing) activate(replacement);
+    if (profile.keyRef?.startsWith("keychain:")) await keychainDelete(profile.keyRef.slice("keychain:".length));
+    return true;
+  });
+  // 添加:指定 model 则按该模型校验;否则按账户目录选首选模型(prepareAccount)→ 持久化 → 激活。
+  const addAccount = (key: string, name?: string, provider: Provider = "deepseek", baseUrl: string = DEFAULTS[provider].baseUrl, model?: string): Promise<{ ok: boolean; name?: string; reason?: string }> => changeAccount(async () => {
+    const targetName = name?.trim() || nextAccountName(profilesCfg, provider, baseUrl);
+    if (profilesCfg.profiles[targetName]) return { ok: false, reason: `账户已存在：${targetName}` };
+    const account = { provider, baseUrl, key };
+    const selected = model ? { ...(await validateCredential({ ...account, model })), model } : await prepareAccount(account);
+    if (!selected.ok) return { ok: false, reason: selected.reason };
+    activate(await storeAccount(key, provider, baseUrl, selected.model, targetName));
     return { ok: true, name: targetName };
-  };
+  });
   const accountReasonText = (reason?: string): string =>
-    reason === "invalid" ? "key 无效(401/403)"
+    reason === "no_models" ? t("validate.reason.no_models")
+      : reason === "invalid" ? "key 无效(401/403)"
       : reason === "unreachable" ? "网络不通,连不上 provider"
       : reason === "http" ? "provider 返回非 2xx"
       : reason ?? "未知原因";
+  // /model:无参列出目录(账户目录 > 套餐目录 > 本地备选);带参校验后切换并写回当前 profile。
+  const modelCommand = (line: string): Promise<CommandResult> => changeAccount(async () => {
+    const arg = line.trim().split(/\s+/).slice(1).join(" ");
+    if (!cfg.apiKey) return { handled: true, output: "请先用 /account 添加 API key。" };
+    if (!arg) {
+      const catalog = await listAccountModels();
+      const models = catalog?.models ?? listModels().map((entry) => entry.model);
+      const source = catalog?.source === "account" ? "账户目录" : catalog?.source === "plan" ? "套餐目录" : "本地备选";
+      return { handled: true, output: `${source}（当前 ${session.model}）\n${models.join("\n") || "未列出模型"}\n/model <id> 选择模型` };
+    }
+    if (new RegExp("\\s|\\p{Cc}", "u").test(arg)) return { handled: true, output: "用法：/model <模型 ID>" };
+    const catalog = lastCatalog === undefined ? await listAccountModels() : lastCatalog;
+    lastCatalog = undefined;
+    const isPreset = cfg.baseUrl === DEFAULTS[cfg.provider].baseUrl;
+    const listedByAccount = catalog?.source === "account" && catalog.models.includes(arg);
+    const localFallback = !catalog && listModels().some((entry) => entry.model === arg);
+    // 内置 provider 且账户目录已列出的模型直接切;其余(自定义网关、套餐目录、未列出)先做模型级校验。
+    if (!localFallback && !(isPreset && listedByAccount)) {
+      const checked = await validateCredential({ provider: cfg.provider, baseUrl: cfg.baseUrl, key: cfg.apiKey, model: arg });
+      if (!checked.ok) {
+        const reason = checked.reason === "invalid" ? "当前账户无权使用该模型，或密钥已失效" : accountReasonText(checked.reason);
+        return { handled: true, output: `模型 ${arg} 未能通过校验（${reason}），当前仍为 ${session.model}。` };
+      }
+    }
+    if (keySource.startsWith("profile:")) {
+      const name = profilesCfg.activeProfile;
+      const profile = profilesCfg.profiles[name]!;
+      const next = { ...profilesCfg, profiles: { ...profilesCfg.profiles, [name]: { ...profile, model: arg } } };
+      await saveProfiles(keyFile, next);
+      profilesCfg = next;
+    }
+    applyModel(arg);
+    return { handled: true, output: `已切换模型：${arg}` };
+  });
 
   const registry = new ToolRegistry();
   for (const t of [
     readFileTool, listDirTool, writeFileTool, editFileTool, notebookEditTool,
-    execShellTool, execShellPollTool, execShellKillTool,
+    execShellTool, jobOutputTool, jobStopTool,
     grepFilesTool, fileSearchTool, askUserTool,
     // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
-    todoWriteTool, skillTool, skillInstallTool, taskSendTool, messageParentTool, agentTool, scheduleTool,
-    taskWaitTool, taskCreateTool, taskListTool, taskGetTool, taskOutputTool, taskUpdateTool, taskStopTool, notifyUserTool,
+    todoWriteTool, skillTool, skillInstallTool, agentTool, scheduleTool,
+    notifyUserTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
     monitorTool,
@@ -792,6 +842,8 @@ async function main() {
   // 快字段(顶层目录/内存)同步瞬时,直接拼进不可变 system prompt。慢字段(工具链/git/网络)
   // 不再同步 await——见下方 envNoticeQueue,避免网络探测拖慢 Ink 挂载(index.ts 里的 runInkApp)。
   const envSnapshot = formatFastEnvFields(probeTopLevelDir(workspaceRoot), probeMemory(), lang === "en");
+  // 项目指令原文(DAO.md/AGENTS.md/CLAUDE.md + 用户级):主系统提示词与子代理共用;--no-project-instructions / --eval 跳过。
+  const projectInstructionsText = noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot);
   const systemPrompt =
     buildSystemPrompt({
       modelId: cfg.model,
@@ -803,7 +855,7 @@ async function main() {
       platform: process.platform,
       envSnapshot,
       // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
-      projectInstructions: noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot), // DAO.md/AGENTS.md/CLAUDE.md + 用户级
+      projectInstructions: projectInstructionsText,
       lang,
       reflectChallengerEnabled: reflectChallengerFlag,
       interactive: interactiveSession,
@@ -1093,7 +1145,7 @@ async function main() {
 
   // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
   const taskManager = createTaskManager();
-  ctx.taskManager = taskManager; // TaskCreate/get/list/update/stop 用;同一个实例,不是第二套系统
+  ctx.taskManager = taskManager; // Agent/Monitor/JobOutput/JobStop 共用同一个实例
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;
@@ -1136,63 +1188,28 @@ async function main() {
     };
     if(verb==="resolve") {store.atomic(()=>{store.resolveTool(scope??"",id??"",rest.join(" "));recordDecision(line);});return "已记录核实决定；请发送下一条指令继续。";}
     if(verb==="decide") {
-      const snapshot=backgroundRuntime.snapshot(scope??"");
-      if(!snapshot||snapshot.status!=="unknown"||!["completed","failed","canceled"].includes(id??"")||!rest.length)return "用法：/recovery decide <待核实 taskId> <completed|failed|canceled> <核实证据>";
-      store.atomic(()=>{store.setLaunch(snapshot.runId,{resolvedByUser:true});
-      backgroundRuntime.publish({type:id as "completed"|"failed"|"canceled",snapshot:{...snapshot,status:id as "completed"|"failed"|"canceled",result:`[用户核实] ${rest.join(" ")}`},eventId:`${snapshot.runId}:user-decision`});recordDecision(line);});
-      return "已记录该任务的核实结果；请发送下一条指令继续。";
+      const usage=decideRecovery(store,backgroundRuntime,scope??"",id??"",rest.join(" "),()=>recordDecision(line));
+      return usage??"已记录该任务的核实结果；请发送下一条指令继续。";
     }
-    if(verb==="continue") {
-      if(!scope||!id)return "用法：/recovery continue <taskId> <继续指令>";
-      if(store.unresolved().length)return "仍有未决操作，请先 /recovery resolve。";
-      recoveryAgentAuthorization=scope;
-      try {return JSON.stringify(await ctx.resumeAgent!(scope,[id,...rest].join(" ")));} finally {recoveryAgentAuthorization=undefined;}
-    }
-    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>；继续代理：/recovery continue <taskId> <指令>";
+    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 或确认已中断的后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>";
   };
-  let recoveryAgentAuthorization:string|undefined;
   const preserveStop=()=>{try{backgroundRuntime.setState("paused",true);}catch{}};
   process.once("SIGTERM",preserveStop);process.once("SIGINT",preserveStop);
 
-  ctx.sendToTask = (id: string, message: string) => taskManager.send(id, message);
   // ---- 子代理引擎装配(对齐 CC:runAgent 统一入口)----
   ctx.runAgent = (params) => runAgent({
     ...params,
     toolUseContext: { ...ctx, sessionModel: session.model },
     availableTools: registry,
-    projectInstructions: systemPrompt, // CLAUDE.md/DAO.md/gitStatus 等;omitClaudeMd 的 agent(explore/plan)自己会跳过
+    projectInstructions: projectInstructionsText, // 只带项目指令,不继承主代理整份系统提示词;explore(omitClaudeMd)不拼
     config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
     streamChat,
     executeToolCalls,
     gate,
     runTurn,
     write: subagentWrite,
-    // 不再按 isAsync 门控:TaskSend 对前台子代理(转后台前/后)一样要能送达,taskManager.drainPending
-    // 对未注册的 id 只是无害地返回 [],不区分 isAsync 也没有额外代价。
-    drainPending: () => taskManager.drainPending(params.override?.agentId ?? ""),
     auditSink: cacheSink,
-    subagentsDir: path.join(workspaceRoot, ".dao", "subagents"),
-    mcpConfig,
   });
-  ctx.getForkMessages = () => session.messages;
-  ctx.resumeAgent = async (agentId, prompt) => {
-    if(taskManager.get(agentId)?.status === "interrupted" && recoveryAgentAuthorization!==agentId) throw new Error("中断代理须由用户 /recovery continue 明确继续。");
-    await resumeAgentBackground({
-      parentModel: session.model,
-      agentId, prompt, durableStore:ctx.durableStore,
-      subagentsDir: path.join(workspaceRoot, ".dao", "subagents"),
-      agentDefs,
-      runAgent: ctx.runAgent!,
-      registerAsyncAgent: (o) => taskManager.registerAsyncAgent(o),
-      messageParent: (id, text, kind, runId) => { taskManager.emitFromTask(id, text, kind, runId); },
-      taskManager: {
-        appendMessage: (id, m, runId) => taskManager.appendMessage(id, m, runId),
-        updateSummary: (id, s, runId) => taskManager.updateSummary(id, s, runId),
-        update: (id, patch, runId) => taskManager.update(id, patch, runId),
-      },
-    });
-    return `已恢复子代理 ${agentId}。`;
-  };
 
   // L2.1:上下文窗口按模型默认值初始化(glm-5.2=200K,其他=1M,不区分渠道),可被 env 覆盖。
   // 真正的安全网是反应式压缩(见 loop.ts compact 钩子):即便此值偏大,撞上下文超限也会自动压缩重试。
@@ -1306,7 +1323,7 @@ async function main() {
 
   // onCheckpoint(可选):一次性/--goal 长任务(argvPrompt)整个用户回合可能含大量工具轮,
   // 中途异常上抛会丢掉此前已成功的所有步骤——传入时每个工具轮结束后落一次盘(与交互态同一层修复)。
-  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: () => Promise<void>): Promise<TurnOutcome> => {
+  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: (mode?: "peek") => Promise<boolean>): Promise<TurnOutcome> => {
     const outcome = await withPresence(() => runTurn({
       session,
       config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
@@ -1404,9 +1421,8 @@ async function main() {
       session.messages.push({ role: "system", content: "[headless 提醒] 当前为无人值守模式,不会有用户在终端输入。所有命令必须是非交互式的——用参数或管道传入所需输入(如 7z -p<密码>、echo <密码> | 7z x),不要让命令等待 stdin。交互式命令会永久卡住。" });
       if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
       const argvCheckpoint = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
-      activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint,
-        keepAlive: true, notice: write, user: async () => {},
+        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+      activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
       connectDeck(activeScheduler);
       activeScheduler.recover();
@@ -1418,7 +1434,7 @@ async function main() {
       await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       store.saveState({
         cwd: workspaceRoot, model: session.model, mode: session.mode,
-        messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage },
+        messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
       });
       store.markDone();
       if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
@@ -1506,7 +1522,7 @@ async function main() {
           title: sessionTitle,
           taskTitle,
           messages: session.messages,
-          backgroundWait: backgroundRuntime.activeWaits > 0,
+          backgroundWait: backgroundRuntime.waiting,
           usage: { ...session.usage },
         });
       let uiEvents: TurnEvents = plainEvents(() => {});
@@ -1706,9 +1722,9 @@ async function main() {
             return { handled: true, output: lines.join("\n") };
           }
           if (name === "tasks") {
-            const r = taskManager.running();
+            const r = jobRows(taskManager, true);
             if (r.length === 0) return { handled: true, output: "无运行中的后台任务。" };
-            return { handled: true, output: `后台任务(${r.length}):\n` + r.map((t) => `  ${t.id} · ${t.status} · ${t.description}`).join("\n") };
+            return { handled: true, output: `后台任务(${r.length}):\n` + r.map((row) => `  ${row}`).join("\n") };
           }
           if (name === "mcp") {
             const rest = line.trim().split(/\s+/).slice(1);
@@ -1751,7 +1767,7 @@ async function main() {
           }
           if (name === "doctor") {
             const checks: string[] = [];
-            checks.push(cfg.apiKey ? `✓ API key 已配置(来源 ${keySource})` : "✗ 缺 API key(设 DEEPSEEK_API_KEY 或写 ~/.dao/config.json)");
+            checks.push(cfg.apiKey ? `✓ API key 已配置(来源 ${keySource})` : "✗ 缺 API key，请用 /account add 添加账户");
             try { checks.push(`✓ dao 在 PATH:${execSync("command -v dao", { encoding: "utf8" }).trim()}`); }
             catch { checks.push("✗ dao 不在 PATH(把 ~/.local/bin 加进 PATH)"); }
             if (process.platform === "darwin") {
@@ -1857,7 +1873,7 @@ async function main() {
           if (name === "branch") {
             const label = line.trim().split(/\s+/).slice(1).join(" ");
             const b = createSessionStore(sessionsDir); // 新会话 id
-            b.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
+            b.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
             return { handled: true, output: `已把当前会话快照分支为 ${b.id}${label ? `(${label})` : ""}。\n切到该分支上下文:/resume ${b.id}(当前会话不受影响)` };
           }
           if (name === "rename") {
@@ -1983,33 +1999,31 @@ async function main() {
             const [target, ...restA] = line.trim().split(/\s+/).slice(1);
             if (target === "add") {
               const key = restA[0];
-              if (!key) return { handled: true, output: "用法:/account add <key> [provider] [name](provider 缺省 deepseek,name 缺省自动起名;Ink 下直接 /account 弹➕引导)" };
+              if (!key) return { handled: true, output: "请在终端输入 /account add，按引导粘贴密钥。" };
               const knownProviders = Object.keys(DEFAULTS) as Provider[];
               const providerArg = restA[1] as Provider | undefined;
               if (providerArg && !knownProviders.includes(providerArg)) {
                 return { handled: true, output: `未知 provider:${providerArg}(可选:${knownProviders.join(" / ")})` };
               }
               const nameArg = restA[2];
-              addAccount(key, nameArg, providerArg ?? "deepseek")
-                .then((r) => write(r.ok ? `\n✓ 已添加并切到账户「${r.name}」。\n` : `\n✗ /account add 失败:${accountReasonText(r.reason)}\n`))
-                .catch((e) => write(`\n✗ /account add 出错:${e instanceof Error ? e.message : String(e)}\n`));
-              return { handled: true, output: "校验中,请稍候…(结果稍后打印)" };
+              const result = await addAccount(key, nameArg, providerArg ?? "deepseek");
+              return { handled: true, output: result.ok ? `已添加并切到账户「${result.name}」。` : `添加失败：${accountReasonText(result.reason)}` };
             }
             if (target === "rm" && restA[0]) {
               if (!profilesCfg.profiles[restA[0]]) return { handled: true, output: `无此账户:${restA[0]}` };
-              removeAccount(restA[0]);
-              return { handled: true, output: `✓ 已删除账户「${restA[0]}」。当前:${profilesCfg.activeProfile}` };
+              if (!(await removeAccount(restA[0]))) return { handled: true, output: "删除失败，无法读取替代账户的凭据。" };
+              return { handled: true, output: `✓ 已删除账户「${restA[0]}」。当前:${keySource || "未配置"}` };
             }
             if (target) {
               if (!profilesCfg.profiles[target]) return { handled: true, output: `无此账户:${target}(/account 看列表)` };
-              return switchAccount(target)
+              return (await switchAccountAndWait(target))
                 ? { handled: true, output: `✓ 已切到账户「${target}」,下一回合生效。` }
                 : { handled: true, output: `切换失败:${target}` };
             }
             // 无参且无选择器(非 Ink/退化):退回文本列表
             const rows = listAccounts();
-            const list = rows.length ? rows.map((r) => `${r.active ? "● " : "  "}${r.name} · ${r.detail}`).join("\n") : "  (无,/account add <key> 添加)";
-            return { handled: true, output: `账户 · 当前来源 ${keySource}\n${list}\n(Ink 下直接 /account 弹选择器;/account add <key> [provider] [name] 添加 · /account <名> 切换 · /account rm <名> 删除)` };
+            const list = rows.length ? rows.map((r) => `${r.active ? "● " : "  "}${r.name} · ${r.detail}`).join("\n") : "  （尚无账户，可用 /account add 添加）";
+            return { handled: true, output: `账户 · 当前来源 ${keySource}\n${list}\n(/account add 添加账户 · /account <名> 切换 · /account rm <名> 删除)` };
           }
           if (name === "bypass" || name === "yolo") { // /yolo 保留为别名
             // /yolo 是免审批的快捷开关(可开可关,与 /mode 免审批 等价)。
@@ -2087,40 +2101,13 @@ async function main() {
             const sk = findUserInvocableSkill(skills, name);
             if (sk) return { handled: true, prompt: sk.body };
           }
-          // /model:委托 dispatchCommand 切换会话模型，并持久化到当前 profile 的 model 字段（下次启动保持）。
-          // 自定义网关的 model 不在 MODELS_BY_PROVIDER 里,跳过 dispatchCommand 的校验直接设置。
-          if (name === "model") {
-            const activeProf = profilesCfg.profiles[profilesCfg.activeProfile];
-            const isCustomGw = activeProf && activeProf.baseUrl !== DEFAULTS[activeProf.provider].baseUrl;
-            const modelArg = line.trim().split(/\s+/)[1];
-            if (isCustomGw && modelArg) {
-              session.setModel(modelArg);
-              if (activeProf) { activeProf.model = modelArg; saveProfiles(keyFile, profilesCfg).catch(() => {}); }
-              // 未手动覆盖时,切模型联动上下文窗口到新模型默认值
-              if (!contextWindowManuallySet) {
-                CONTEXT_WINDOW = contextWindowFor(session.model, cfg.provider, cfg.baseUrl);
-                process.env.DAO_CONTEXT_WINDOW = String(CONTEXT_WINDOW);
-              }
-              return { handled: true, output: `已切换模型:${modelArg}` };
-            }
-            const result = dispatchCommand(line, session, cfg.provider);
-            if (activeProf) {
-              activeProf.model = session.model;
-              saveProfiles(keyFile, profilesCfg).catch(() => {});
-            }
-            // 未手动覆盖时,切模型联动上下文窗口到新模型默认值
-            if (!contextWindowManuallySet) {
-              CONTEXT_WINDOW = contextWindowFor(session.model, cfg.provider, cfg.baseUrl);
-              process.env.DAO_CONTEXT_WINDOW = String(CONTEXT_WINDOW);
-            }
-            return result;
-          }
+          if (name === "model") return modelCommand(line);
           return dispatchCommand(line, session, cfg.provider);
         },
         compact: inkCompact,
         getStatus: () => ({
           model: session.model,
-          accountName: profilesCfg.activeProfile,
+          accountName: keySource.startsWith("profile:") ? profilesCfg.activeProfile : keySource ? "CLI" : undefined,
           mode: session.mode,
           permMode: displayMode(),
           promptTokens: session.usage.promptTokens,
@@ -2169,17 +2156,11 @@ async function main() {
         convertForegroundToBackground: () => ctx.foregroundRegistry!.convertAll(),
 
         listAccounts,
-        switchAccount: (n) => { switchAccount(n); },
+        switchAccount: switchAccountAndWait,
         removeAccount,
         addAccount,
         fetchGatewayModels: (baseUrl, key) => fetchModels(baseUrl, key),
-        listGatewayModels: async () => {
-          const p = profilesCfg.profiles[profilesCfg.activeProfile];
-          if (!p || p.baseUrl === DEFAULTS[p.provider].baseUrl) return null;
-          const cred = await resolveCredential(profilesCfg, kc);
-          if (!cred) return null;
-          return fetchModels(p.baseUrl, cred.key);
-        },
+        listAccountModels,
         listSkills,
         setSkillEnabled,
         batchSkills,
@@ -2243,10 +2224,9 @@ async function main() {
       // 盲区)不一样,这里连一次完整快照都没有,/resume 也找不到东西续。补上:每个工具轮
       // 落一次盘(同交互态/一次性路径的 onCheckpoint 机制),干净退出前再存一次兜底。
       const persistRepl = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       await injectSessionStart(); // SessionStart 注入(首回合前)
-      const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl,
-        keepAlive: true, notice: write,
+      const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl, notice: write,
         user: async (text) => {
           const input = typeof text === "string" ? text : JSON.stringify(text);
           const up = await gateUserPrompt(input);
@@ -2264,6 +2244,7 @@ async function main() {
       await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: runCompaction, getProvider: () => cfg.provider,
         command: async(line)=>{
           if(/^\/quit\s+--keep-background\s*$/.test(line)){keepBackgroundOnExit=true;return {handled:true,exit:true};}
+          if (/^\/model(?:\s|$)/.test(line.trim())) return modelCommand(line);
           const recovery=await recoveryCommand(line);if(recovery!==undefined)return {handled:true,output:recovery};
           if(!/^\/resume\b/.test(line))return {handled:false};
           const id=line.trim().split(/\s+/)[1];
@@ -2296,7 +2277,8 @@ async function main() {
     activeScheduler?.close();
     taskManager.cancelAll();
     backgroundRuntime.dispose();
-    if(keepBackgroundOnExit) processManager.detach(); else processManager.reset();
+    // 一次性运行已等完所有有限任务,此时还在跑的只有常驻服务:断开不杀,之后可用 dao -c <会话> 按原 id 停止。
+    if(keepBackgroundOnExit || isHeadlessOneShot) processManager.detach(); else processManager.reset();
     activeStore?.close?.();
     process.removeListener("SIGTERM",preserveStop);process.removeListener("SIGINT",preserveStop);
     closeRl();

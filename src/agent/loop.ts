@@ -1,4 +1,4 @@
-import { WaitControl, type BackgroundRuntime } from "./background_runtime.js";
+import type { BackgroundRuntime } from "./background_runtime.js";
 import { repairToolPairs } from "../session/recovery.js";
 import type { TurnOutcome } from "./background_types.js";
 import type {
@@ -93,13 +93,10 @@ export interface TurnDeps {
   drainPending?: () => string[];
   // 回合边界注入的 advisory(system 角色);用于异步挑战者结论"本回合内尽量接住"。省略=不注入。
   drainAdvisories?: () => string[];
-  // 回合边界注入的后台子代理完成结果(user 角色):自主长任务(单个大 runTurn)中也能及时拿到,
-  // 不必等整轮跑完才回灌——修复 headless/--goal 下后台结果丢失。省略=不处理(行为同旧版)。
-  drainNotifications?: () => string[];
   // 回合边界注入的 MCP server 状态变化通知(system 角色):server 连接/断开/工具列表变化这类
   // 异步事件可能在任意时刻发生,不能直接 push 进 session.messages——如果正好落在模型刚发出
   // 一个 tool_use、还没等到对应 tool_result 的窗口期,历史里就会出现"assistant(tool_calls) 后面
-  // 不是紧跟着 tool 消息"这种结构,下一次请求会被 API 判成 400。和 drainNotifications 一样,
+  // 不是紧跟着 tool 消息"这种结构,下一次请求会被 API 判成 400。所以
   // 只在工具轮边界(这里)统一消费,保证不会插进一对未闭合的 tool_use/tool_result 中间。
   drainMcpNotices?: () => string[];
   // 回合边界注入的环境探测补充(system 角色):env_snapshot.ts 的慢字段(工具链/git/网络)
@@ -146,15 +143,14 @@ export interface TurnDeps {
   // 运行没有独立会话文件,不需要这层)。
   onCheckpoint?: () => void | Promise<void>;
   backgroundRuntime?: BackgroundRuntime;
-  onBoundary?: () => Promise<void>;
+  // 通常在安全边界投递并报告是否加入新消息；最后一个可用模型轮只检查是否还有待处理的消息。
+  onBoundary?: (mode?: "peek") => Promise<boolean | void>;
 }
 
 // 在已有的 session.messages 上跑一个用户回合,直到模型不再请求工具。
 export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
-  const control = deps.backgroundRuntime && !deps.background ? new WaitControl(deps.backgroundRuntime) : undefined;
-  try { return await runTurnInner(deps, control); }
+  try { return await runTurnInner(deps); }
   catch (error) {
-    control?.rollback();
     if (deps.ctx.durableStore) {
       const scope = deps.ctx.toolScope ?? "root";
       try {
@@ -170,10 +166,9 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       ? { kind: "interrupted", reason: "user" }
       : { kind: "failed", error: error instanceof Error ? error : new Error(String(error)) };
   }
-  finally { control?.rollback(); }
 }
 
-async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<TurnOutcome> {
+async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   const { session, signal } = deps;
   const events = deps.events ?? plainEvents(deps.write);
   // 工具 ctx:直接在调用方长期持有的 deps.ctx 上原地补 signal + 当前模型名,不再 spread 出一份
@@ -182,10 +177,7 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
   // 消息、index.ts 再次调用 runTurn 时又会从没被污染过的原始 ctx 重新开始,worktree 状态悄悄
   // 消失。signal 每回合都要按当前值覆盖(没有就删掉),否则上一回合的旧 signal(已经不会再被
   // abort,但语义上已经过期)会残留到下一回合,被 Bash/fetch 等工具误当成"这一回合也可能被取消"。
-  const toolCtx = control ? new Proxy(deps.ctx, {
-    get: (target, key) => key === "requestTaskWait" ? (request: import("./background_types.js").WaitRequest) => control.request(request) : key === "rollbackTaskWait" ? () => control.rollback() : Reflect.get(target, key),
-    set: (target, key, value) => Reflect.set(target, key, value),
-  }) : deps.ctx;
+  const toolCtx = deps.ctx;
   toolCtx.sessionModel = session.model;
   if (signal) toolCtx.signal = signal;
   else delete toolCtx.signal;
@@ -210,7 +202,7 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
   // 但那发生在撞上限、触发强制重试之前,不是对强制约束本身的观测规避)。
   const PROGRESS_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
   // 单次后台进度检查允许;连续纯查询则交还控制给通知驱动的 UI/REPL,避免模型空转。
-  const POLL_TOOLS = new Set(["BashOutput", "TaskOutput", "TaskGet", "TaskList"]);
+  const POLL_TOOLS = new Set(["JobOutput"]);
 
   // 预算耗尽后那一次强制重试里,允许模型选的工具。此刻的状态按定义就是"整个输出预算烧在推理上
   // 却没动手",缺的不是信息是动作;Bash 在功能上已经涵盖读文件/搜索(cat/grep/ls),所以排除
@@ -446,15 +438,6 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
         session.messages.push({ role: "system", content: a });
       }
     }
-    // 后台子代理完成结果:回合边界 drain 注入为 user 消息。放在工具轮边界(而非仅整轮末)
-    // 才能让自主长任务(单个大 runTurn)中途也拿到后台结果,修复 headless/--goal 下结果丢失。
-    if (deps.drainNotifications) {
-      const notes = deps.drainNotifications();
-      if (notes.length) {
-        events.notice(`\n[↩ 收到 ${notes.length} 个后台任务结果]\n`);
-        for (const n of notes) session.messages.push({ role: "user", content: `[后台任务结果]\n${n}` });
-      }
-    }
     // MCP server 状态变化通知:同样放工具轮边界统一消费,不在事件发生的任意时刻直接改
     // session.messages——避免插进一对还没闭合的 assistant(tool_calls)/tool 消息中间。
     if (deps.drainMcpNotices) {
@@ -630,7 +613,11 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
     if (deps.ctx.durableStore && toolCalls.length) await deps.onCheckpoint?.();
     if (toolCalls.length === 0) {
       await deps.onCheckpoint?.();
-      return signal?.aborted ? { kind: "interrupted", reason: "user" } : { kind: "completed" }; // 纯文本回合(含被打断只剩 content):直接结束
+      if (signal?.aborted) return { kind: "interrupted", reason: "user" };
+      const newMessages = await deps.onBoundary?.(t + 1 < maxTurns ? undefined : "peek");
+      if (signal?.aborted) return { kind: "interrupted", reason: "user" };
+      if (newMessages) continue;
+      return { kind: "completed" };
     }
     // 取消发生在记录 assistant(tool_calls) 之后、执行之前(模型已答完、用户随即 ESC):
     // 必须为每个 tool_call 补一条 tool 结果,否则下一轮历史里 assistant(tool_calls) 悬空,
@@ -677,24 +664,6 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
       }
       turnToolMessages = toolMessages;
       session.messages.push(...toolMessages);
-    }
-
-    if (control?.pending) {
-      const ok = toolCalls.length === 1 && toolCalls[0]!.function.name === "TaskWait" && turnToolMessages.length === 1;
-      if (!ok || signal?.aborted) control.rollback();
-      else {
-        if (!deps.onCheckpoint) throw new Error("TaskWait 需要会话保存接口。");
-        try { await deps.onCheckpoint(); }
-        catch (error) {
-          // The tool result has not reached the model. Preserve pairing, but do not
-          // present unsaved ready data twice when the inbox is retried later.
-          turnToolMessages[0]!.content = "Error: 等待状态保存失败,未激活等待;后台结果仍待投递。";
-          throw error;
-        }
-        if (signal?.aborted) { control.rollback(); return { kind: "interrupted", reason: "user" }; }
-        const wait = control.commit();
-        if (wait) return { kind: "waiting", wait };
-      }
     }
 
     // 工具返回了图片 → 在 tool messages 后注入一条 user message 携带 image_url。

@@ -6,16 +6,12 @@ import path from "node:path";
 import type { ChatMessage } from "../client/types.js";
 import type { ToolContext, Tool } from "../tools/types.js";
 import { ToolRegistry } from "../tools/registry.js";
-import type { Mode } from "../tools/tools_for_mode.js";
 import { PermissionGate } from "../permissions/gate.js";
 import { Session } from "../session/session.js";
 import type { TurnDeps } from "./loop.js";
 import type { AgentDef } from "./agent_defs.js";
 import { resolveAgentTools, createProgressTracker } from "./agent_tools.js";
-import { recordSidechainMessage, writeAgentMetadata, filterIncompleteToolCalls } from "./resume_agent.js";
-import { registerAgentHooks, clearAgentHooks, executeSubagentStartHooks, executeSubagentStopHooks, type AgentHookRegistry } from "./agent_hooks.js";
 
-export { filterIncompleteToolCalls };
 
 
 // ---- 类型 ----
@@ -30,39 +26,22 @@ export interface RunAgentParams {
   toolUseContext: ToolContext;
   /** 权限检查函数(透传给 runTurn) */
   canUseTool?: unknown;
-  /** 是否异步(后台运行) */
-  isAsync: boolean;
-  /** fork 路径:父的完整对话历史 */
-  forkContextMessages?: ChatMessage[];
-  /** 覆盖项 */
+  /** 覆盖项:后台任务发放的 abortController 与 agentId */
   override?: {
-    systemPrompt?: string;
     abortController?: AbortController;
     agentId?: string;
   };
-  /** 调用级模型覆盖(优先级最高) */
-  model?: string;
-  /** 调用级权限模式覆盖(优先级:调用级 > agentDef.permissionMode > normal) */
-  mode?: Mode;
   /** 回合上限覆盖 */
   maxTurns?: number;
   /** 预组装工具池 */
   availableTools?: ToolRegistry;
-  /** fork 路径:直接用父的工具池(缓存对齐) */
-  useExactTools?: boolean;
   /** worktree 隔离路径 */
   worktreePath?: string;
   /** 任务描述(持久化用) */
   description?: string;
-  /** sidechain 转录目录(未传时兜底用 process.cwd()/.dao/subagents) */
-  subagentsDir?: string;
-  /** 父会话的完整项目指令(CLAUDE.md/DAO.md/gitStatus 等已组装好的 system prompt);
-   *  agentDef.omitClaudeMd!==true 时拼进子代理 system prompt,省 token 的一次性 agent(explore/plan)不拼。 */
+  /** 项目指令原文(CLAUDE.md/DAO.md/AGENTS.md + 用户级),不是主代理的整份系统提示词;
+   *  agentDef.omitClaudeMd!==true 时作为独立段落拼进子代理 system prompt(explore 不拼)。 */
   projectInstructions?: string;
-  /** 后台子代理给父发 mid-run 消息的出口(MessageParent 工具用);前台子代理不传 */
-  messageParent?: (message: string, kind?: import("../agent/background_types.js").MessageKind) => void;
-  /** 缓存安全参数回调(后台摘要用) */
-  onCacheSafeParams?: (params: CacheSafeParams) => void;
   /** 每条消息回调(活性检测用) */
   onQueryProgress?: () => void;
   // 以下由 index.ts 装配注入(非外部调用者提供)
@@ -80,29 +59,11 @@ export interface RunAgentParams {
   write?: (s: string) => void;
   /** 转录写入回调 */
   writeTranscript?: (messages: ChatMessage[]) => void;
-  /** 回合边界消费追加消息(SendMessage) */
-  drainPending?: () => string[];
   /** 缓存审计 sink */
   auditSink?: TurnDeps["auditSink"];
-  /** 全局 MCP 配置(供 agent 专属 mcpServers 引用名解析) */
-  mcpConfig?: import("../mcp/mcp.js").McpConfig;
-}
-
-/** 缓存安全参数(后台摘要 fork 用) */
-export interface CacheSafeParams {
-  systemPrompt: string;
-  forkContextMessages: ChatMessage[];
 }
 
 // ---- 子代理上下文 ----
-// 消息过滤(filterIncompleteToolCalls)、转录持久化(recordSidechainMessage/writeAgentMetadata)
-// 与 resume_agent.ts 共用同一份实现(此前两处各写一份,写读目录拼法还不一致,resume 时会
-// 读不到 runAgent 刚写的转录)——canonical 实现在 resume_agent.ts,这里只导入复用。
-
-/** 默认 sidechain 转录目录(未显式传 subagentsDir 时的兜底) */
-function defaultSubagentDir(): string {
-  return path.join(process.cwd(), ".dao", "subagents");
-}
 
 /** 生成 agent ID */
 function createAgentId(): string {
@@ -145,19 +106,12 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     agentDef,
     promptMessages,
     toolUseContext,
-    isAsync,
-    forkContextMessages,
     override,
-    model: modelOverride,
-    mode: modeOverride,
     maxTurns: maxTurnsOverride,
     availableTools,
-    useExactTools = false,
     worktreePath,
     description,
-    onCacheSafeParams,
     onQueryProgress,
-    messageParent,
     projectInstructions,
     config,
     streamChat,
@@ -166,47 +120,30 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     runTurn,
     write = () => {},
     writeTranscript,
-    drainPending,
     auditSink,
   } = params;
 
   // ---- 阶段 1:参数解析 ----
 
   const parentModel = toolUseContext.sessionModel;
-  const resolvedModel = getAgentModel(agentDef.model, parentModel, modelOverride);
+  const resolvedModel = getAgentModel(agentDef.model, parentModel);
   const agentId = override?.agentId ?? createAgentId();
 
-  // 工具解析:useExactTools 直接用父的工具池(fork 路径);否则走 resolveAgentTools
-  let resolvedTools: ToolRegistry;
-  if (useExactTools && availableTools) {
-    resolvedTools = availableTools;
-  } else {
-    const pool = availableTools ?? new ToolRegistry();
-    const result = resolveAgentTools(agentDef, pool, isAsync);
-    resolvedTools = result.resolvedTools;
-  }
+  // 工具解析:父工具池 - 全局禁用 - agent 定义的白/黑名单
+  const resolvedTools: ToolRegistry = resolveAgentTools(agentDef, availableTools ?? new ToolRegistry()).resolvedTools;
 
-  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo);permissionMode: plan 只决定
-  // Session 只读(写/执行工具从工具表移除),与权限门无关。worktree 子代理以 worktree 为工作区边界。
-  const rawPermMode = modeOverride ?? agentDef.permissionMode;
-  const agentMode: Mode = rawPermMode === "plan" ? "plan" : "normal";
+  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo)。worktree 子代理以 worktree 为工作区边界。
   const parentGate = gate as unknown as PermissionGate | undefined;
   let agentGate = gate;
   if (parentGate instanceof PermissionGate) {
     agentGate = parentGate.withOverride(parentGate.getMode(), worktreePath);
   }
 
-  // abort 控制器:不论同步/异步都真实创建——TaskStop/cancel 要能对任何子代理生效,
-  // 不能等它被标记 isAsync 才有 controller 可中止(前台子代理转后台前也可能被取消)。
-  // - 调用方已传(前台路径由 agent.ts 的 registerAgentForeground 发,自己管链父信号的时机;
-  //   异步路径是 taskManager.registerAsyncAgent 发的独立 controller)-> 直接用,这里不再重复链——
-  //   调用方对"什么时候该断开父信号"(比如转后台那一刻)有自己的判断,这里瞎链一道反而定不下来
-  //   什么时候该解绑。
-  // - 调用方没传(isolate/fork/兜底等没有自己管理生命周期的路径):这里兜底新建 + 自动链父信号
-  //   (保留"父 ESC 连带杀子"),并在 finally 里摘掉监听器,避免同一个父 signal 上永久堆监听器。
+  // abort 控制器:后台任务由 taskManager.registerAsyncAgent 发放(JobStop/cancel 经它中止),不链父信号——
+  // 主会话按 Esc 只停当前回合,不杀后台子代理。没传(直接调用的兜底路径)时新建并链父信号,finally 里摘监听器。
   const agentAbortController = override?.abortController ?? new AbortController();
   let detachParentAbort: (() => void) | undefined;
-  if (!override?.abortController && !isAsync && toolUseContext.signal) {
+  if (!override?.abortController && toolUseContext.signal) {
     const parentSignal = toolUseContext.signal;
     if (parentSignal.aborted) {
       agentAbortController.abort();
@@ -219,27 +156,16 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
 
   // ---- 阶段 2:上下文构建 ----
 
-  // fork 路径:过滤未配对 tool_use,然后拼接(forkContextMessages 本身已含父的 system 消息)
-  const contextMessages: ChatMessage[] = forkContextMessages
-    ? filterIncompleteToolCalls(forkContextMessages)
-    : [];
-
-  // system prompt:override(fork 用父的)> 内置 agent 闭包 > 自定义 agent frontmatter content。
-  // 除非 agentDef.omitClaudeMd(explore/plan 省 token),否则拼上父级 projectInstructions——
-  // 不拼的话子代理完全拿不到 CLAUDE.md/DAO.md/gitStatus 等项目上下文,只剩自己的角色 prompt。
-  let agentSystemPrompt: string;
-  if (override?.systemPrompt) {
-    agentSystemPrompt = override.systemPrompt;
-  } else {
-    const own = agentDef.source === "built-in" ? agentDef.getSystemPrompt({ toolUseContext }) : agentDef.getSystemPrompt();
-    agentSystemPrompt = agentDef.omitClaudeMd || !projectInstructions
-      ? own
-      : `${projectInstructions}\n\n# 你的专用角色(${agentDef.agentType})\n${own}`;
-  }
+  // system prompt = 角色提示词(内置闭包 / 自定义 .md 正文)+ 项目指令段(explore 省略)+ 环境信息(下方)。
+  // 不继承主代理的整份系统提示词:那里面的派子代理、后台等待等指引对子代理无用甚至冲突。
+  const own = agentDef.source === "built-in" ? agentDef.getSystemPrompt({ toolUseContext }) : agentDef.getSystemPrompt();
+  let agentSystemPrompt = agentDef.omitClaudeMd || !projectInstructions
+    ? own
+    : `${own}\n\n# 项目指令(CLAUDE.md / DAO.md 等)\n${projectInstructions}`;
 
   // 环境信息追加(参考 enhanceSystemPromptWithEnvDetails):子代理需要知道 cwd/platform/工具列表,
-  // 否则它不知道自己在哪个目录、用什么命令。fork 路径已有父的完整 prompt(含环境信息),不重复追加。
-  if (!override?.systemPrompt) {
+  // 否则它不知道自己在哪个目录、用什么命令。
+  {
     const cwd = worktreePath ?? toolUseContext.workspaceRoot ?? process.cwd();
     const toolNames = resolvedTools.toApiTools().map((t) => t.function.name).sort().join(", ");
     agentSystemPrompt +=
@@ -250,100 +176,19 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
       `\n- 工具调用前不要使用冒号。像"让我读一下文件:"后跟一个 Read 工具调用,应写成"让我读一下文件。"(句号结尾)。`;
   }
 
-  // criticalSystemReminder:追加到 system prompt 末尾(参考 criticalSystemReminder_EXPERIMENTAL)。
-  // system prompt 是 session.messages[0],每轮发给 LLM 且不会被压缩裁剪--等价于 CC 的每轮注入,
-  // 但无需每轮临时拼接(缓存安全:内容会话内固定)。
-  if (agentDef.criticalSystemReminder) {
-    agentSystemPrompt += `\n\n${agentDef.criticalSystemReminder}`;
-  }
 
-  // ---- 阶段 3:Agent 级资源初始化 ----
-  // Skills:agentDef.skills 预加载指定 skill 正文作为 system 消息(参考 agent 预加载 skills)。
-  // MCP:agentDef.mcpServers 连接专属 MCP server,工具注入子代理工具池,finally 清理。
-  let agentMcpConnections: import("../mcp/mcp.js").McpConnections | undefined;
-  if (agentDef.mcpServers && agentDef.mcpServers.length > 0 && params.mcpConfig) {
-    const McpConfig = params.mcpConfig;
-    // agent 的 mcpServers 是引用名(如 "github")或内联定义;从全局配置解析。
-    const agentServerConfig: Record<string, import("../mcp/mcp.js").McpServerConfig> = {};
-    for (const spec of agentDef.mcpServers) {
-      if (typeof spec === "string") {
-        // 引用名:从全局 MCP 配置查找
-        const found = McpConfig.mcpServers?.[spec];
-        if (found) agentServerConfig[spec] = found;
-      } else {
-        // 内联定义:{ name: { command, args, env } }
-        for (const [name, cfg] of Object.entries(spec)) agentServerConfig[name] = cfg;
-      }
-    }
-    if (Object.keys(agentServerConfig).length > 0) {
-      try {
-        const { connectMcpServers } = await import("../mcp/mcp.js");
-        agentMcpConnections = await connectMcpServers({ mcpServers: agentServerConfig });
-        for (const t of agentMcpConnections.tools) resolvedTools.register(t);
-      } catch { /* MCP 连接失败不阻塞子代理启动 */ }
-    }
-  }
-
-  // Hooks:注册 + 执行 SubagentStart,additionalContext 作为一条 system 消息注入
-  const hookRegistry: AgentHookRegistry = new Map();
-  if (agentDef.hooks) registerAgentHooks(agentId, agentDef.hooks, hookRegistry);
-  const startOutcome = await executeSubagentStartHooks(agentId, agentDef.agentType, hookRegistry, worktreePath ?? toolUseContext.workspaceRoot);
-
-  // 初始消息:非 fork 路径补上 system 消息(此前整体替换 sub.messages 时把 Session 构造函数塞的
-  // system 消息丢了——loop.ts 按 session.messages[0] 取 system prompt,丢了等于子代理裸奔无提示词跑)。
-  // fork 路径的 contextMessages 已经带着父的 system 消息,不能再叠加一条。
-  const initialMessages: ChatMessage[] = forkContextMessages
-    ? [...contextMessages, ...promptMessages]
-    : [{ role: "system", content: agentSystemPrompt }, ...promptMessages];
-  // initialPrompt:作为首条 user 消息注入(参考 agent initialPrompt)。
-  if (agentDef.initialPrompt) {
-    initialMessages.push({ role: "user", content: agentDef.initialPrompt });
-  }
-  // skills 预加载:把指定 skill 正文作为 system 消息注入(参考 agent skills 预加载)。
-  if (agentDef.skills && agentDef.skills.length > 0) {
-    const allSkills = toolUseContext.skills ?? [];
-    for (const skillName of agentDef.skills) {
-      const skill = allSkills.find((s) => s.name === skillName || s.slug === skillName);
-      if (skill) {
-        initialMessages.push({ role: "system", content: `[预加载技能: ${skill.name}]
-${skill.body}` });
-      }
-    }
-  }
-  if (startOutcome.additionalContext) {
-    initialMessages.push({ role: "system", content: `[hook 注入的上下文]\n${startOutcome.additionalContext}` });
-  }
-
-  // 转录:写入初始消息 + 元数据(fire-and-forget)
-  const subagentsDir = params.subagentsDir ?? defaultSubagentDir();
-  for (const m of initialMessages) void recordSidechainMessage(subagentsDir, agentId, m).catch(() => {});
-  void writeAgentMetadata(subagentsDir, agentId, {
-    agentType: agentDef.agentType,
-    ...(description && { description }),
-    ...(worktreePath && { worktreePath }),
-    model: resolvedModel,
-  }).catch(() => {});
+  // 初始消息:system 消息必须在首位(loop.ts 按 session.messages[0] 取 system prompt)。
+  const initialMessages: ChatMessage[] = [{ role: "system", content: agentSystemPrompt }, ...promptMessages];
 
   // ---- 阶段 4:会话创建 ----
 
   const sub = new Session(agentSystemPrompt, resolvedModel);
-  sub.mode = agentMode;
   // 替换默认 system message 为组装好的消息序列(已在上面保证包含 system 消息)。
   // 包一层 push 通知:runTurn 往 sub.messages push 新消息时同步唤醒下面的查询循环——
   // 同进程同事件循环内自己写的数组,没道理靠"每 200ms 醒来看一眼长度变没变"的轮询感知
   // 自己的变化,那样中间消息最多要攒够一个轮询周期才 yield 得出去,纯属浪费。
   let wakeQueryLoop: (() => void) | undefined;
   sub.messages = withPushNotifier([...initialMessages], () => wakeQueryLoop?.());
-
-  // 缓存安全参数回调(后台摘要用)--必须在 sub 创建后触发,传 sub.messages 引用而非
-  // initialMessages 静态快照:summarizer 持有引用后,runTurn 往 sub.messages push 的消息
-  // 能被 summarizer 看到。此前传 initialMessages,摘要永远只有初始 system+user,tool_calls 恒为 0。
-  if (onCacheSafeParams) {
-    onCacheSafeParams({
-      systemPrompt: agentSystemPrompt,
-      forkContextMessages: sub.messages,
-    });
-  }
 
   // 子代理 ToolContext:独立 readFiles/readMeta(不污染父);worktreePath 存在时覆盖工作区根
   const subDepth = (toolUseContext.subagentDepth ?? 0) + 1;
@@ -359,7 +204,6 @@ ${skill.body}` });
     pendingUnverifiedWrites: new Set<string>(),
     sessionModel: resolvedModel,
     ...(worktreePath ? { workspaceRoot: worktreePath } : {}),
-    ...(messageParent ? { messageParent } : {}),
     signal: agentAbortController.signal,
   };
 
@@ -374,7 +218,6 @@ ${skill.body}` });
       const msg = sub.messages[yieldedCount]!;
       onQueryProgress?.();
       tracker.updateFromMessage(msg);
-      void recordSidechainMessage(subagentsDir, agentId, msg).catch(() => {});
       yieldedCount++;
       yield msg;
     }
@@ -400,15 +243,12 @@ ${skill.body}` });
           executeToolCalls,
           write: (s) => buf.push(s),
           signal: agentAbortController.signal,
-          drainPending,
           background: true, // 子代理:遇 529 不重试/不回退
           selfChallenge: true, // 子代理跑确定性卡住检测
-          maxTurns: subagentMaxTurns(maxTurnsOverride, agentDef.maxTurns),
-          ...(agentDef.effort ? { reasoningEffort: agentDef.effort } : {}),
+          maxTurns: subagentMaxTurns(maxTurnsOverride),
           ...(auditSink ? { auditSink, auditId: { agent: "sub" as const, subId: agentId, depth: subDepth } } : {}),
         });
         if (outcome?.kind === "failed") throw outcome.error;
-        if (outcome?.kind === "waiting") throw new Error("子代理不支持嵌套等待");
         if (outcome?.kind === "interrupted") throw new Error("子代理已中断");
       })();
 
@@ -443,15 +283,8 @@ ${skill.body}` });
 
   } finally {
     // ---- 阶段 7:清理 ----
-    // - 摘掉兜底链的父 abort 监听器(若有):不摘的话,同一个父 signal 被反复派发的
-    //   isolate/fork/兜底子代理每次都挂一个 {once:true} 监听器,正常跑完的那些永远不触发、
-    //   永远不会自动摘,长会话攒下去就是无界的监听器 + 闭包泄漏。
+    // 摘掉兜底链的父 abort 监听器(若有),避免长会话在同一个父 signal 上堆积监听器。
     detachParentAbort?.();
-    // - Hooks 注销 + 执行 SubagentStop(会话已结束,不再收集 additionalContext)
-    await executeSubagentStopHooks(agentId, agentDef.agentType, hookRegistry, worktreePath ?? toolUseContext.workspaceRoot).catch(() => {});
-    clearAgentHooks(agentId, hookRegistry);
-    // - MCP 连接清理:agent 专属 MCP server(阶段3 连接的)
-    if (agentMcpConnections) { try { await agentMcpConnections.close(); } catch { /* 已死 */ } }
     // - readFileState 释放(子代理独立 Set/Map,随 GC 回收)
     // - shell tasks / todos 清理(Phase 2,留待后续:子代理派生的后台 shell/TodoWrite 残留目前不清)
   }

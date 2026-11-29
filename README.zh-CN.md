@@ -79,7 +79,7 @@ Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读�
 
 ### 🪢 长任务稳健
 
-会话日志 + 崩溃恢复(`dao -c`，支持后台 Shell 接回、离线结果导入、持久等待；`/recovery` 核实未知结果);**影子 git 检查点**(`/restore` `/rewind`,独立快照、不碰你的 `.git`);todo 穿越压缩防目标漂移;DoD 验收(`/dod` + `verify_done`);卡死检测止损;并行 / 后台 / worktree 隔离子代理 + 子↔父双向通信;`--goal` 长任务自主模式。
+会话日志 + 崩溃恢复(`dao -c`，支持后台 Shell 接回、离线结果导入、持久等待；`/recovery` 核实未知结果);**影子 git 检查点**(`/restore` `/rewind`,独立快照、不碰你的 `.git`);todo 穿越压缩防目标漂移;DoD 验收(`/dod` + `verify_done`);卡死检测止损;后台子代理(一律异步,结果作为新消息送达,`JobOutput`/`JobStop` 查看与停止);`--goal` 长任务自主模式。
 
 ### 🎐 道家美学的终端体验
 
@@ -126,7 +126,7 @@ npm install && npm run build && npm link   # 之后可全局 dao
    dao                # 已安装(二进制/全局);或 npx dao-code
    ```
 
-   首次在终端运行且没检测到 key 时,会引导你粘贴,并存到 `~/.dao/config.json`(下次自动读,无需再配)。
+   首次选服务商，粘贴 API key 即可。DAO 自动命名账户并查询模型；密钥优先存入系统钥匙串，不可用时存入用户配置。自定义网关还需提供 API 地址，并确认要使用的模型。之后用 `/account` 添加或切换账户。
 
 3. 或用 headless 一次性模式传 key:
 
@@ -141,7 +141,7 @@ npm install && npm run build && npm link   # 之后可全局 dao
 | 命令 | 作用 |
 |---|---|
 | `/init` | 扫描本仓库生成 `DAO.md`(项目概览/约定,供以后会话自动加载) |
-| `/model [id]` | 切换模型(不带参数在 `deepseek-v4-pro` / `deepseek-flash` 间切换) |
+| `/model [id]` | 打开时刷新当前账户的模型列表。套餐不提供列表时尝试公开套餐目录，离线时显示本地备选。也可输入服务商提供的模型 ID。 |
 | `/mode [x]` | 权限模式 `default` / `yolo`(亦 **Shift+Tab** 切换) |
 | `/plan` | 快捷切换 plan(只读+提方案)/ normal |
 | `/goal <目标>` | 长任务自主模式(自动批准 + 连续推进,大任务自动分阶段) |
@@ -206,7 +206,7 @@ dao "把 src/utils.ts 里的 formatDate 改成支持时区"
 - **验证驱动完成(DoD)**:`/dod <命令>`(或 `DAO_VERIFY_CMD`)设可执行验收命令,`verify_done` 跑它——通过(exit 0)才算完成;没设则模型据证据自判。
 - **卡死检测 + 止损**:重复同一工具调用/反复同一错误达阈值 → 先提醒换思路、再卡则停止,防空转烧预算(`src/agent/stuck.ts`)。
 - **超大输出落盘**:工具输出超阈值时全量落 `.dao/spill/`、上下文只留截断+指针,按需 `read_file` 取回。
-- **并行 / 后台子代理 + 通知队列**:`agent` 传 `tasks[]` 并行,或 `background:true` 后台跑(立即返回、不阻塞主循环);完成后结果作为 `<task-notification>` 自动注入续跑(`src/agent/tasks.ts`)。
+- **后台子代理 + 事件唤醒**:`Agent` 一律在后台跑子代理(同一条消息里多次调用即并行,最多 10 个同时跑、其余排队)。主代理把不依赖结果的事做完就结束回合;子代理或后台 shell 完成时,结果作为新消息注入并自动开新一轮,交互模式与 headless 一致(`src/agent/session_scheduler.ts`)。
 - **长任务自主模式**:`dao --goal`(旧名 `--task` / `--coordinator` 仍兼容)或运行时 `/goal <目标>` —— 自动批准 + 自主连续推进 + 更高轮数;大任务自动分阶段编排(研究并行 → 综合 → 实现 → `verify_done` 验收),仅真卡住才问你。
 
 ---
@@ -225,7 +225,7 @@ dao "把 src/utils.ts 里的 formatDate 改成支持时区"
 - **Skill(开箱即用技能)**:`.dao/skills/<name>/SKILL.md`。渐进式披露:启动只列 name+description,模型用 `skill` 工具按需加载正文。
 - **Hooks(生命周期钩子)**:`.dao/hooks.json`。PreToolUse(可阻断)/PostToolUse(如自动格式化)/UserPromptSubmit(注入上下文/阻断)/SessionStart/End。
 - **MCP**:`.dao/mcp.json`。连 stdio MCP server,工具自动注册为 `mcp__<server>__<tool>`。
-- **子代理编排**:并行 `tasks[]`、`background:true` 异步后台、`isolate:true` git worktree 隔离、`task_send` 给运行中任务追加指令、前台超时自动转后台、转录落盘 `.dao/subagents/`。
+- **子代理类型**:内置 `general-purpose`(全部工具)与 `explore`(只读);`.dao/agents/*.md` 自定义。子代理不能嵌套、不能问用户、不管理后台任务;进程重启时被中断的子代理以失败结算。
 - **steering**:回合运行中也能打字,回车排队,当前回合结束后自动处理。
 
 > 兼容 Claude Code:`settings.json`、`SKILL.md`、`hooks.json`、`mcp.json` 与 CC 同款格式(工具名自动映射 `Bash↔exec_shell` 等),现成的 CC 配置/技能可直接拿来用。
@@ -241,14 +241,14 @@ dao "把 src/utils.ts 里的 formatDate 改成支持时区"
 | `write_file` | 新建或整体重写文件(覆盖前需先读过) |
 | `edit_file` / `multi_edit` | 精确字符串替换(单处 / 一次多处) |
 | `notebook_edit` | 编辑 Jupyter notebook 单元 |
-| `exec_shell`(+`_poll`/`_kill`) | 在工作区执行 shell;支持前台/后台(`background=true`)、读后台输出、终止 |
+| `exec_shell` | 在工作区执行 shell;支持前台/后台(`background=true`) |
 | `grep_files` / `file_search` | 按内容正则 / 按文件名 glob 搜索 |
 | `ask_user` | 向用户提一个澄清问题并等回答 |
 | `fetch_url` / `web_search` | 抓网页纯文本 / DuckDuckGo 联网搜索 |
 | `todo_write` | 维护单层任务清单(整表替换) |
 | `verify_done` | 跑 DoD 验收命令判定任务是否完成 |
 | `skill` / `skill_install` | 加载技能正文 / 安装外部技能 |
-| `agent` / `task_send` / `message_parent` | 派子代理 / 给运行中子代理追加指令 / 子→父回传 |
+| `Agent` / `JobOutput` / `JobStop` | 派后台子代理 / 查看后台任务(子代理、shell、监控)/ 停止任务 |
 | `schedule` | 创建 OS crontab 定时任务 |
 
 ---
@@ -302,7 +302,7 @@ EVAL_RUNS=1 node evals/run.mjs # 冒烟
 | `DAO_THEME` | `light` / `dark` 强制终端背景 | 据 `COLORFGBG` / OSC 11 探测,否则 `dark` |
 | `DAO_REASONING_EFFORT` | 思考强度 | `max` |
 | `DAO_MAX_TURNS` | 主会话单回合最大模型轮数 | 不限 |
-| `DAO_SUBAGENT_MAX_TURNS` | 子 agent 最大模型轮数(正整数;调用级覆盖 > agent 定义 `maxTurns` > 此变量) | `500` |
+| `DAO_SUBAGENT_MAX_TURNS` | 子 agent 最大模型轮数(正整数;调用级覆盖 > 此变量) | `500` |
 | `DAO_EXPLORE_MODEL` | 探查子代理模型;填写网关支持的完整模型 ID，不配置则跟随当前主模型 | `inherit` |
 | `DAO_AUTO_APPROVE` | 跳过所有审批(**仅限沙箱/eval**) | 关 |
 | `DAO_REFOCUS_EVERY` | 纠偏者:长任务每 N 轮复核方向(`0`=关;仅 `--goal` 长任务生效) | `3` |

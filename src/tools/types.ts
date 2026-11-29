@@ -9,8 +9,6 @@ export type Approval = "auto" | "suggest" | "required";
 export interface ToolContext {
   durableStore?: import("../session/durable_store.js").DurableStore;
   toolScope?: string;
-  rollbackTaskWait?: () => void;
-  requestTaskWait?: (request: import("../agent/background_types.js").WaitRequest) => string;
   // 项目身份根目录:memory/MCP/LSP/skills/settings/审计日志 等子系统都按它定位,启动时定一次,
   // 不随 worktree 切换而变——即使当前在某个 worktree 里干活,这些子系统仍指向"真正的项目"。
   workspaceRoot: string;
@@ -72,34 +70,16 @@ export interface ToolContext {
   runAgent?: (params: {
     agentDef: import("../agent/agent_defs.js").AgentDef;
     promptMessages: import("../client/types.js").ChatMessage[];
-    isAsync: boolean;
     override?: {
-      systemPrompt?: string;
       abortController?: AbortController;
       agentId?: string;
     };
-    model?: string;
-    mode?: Mode;
-    forkContextMessages?: import("../client/types.js").ChatMessage[];
-    useExactTools?: boolean;
     worktreePath?: string;
     description?: string;
-    onCacheSafeParams?: (params: { systemPrompt: string; forkContextMessages: import("../client/types.js").ChatMessage[] }) => void;
-    messageParent?: (message: string, kind?: import("../agent/background_types.js").MessageKind) => void;
   }) => AsyncGenerator<import("../client/types.js").ChatMessage, void>;
-  // Agent 恢复
-  resumeAgent?: (agentId: string, prompt: string) => Promise<string>;
   // 可用 agent 定义(替代旧 agentTypes)
   agentDefinitions?: import("../agent/agent_defs.js").AgentDef[];
-  // fork 时父消息
-  forkMessages?: import("../client/types.js").ChatMessage[];
-  /** Live parent history; survives resume, compaction and recovery replacing the array. */
-  getForkMessages?: () => import("../client/types.js").ChatMessage[];
-  // 给运行中的后台子代理追加指令(SendMessage);返回是否送达(任务在跑)。
-  sendToTask?: (id: string, message: string) => boolean;
-  // (后台子代理用)给父代理发 mid-run 消息;由 runAgent 的 messageParent 参数绑定到本任务 id。前台子代理为 undefined。
-  messageParent?: (message: string, kind?: import("../agent/background_types.js").MessageKind) => void;
-  // 直达人类桌面的即时通知(NotifyUser 用);与 messageParent 不同——不经任何代理层排队,当下就弹。
+  // 直达人类桌面的即时通知(NotifyUser 用):不经任何代理层排队,当下就弹。
   notifyUser?: (message: string) => void;
   // 按关键词搜 MCP 工具并激活命中项(ToolSearch 用);激活后从下一次工具调用起才会出现在发给模型的
   // 工具列表里——MCP 工具默认不发,避免连了很多 server 时内置工具集合以外的部分拖累前缀缓存。
@@ -108,8 +88,8 @@ export interface ToolContext {
   lsp?: LspManager;
   // 为隔离子代理创建 git worktree(改文件并行不冲突);非 git 仓库返回 null。
   createWorktree?: (id: string) => { root: string; branch: string; cleanup: () => void; hasChanges: () => boolean; hasUnpushedCommits: () => boolean } | null;
-  // 完整任务管理器引用(TaskCreate/get/list/update/stop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent/
-  // registerAgentForeground,不是并行的第二套系统——agent 工具的后台/前台切换也走它。
+  // 完整任务管理器引用(Agent/Monitor/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent,
+  // 不是并行的第二套系统。
   taskManager?: TaskManager;
   // 前台调用(Bash/Agent)注册表:Ctrl+B 转后台用。同一回合内的工具 handler 共享同一个实例
   // (由 loop.ts 的 toolCtx 浅拷贝下发)。未注入 = 不支持转后台(如子代理自己的 ToolContext、测试环境)。

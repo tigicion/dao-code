@@ -43,7 +43,12 @@ export async function recoverBackground(store: DurableStore, runtime: Background
             }
         }
         else {
-            if (snapshot.status === "running" || snapshot.status === "canceling") {
+            if ((snapshot.status === "running" || snapshot.status === "canceling") && snapshot.kind === "agent") {
+                // 子代理不支持续跑:重启时直接以 failed 结算,结果作为普通后台消息送达,由模型决定是否重新派发。
+                snapshot = { ...snapshot, status: "failed", result: "进程重启时该子代理被中断,未继续执行;如仍需要,请重新派发。" };
+                runtime.publish({ type: "failed", snapshot, eventId: `${snapshot.runId}:interrupted` });
+            }
+            else if (snapshot.status === "running" || snapshot.status === "canceling") {
                 snapshot = { ...snapshot, status: "interrupted", result: "原执行进程已结束；请检查检查点后显式继续，未自动重放。" };
                 runtime.publish({ type: "interrupted", snapshot, requiresAttention: true, eventId: `${snapshot.runId}:interrupted` });
             }
@@ -70,4 +75,25 @@ export async function recoverBackground(store: DurableStore, runtime: Background
     store.markInterruptedTools();
     if (runtime.fault)
         throw runtime.fault;
+}
+export const RECOVERY_DECIDE_USAGE = "用法：/recovery decide <待核实或已中断的 taskId> <completed|failed|canceled> <核实证据>";
+/** 用户核实 unknown 或确认历史中断:持久化决定并发布终态,之后不再挡住新任务、重启也不再要求确认。返回 undefined 表示已记录。 */
+export function decideRecovery(store: DurableStore, runtime: BackgroundRuntime, taskId: string, status: string, evidence: string, inTransaction?: () => void): string | undefined {
+    const snapshot = runtime.snapshot(taskId);
+    if (!snapshot || (snapshot.status !== "unknown" && snapshot.status !== "interrupted") || !["completed", "failed", "canceled"].includes(status) || !evidence.trim())
+        return RECOVERY_DECIDE_USAGE;
+    const final = status as "completed" | "failed" | "canceled";
+    const before = runtime.fault;
+    try {
+        store.atomic(() => {
+            store.setLaunch(snapshot.runId, { resolvedByUser: true });
+            runtime.publish({ type: final, snapshot: { ...snapshot, status: final, result: `[用户核实] ${evidence.trim()}` }, eventId: `${snapshot.runId}:user-decision` });
+            // publish 吞掉存储错误只记 fault;这里抛出让整个决定回滚,不留下"已记录"却未生效的状态。
+            if (runtime.fault && runtime.fault !== before) throw runtime.fault;
+            inTransaction?.();
+        });
+    } catch (error) {
+        return `核实决定未保存：${error instanceof Error ? error.message : String(error)}`;
+    }
+    return undefined;
 }

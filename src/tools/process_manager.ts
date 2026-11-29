@@ -12,12 +12,12 @@ import { PKG_MGR_TIMEOUT_RE } from "./pkg_mgr_pattern.js";
 
 const execAsync = promisify(exec);
 
-// 包管理器命令(apt-get/apt/dpkg/aptitude)被后台 KillShell 打断,和 exec_shell.ts 里前台
+// 包管理器命令(apt-get/apt/dpkg/aptitude)被后台 JobStop 打断,和 exec_shell.ts 里前台
 // abort 打断是同一个根因:dpkg 事务被留在半途(interrupted 态),不自动恢复的话这个损坏会
 // 悄悄传染到本次会话之后所有包管理操作,甚至连累到 verifier 自己要装的东西(真实撞见:
-// pytorch-model-cli,模型后台起了两次 apt-get install gcc、KillShell 杀掉其中一个,dpkg
+// pytorch-model-cli,模型后台起了两次 apt-get install gcc、JobStop 杀掉其中一个,dpkg
 // 锁没释放,验收阶段自己装 curl/uv 全部失败)。exec_shell.ts 的前台 abort 分支已经有这段
-// 恢复逻辑,但 KillShell 走的是完全独立的代码路径,原来没覆盖到。
+// 恢复逻辑,但 JobStop 走的是完全独立的代码路径,原来没覆盖到。
 async function attemptDpkgRecovery(): Promise<{ ok: boolean; stderr: string }> {
   const tryOnce = async (): Promise<{ ok: boolean; stderr: string }> => {
     try {
@@ -50,6 +50,8 @@ function killTree(child: ChildProcess, sig: NodeJS.Signals): void {
 
 interface BgProc {
   id: string;
+  sessionId?: string; // 启动时所属会话;切换会话后只看得到、停得了本会话的进程
+  service?: boolean; // 常驻服务:会话不等它结束
   runId: string;
   cancelRequested?: boolean;
   command: string;
@@ -61,7 +63,9 @@ interface BgProc {
   status: "running" | "exited";
   exitCode: number | null;
   signal: string | null;
-  notified: boolean; // 进程退出时已入队通知(防 poll/KillShell 重复入队)
+  notified: boolean; // 进程退出时已入队通知(防 poll/JobStop 重复入队)
+  stopNote?: string; // 停止原因(如 Monitor 超时),附在终态结果里
+  beforeSettle?: () => void; // 进程退出、发布终态之前同步调用(Monitor 送出最后一批输出)
 }
 
 export interface PollResult {
@@ -70,21 +74,6 @@ export interface PollResult {
   stderr: string;
   exitCode: number | null;
   signal: string | null;
-}
-
-// 后台 shell 完成通知(与子代理的 <task-notification> 同构,复用主循环的 drainNotifications 通路)。
-function shellNotificationXml(id: string, command: string, exitCode: number | null, signal: string | null): string {
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const status = exitCode === 0 ? "completed" : "failed";
-  const detail = exitCode !== null ? `exit code ${exitCode}` : `signal ${signal ?? "unknown"}`;
-  return [
-    `<task-notification>`,
-    `<task-id>${id}</task-id>`,
-    `<description>${esc(command)}</description>`,
-    `<status>${status}</status>`,
-    `<result>后台命令 "${esc(command)}" 已结束(${detail})。用 BashOutput 查看完整输出。</result>`,
-    `</task-notification>`,
-  ].join("\n");
 }
 
 // 读文件里 [offset, EOF) 这一段新增内容;文件还不存在(比如 child 还没来得及第一次写)当空串处理。
@@ -110,11 +99,17 @@ class ProcessManager {
   private durable?: DurableStore;
   private managed = new Map<string, ManagedShell>();
   private managedOffsets = new Map<string, {out:number;err:number}>();
-  bindStore(store: DurableStore) { this.durable=store; }
+  private sessionId?: string;
+  /** SIGTERM 之后等待多久再补 SIGKILL(测试可调小)。 */
+  killGraceMs = 5000;
+  bindStore(store: DurableStore) { this.durable=store; this.sessionId=store.sessionId; }
+  /** 当前会话;此后新进程归属它,列表/查询/停止只针对它的进程。 */
+  setSession(id: string | undefined) { this.sessionId = id; }
+  private own(id: string) { const p = this.procs.get(id); return p && p.sessionId === this.sessionId ? p : undefined; }
   private emitManaged = (event: ExecutionEvent) => { for(const cb of this.listeners) cb(event); this.notify(); };
-  async startManaged(command:string,cwd:string) {
-    if(!this.durable) return this.start(command,cwd);
-    const shell=await ManagedShell.start(this.durable,command,cwd,this.emitManaged);
+  async startManaged(command:string,cwd:string,opts:{service?:boolean}={}) {
+    if(!this.durable) return this.start(command,cwd,opts);
+    const shell=await ManagedShell.start(this.durable,command,cwd,this.emitManaged,opts);
     this.managed.set(shell.snapshot.taskId,shell);return shell.snapshot.taskId;
   }
   async recover(snapshot:ExecutionSnapshot) {
@@ -125,7 +120,6 @@ class ProcessManager {
   detach() { for(const shell of this.managed.values())shell.disconnect(); this.managed.clear();this.managedOffsets.clear();this.durable=undefined; }
   private procs = new Map<string, BgProc>();
   private counter = 0;
-  private notifications: string[] = [];
   private onChangeCb: (() => void) | undefined;
   private notify = () => this.onChangeCb?.();
   private listeners = new Set<(event: ExecutionEvent) => void>();
@@ -137,15 +131,36 @@ class ProcessManager {
       if (!this.listeners.size) for (const p of this.procs.values()) p.child.unref();
     };
   }
-  private publish(p: BgProc, type: "started" | "progress" | "completed" | "failed" | "canceled") {
+  private publish(p: BgProc, type: "started" | "progress" | "completed" | "failed" | "canceled" | "message", message?: string) {
     const snapshot: ExecutionSnapshot = { taskId: p.id, runId: p.runId, kind: "shell", background: true,
-      recovery:"legacy-adopted", description: p.command, status: p.status === "running" ? (p.cancelRequested ? "canceling" : "running") : (p.cancelRequested ? "canceled" : p.exitCode === 0 ? "completed" : "failed"),
-      result: p.status === "exited" ? `exit=${p.exitCode}, signal=${p.signal}; stdout: ${p.stdoutPath}; stderr: ${p.stderrPath}` : undefined };
-    for (const cb of this.listeners) cb({ type, snapshot });
+      recovery:"legacy-adopted", ...(p.service ? { service: true } : {}), description: p.command, status: p.status === "running" ? (p.cancelRequested ? "canceling" : "running") : (p.cancelRequested ? "canceled" : p.exitCode === 0 ? "completed" : "failed"),
+      result: p.status === "exited" ? `${p.stopNote ? `${p.stopNote}; ` : ""}exit=${p.exitCode}, signal=${p.signal}; stdout: ${p.stdoutPath}; stderr: ${p.stderrPath}` : undefined };
+    for (const cb of this.listeners) cb(type === "message" ? { type, snapshot, message, requiresAttention: true } : { type, snapshot });
     this.notify();
   }
+  /** 以本进程的名义推送一条需要模型处理的消息(Monitor 的输出批次)。不在当前会话或已结束时返回 false。 */
+  message(id: string, text: string): boolean {
+    const p = this.own(id);
+    if (!p || p.status !== "running") return false;
+    this.publish(p, "message", text);
+    return true;
+  }
+  /** 进程是否还在登记中(不论属于哪个会话);reset 后为 false。 */
+  exists(id: string): boolean { return this.procs.has(id); }
+  /** 登记进程退出、发布终态之前要同步执行的收尾(每个进程一个)。 */
+  beforeSettle(id: string, fn: () => void): void {
+    const p = this.own(id);
+    if (p) p.beforeSettle = fn;
+  }
+  /** 从调用方自己的偏移读 stdout 新增内容,不影响 JobOutput 的读取进度。 */
+  read(id: string, offset: number): { text: string; offset: number; status: "running" | "exited"; exitCode: number | null; signal: string | null } {
+    const p = this.own(id);
+    if (!p) throw new Error(`未知后台进程:${id}`);
+    const out = readNewBytes(p.stdoutPath, offset);
+    return { text: out.text, offset: out.newOffset, status: p.status, exitCode: p.exitCode, signal: p.signal };
+  }
 
-  // 已退出进程保留供 BashOutput 查最终状态,但无限累积会泄漏内存。
+  // 已退出进程保留供 JobOutput 查最终状态,但无限累积会泄漏内存。
   // 超过上限时删掉最老的已退出进程条目。
   private static readonly MAX_FINISHED_PROCS = 200;
   private gcFinished() {
@@ -159,10 +174,8 @@ class ProcessManager {
   }
 
   onChange(cb: () => void): void { this.onChangeCb = cb; }
-  drainNotifications(): string[] { return this.notifications.splice(0); }
-  hasShellNotifications(): boolean { return this.notifications.length > 0; }
 
-  start(command: string, cwd: string): string {
+  start(command: string, cwd: string, opts: { service?: boolean } = {}): string {
     const id = `proc-${++this.counter}`;
     const runId = randomUUID();
     const logDir = path.join(cwd, ".dao", "bg", `${id}-${runId}`);
@@ -183,7 +196,7 @@ class ProcessManager {
     closeSync(errFd); // spawn 内部已 dup,父进程这两个 fd 用不上了,不关会泄漏
     if (!this.listeners.size) child.unref(); // 有调度器时保持事件循环存活,解除订阅后才独立运行
     const proc: BgProc = {
-      id, runId,
+      id, runId, sessionId: this.sessionId, service: opts.service,
       command,
       child,
       stdoutPath,
@@ -199,21 +212,17 @@ class ProcessManager {
       if (proc.notified || this.procs.get(id) !== proc) return;
       proc.status = "exited"; proc.exitCode = -1; proc.notified = true;
       appendFileSync(proc.stderrPath, String(error) + "\n");
-      if (!this.listeners.size) this.notifications.push(shellNotificationXml(id, command, -1, null));
       this.publish(proc, proc.cancelRequested ? "canceled" : "failed");
     });
     child.on("close", (code, signal) => {
+      try { proc.beforeSettle?.(); } catch { /* 观察者出错不影响结算 */ }
       proc.status = "exited";
       proc.exitCode = code;
       proc.signal = signal;
-      // 进程退出时自动入队通知 -- 模型在下一个回合边界收到,不需要手动轮询。
-      // notified 标记防止 poll()/kill() 路径二次入队同一个退出事件。
-      // reset() 会 clear procs 并赋值新 notifications 数组——此时 procs 里已没有这个 id,
-      // 旧 XML 只通知当前条目;结构化事件带 runId,让仍等待旧执行的 Runtime 能确认取消,
-      // 而已 reset 的 Runtime 会丢弃旧 runId,不会污染下一轮。
+      // 进程退出时发布一次终态事件,经调度器在下一个回合边界送达模型;notified 防止重复发布。
+      // 事件带 runId:仍在等旧执行的 Runtime 能确认取消,已 reset 的 Runtime 会丢弃旧 runId。
       if (!proc.notified) {
         proc.notified = true;
-        if (!this.listeners.size && this.procs.get(id) === proc) this.notifications.push(shellNotificationXml(id, command, code, signal));
         this.publish(proc, proc.cancelRequested ? "canceled" : code === 0 ? "completed" : "failed");
       }
       this.gcFinished();
@@ -238,9 +247,9 @@ class ProcessManager {
     writeFileSync(stdoutPath, buffered.stdout);
     writeFileSync(stderrPath, buffered.stderr);
     const proc: BgProc = {
-      id, runId, command, child, stdoutPath, stderrPath,
+      id, runId, sessionId: this.sessionId, command, child, stdoutPath, stderrPath,
       // offset 从 0 开始,不是引导内容的字节长度:接管前的输出只存在于调用方内存里,没人通过
-      // BashOutput 读过它——第一次 poll() 就该把引导内容 + 后续新增内容一起读到,不能让它凭空消失。
+      // JobOutput 读过它——第一次 poll() 就该把引导内容 + 后续新增内容一起读到,不能让它凭空消失。
       stdoutOffset: 0,
       stderrOffset: 0,
       status: "running",
@@ -259,16 +268,15 @@ class ProcessManager {
       if (proc.notified || this.procs.get(id) !== proc) return;
       proc.status = "exited"; proc.exitCode = -1; proc.notified = true;
       appendFileSync(proc.stderrPath, String(error) + "\n");
-      if (!this.listeners.size) this.notifications.push(shellNotificationXml(id, command, -1, null));
       this.publish(proc, proc.cancelRequested ? "canceled" : "failed");
     });
     child.on("close", (exitCode, exitSignal) => {
+      try { proc.beforeSettle?.(); } catch { /* 观察者出错不影响结算 */ }
       proc.status = "exited";
       proc.exitCode = exitCode;
       proc.signal = exitSignal;
       if (!proc.notified) {
         proc.notified = true;
-        if (!this.listeners.size && this.procs.get(id) === proc) this.notifications.push(shellNotificationXml(id, command, exitCode, exitSignal));
         this.publish(proc, proc.cancelRequested ? "canceled" : exitCode === 0 ? "completed" : "failed");
       }
       this.gcFinished();
@@ -287,7 +295,7 @@ class ProcessManager {
       this.managedOffsets.set(id,{out:out.newOffset,err:err.newOffset});
       return {status:["running","canceling"].includes(managed.snapshot.status)?"running":"exited",stdout:out.text,stderr:err.text,exitCode:managed.state?.exitCode??null,signal:managed.state?.signal??null};
     }
-    const p = this.procs.get(id);
+    const p = this.own(id);
     if (!p) throw new Error(`未知后台进程:${id}`);
     const out = readNewBytes(p.stdoutPath, p.stdoutOffset);
     const err = readNewBytes(p.stderrPath, p.stderrOffset);
@@ -303,16 +311,19 @@ class ProcessManager {
   }
 
   // 返回值:非包管理器命令时 resolve undefined;包管理器命令时 resolve 一段恢复结果说明
-  // (成功/失败都有文案,供 KillShell 工具的返回值里附带告知模型)。未知 id 仍然是同步抛错——
+  // (成功/失败都有文案,供 JobStop 工具的返回值里附带告知模型)。未知 id 仍然是同步抛错——
   // 不是 async function,throw 发生在返回 Promise 之前,调用方 expect(() => kill(...)).toThrow()
   // 这类同步断言不受影响。
-  kill(id: string): Promise<string | undefined> {
+  kill(id: string, note?: string): Promise<string | undefined> {
     const managed=this.managed.get(id);if(managed){managed.cancel();return Promise.resolve(undefined);}
-    const p = this.procs.get(id);
+    const p = this.own(id);
     if (!p) throw new Error(`未知后台进程:${id}`);
-    if (p.status === "exited") return Promise.resolve(undefined);
-    p.cancelRequested = true;
+    if (p.status === "exited" || p.cancelRequested) return Promise.resolve(undefined);
+    p.cancelRequested = true; p.stopNote = note;
     killTree(p.child, "SIGTERM");
+    // 拦截了 SIGTERM 的进程:宽限期后仍未退出就强制 SIGKILL,不让任务永远卡在 canceling。
+    const child = p.child;
+    setTimeout(() => { if (p.status === "running") killTree(child, "SIGKILL"); }, this.killGraceMs).unref();
     this.publish(p, "progress");
     if (!PKG_MGR_TIMEOUT_RE.test(p.command)) return Promise.resolve(undefined);
     return attemptDpkgRecovery().then((fix) =>
@@ -322,9 +333,17 @@ class ProcessManager {
     );
   }
 
+  // 全部后台进程的一行概览(JobOutput 列表用);exited 的进程在被回收前也会列出。
+  list(): { id: string; status: "running" | "exited"; command: string }[] {
+    const rows: { id: string; status: "running" | "exited"; command: string }[] = [];
+    for (const [id, m] of this.managed) rows.push({ id, status: ["running", "canceling"].includes(m.snapshot.status) ? "running" : "exited", command: m.snapshot.description });
+    for (const p of this.procs.values()) if (p.sessionId === this.sessionId) rows.push({ id: p.id, status: p.status, command: p.command });
+    return rows;
+  }
+
   runningCount(): number {
     let n = [...this.managed.values()].filter(s=>["running","canceling"].includes(s.snapshot.status)).length;
-    for (const p of this.procs.values()) if (p.status === "running") n++;
+    for (const p of this.procs.values()) if (p.status === "running" && p.sessionId === this.sessionId) n++;
     return n;
   }
 
@@ -339,7 +358,6 @@ class ProcessManager {
     }
     this.procs.clear();
     this.counter = 0;
-    this.notifications = [];
   }
 }
 

@@ -16,6 +16,17 @@ describe("Bash tool", () => {
     expect(out).toContain("[exit 0,");
   });
 
+  it("service=true 必须配合 background=true;后台常驻服务的执行事件带 service 标记", async () => {
+    expect(await execShellTool.handler({ command: "echo x", service: true }, ctx)).toMatch(/只能和 background=true 一起用/);
+    const seen: boolean[] = [];
+    const off = processManager.subscribe((e) => { if (e.type === "started") seen.push(!!e.snapshot.service); });
+    const out = await execShellTool.handler({ command: "tail -f /dev/null", background: true, service: true }, ctx);
+    off();
+    expect(out).toContain("常驻服务");
+    expect(seen).toEqual([true]);
+    processManager.reset();
+  });
+
   it("reports a non-zero exit code without throwing", async () => {
     const out = await execShellTool.handler({ command: "sh -c 'exit 3'" }, ctx);
     expect(out).toContain("[exit 3,");
@@ -24,7 +35,9 @@ describe("Bash tool", () => {
   it("starts a background process and returns its id with auto-notify hint", async () => {
     const out = await execShellTool.handler({ command: "echo bg", background: true }, ctx);
     expect(out).toMatch(/id=proc-\d+/);
-    expect(out).toContain("自动通知");
+    expect(out).toContain("结束回合");
+    expect(out).toContain("作为新消息送达");
+    expect(out).not.toContain("TaskWait");
   });
 
   it("前台执行(即便非零退出)清空 pendingUnverifiedWrites——任何一次真实执行都算已有反馈,不判定针对哪个文件", async () => {

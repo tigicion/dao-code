@@ -1,3 +1,4 @@
+import { isPollingLoop, watchBackgroundCompletion } from "./wait_loop.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync, copyFileSync } from "node:fs";
@@ -245,14 +246,14 @@ function runForeground(
     registry?.register(regId, () => {
       if (done) return; // 命令恰好在这一瞬间自然结束了,done 标志位保证只 settle 一次
       done = true;
-      // 解绑原来的 abort 监听器:过继之后,终止这个进程的唯一入口应该是 KillShell(processManager
+      // 解绑原来的 abort 监听器:过继之后,终止这个进程的唯一入口应该是 JobStop(processManager
       // 生命周期管),不能让这条 ctx.signal 上的旧 onAbort 继续认领"我负责杀它"。
       if (signal) signal.removeEventListener("abort", onAbort);
       child.stdout?.off("data", onStdout);
       child.stderr?.off("data", onStderr);
       const id = processManager.adopt(child, command, cwd, { stdout, stderr });
       resolve({
-        stdout: `已转后台(id=${id})。进程完成后会自动通知你——主会话无独立工作时单独调用 TaskWait 等待此 id;BashOutput 仅用于具体进度查询。`,
+        stdout: `已转后台(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`,
         stderr: "", code: 0, aborted: false, elapsedMs: Date.now() - startTime, converted: true,
       });
     });
@@ -265,23 +266,23 @@ export const execShellTool = defineTool({
     "在工作区目录执行 shell 命令(git、跑测试、npm/pip 等构建工具都走它)。前台执行等到命令结束,返回 stdout/stderr" +
     "和退出码/中断状态;background=true 立即返回进程 id 不阻塞(适合起个服务、跑个长任务)," +
     "进程完成后会自动通知你--不需要轮询,可以去做别的事,结果到了下一个回合自动回灌。" +
-    "用 BashOutput 读取中间输出(看进度/查报错),KillShell 结束它--别对同一命令又前台等又后台起。background=true 启动的" +
+    "用 JobOutput 读取中间输出(看进度/查报错),JobStop 结束它--别对同一命令又前台等又后台起。background=true 启动的" +
     "是真正独立于 DAO 自身进程存活的后台进程,不会随这次调用结束而自动消失——只在确实需要它持续跑着(起服务、" +
-    "长时间任务)时才用,命令本身很快就能跑完就别用后台;不再需要时记得 KillShell 收尾,除非任务本身就要求" +
+    "长时间任务)时才用,命令本身很快就能跑完就别用后台;不再需要时记得 JobStop 收尾,除非任务本身就要求" +
     "这个服务保持运行(比如要求'启动并保持在后台运行'的服务类任务,这种就应该让它继续跑,不用主动杀)。" +
     "前台没有超时机制,命令跑到自己退出为止——判断要不要用这个工具等一个命令,责任在你自己:预计会久的" +
     "命令优先走 background(完成后自动通知,不占着前台);真放到前台跑,就是打算等到它自然结束,没有谁会替你" +
     "强行掐断。中断(ESC,仅交互式会话可用)会杀掉整个进程组(不只是 shell 本身,命令里再拉起的子进程也一起" +
-    "终止)——但 KillShell 只能停掉已经在后台(background=true 或 Ctrl+B 转后台)的进程,救不了正在前台等待" +
-    "中的这次调用本身,所以别指望'等太久了再 KillShell'这种事后补救,前台判断错了就是要等到底。" +
+    "终止)——但 JobStop 只能停掉已经在后台(background=true 或 Ctrl+B 转后台)的进程,救不了正在前台等待" +
+    "中的这次调用本身,所以别指望'等太久了再 JobStop'这种事后补救,前台判断错了就是要等到底。" +
     "输出在内存里最多攒 10MB,超了会截断并提示改用更精确的命令或重定向到文件后再查——命令本身别指望它能把一个几十MB" +
     "的输出原样倒给你。\n" +
     "长耗时命令策略:执行前自判命令是否可能耗时超过 180 秒(npm install、build、test suite、大数据处理等)。" +
-    "如果是,优先 background 执行--不只是\"起后台\",而是:做完独立工作后主会话单独调用 TaskWait 等待;需排查时用 BashOutput," +
-    "看输出趋势判断是否正常推进;发现异常(连续报错、长时间无输出、偏离预期)用 KillShell 终止。" +
+    "如果是,优先 background 执行--不只是\"起后台\",而是:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询;需排查时用 JobOutput," +
+    "看输出趋势判断是否正常推进;发现异常(连续报错、长时间无输出、偏离预期)用 JobStop 终止。" +
     "无进度输出但可拆解的命令,拆成小步骤分步跑。都不行再前台跑,让它自然结束——这个分支意味着你已经确认" +
     "它会自己退出,不是在赌一个数字。" +
-    "持续关注型场景(如等某条 ERROR 出现)可考虑 Monitor 工具,它主动推送输出;具体排查用 BashOutput,等待用 TaskWait。\n" +
+    "持续关注型场景(如等某条 ERROR 出现)可考虑 Monitor 工具,它主动推送输出;具体排查用 JobOutput,不需要专门等待。\n" +
     "查文件内容用 Grep、查文件名/路径用 Glob、读文件用 Read——不要用本工具拼 grep/rg/find/cat/head/tail," +
     "专用工具有护栏(大小限制、二进制探测)且不占审批。同理,简单文本/日志搜索也别现写 python3 -c 内联脚本模拟" +
     "grep——Grep 工具一次就到位;真需要 JSON/结构化解析等 Grep 做不到的逻辑,优先 Write 成 .py 文件执行,而不是" +
@@ -292,31 +293,32 @@ export const execShellTool = defineTool({
     "选择的最优策略;确认掌握了默认行为和参数含义后再决定是否加参数。\n" +
     "例:john hash.txt 不带参数会依次尝试 single -> wordlist -> incremental(按概率从高到低)," +
     "覆盖面最广;直接加 --wordlist=password.lst 反而跳过了 single 和 incremental,把搜索空间收窄到字典里的词。\n" +
+    "要求保持运行的常驻服务(开发服务器、数据库等)用 background=true + service=true:会话和一次性运行不等它结束,报告可用前先实际探测就绪;构建、测试这类会结束的任务不要设 service,结果会自动送达。\n" +
     "可选参数:description(命令语义描述,用于审计日志);dangerouslyDisableSandbox(设为 true 绕过 DAO_SANDBOX 沙箱,仅在确认沙箱导致命令失败时使用,会强制审批)。",
   descriptionEn:
     "Executes a shell command in the workspace directory (git, running tests, build tools like npm/pip). Foreground execution waits for completion and returns stdout/stderr " +
     "plus exit code / abort status; background=true returns a process id immediately without blocking (good for starting a service or a long task) - " +
     "you'll be automatically notified when it finishes, so don't poll; go do something else and the result arrives at the next turn boundary. " +
-    "Use BashOutput to check intermediate output (progress/errors), KillShell to stop it. Don't both wait in foreground and also start the same command in background. " +
+    "Use JobOutput to check intermediate output (progress/errors), JobStop to stop it. Don't both wait in foreground and also start the same command in background. " +
     "A background=true process is genuinely independent of DAO's own process lifetime — it does NOT vanish just because this call returns. Only reach for it when " +
-    "something actually needs to keep running (a service, a long task) — not for commands that will finish quickly anyway. Remember to KillShell it once it's " +
+    "something actually needs to keep running (a service, a long task) — not for commands that will finish quickly anyway. Remember to JobStop it once it's " +
     "no longer needed, unless the task itself requires the service to keep running (e.g. a task asking you to 'start and keep it running in the background' — leave " +
     "that one up, don't kill it). " +
     "Foreground has no timeout mechanism at all - the command runs until it exits. Whether this tool is the right way to wait for something is your call: " +
     "a command you expect to be long should go to background (auto-notifies on completion) rather than tying up the foreground on the assumption something " +
     "will cut it off. Abort (ESC, interactive sessions only) kills the entire process group (not just the shell — child processes spawned by the command too) " +
-    "— but KillShell only stops processes already in the background (background=true or converted via Ctrl+B); it can't rescue a call that's currently " +
-    "blocking in the foreground, so don't count on \"KillShell it if it's taking too long\" as a fallback — a wrong foreground call runs to completion, full stop. " +
+    "— but JobStop only stops processes already in the background (background=true or converted via Ctrl+B); it can't rescue a call that's currently " +
+    "blocking in the foreground, so don't count on \"JobStop it if it's taking too long\" as a fallback — a wrong foreground call runs to completion, full stop. " +
     "Output is capped at 10MB in memory; past that it's truncated with a hint to use a more precise " +
     "command or redirect to a file and inspect that instead — don't expect a raw multi-MB output to come back intact.\n" +
     "Long-running command strategy: before executing, judge whether the command may take over 180 seconds (npm install, build, test suite, " +
-    "large data processing, etc.). If so, prefer background execution - not just \"start it in background\", but: after doing other work, " +
-    "the main session calls TaskWait alone when no independent work remains. Use BashOutput for specific investigations; if you spot " +
-    "anomalies (repeated errors, long silence, diverging from expectation) use KillShell to terminate. For commands " +
+    "large data processing, etc.). If so, prefer background execution - not just \"start it in background\", but: finish whatever does not depend on the result, give a one-line status, then end your turn; " +
+    "results arrive as a new message. Use JobOutput for specific investigations; if you spot " +
+    "anomalies (repeated errors, long silence, diverging from expectation) use JobStop to terminate. For commands " +
     "with no progress output but decomposable, break into smaller steps. If neither works, run foreground and let it finish naturally — reaching this " +
     "branch means you've already concluded it will exit on its own, not that you're betting on a number. " +
     "For continuous-attention scenarios (like waiting for an ERROR line to appear) consider the Monitor tool, which pushes output to you " +
-    "proactively; use BashOutput for concrete investigations and TaskWait for waiting.\n" +
+    "proactively; use JobOutput for concrete investigations; no explicit waiting is needed.\n" +
     "Use Grep for content search, Glob for filename/path search, Read for reading files — do not shell out to grep/rg/find/cat/head/tail; the dedicated " +
     "tools have guardrails (size limits, binary detection) and skip approval. Likewise, don't write inline python3 -c scripts to reimplement grep for " +
     "simple text/log search — the Grep tool gets there in one shot. For logic Grep genuinely can't do (JSON/structured parsing), prefer Write-ing a helper " +
@@ -329,6 +331,7 @@ export const execShellTool = defineTool({
     "(without extra parameters) is often the optimal strategy chosen by its designers; confirm you understand the default behavior and parameter meanings before adding any.\n" +
     "Example: john hash.txt with no parameters tries single -> wordlist -> incremental (in probability order from high to low), covering the widest space; " +
     "adding --wordlist=password.lst skips single and incremental, narrowing the search to only dictionary words.\n" +
+    "For a long-running service the task asks you to keep running (dev server, database), use background=true + service=true: the session and one-shot runs won't wait for it to end; probe readiness before reporting it available. Don't set service for builds or tests that finish; their results arrive automatically.\n" +
     "Optional: description (semantic description of the command, for audit logs); dangerouslyDisableSandbox (set true to bypass DAO_SANDBOX, only when sandbox causes failure, forces approval).",
   capability: "exec",
   approval: "required",
@@ -336,6 +339,7 @@ export const execShellTool = defineTool({
     command: z.string().describe("要执行的 shell 命令"),
     description: z.string().optional().describe("命令的语义描述(用于审计日志,如 'List files in current directory')"),
     background: z.boolean().optional().describe("是否后台运行(长任务/服务)"),
+    service: z.boolean().optional().describe("仅 background=true 时使用:这是要求保持运行的常驻服务(开发服务器、数据库等),会话不等它结束;有限任务(构建、测试)不要设"),
     dangerouslyDisableSandbox: z.boolean().optional().describe("设为 true 绕过沙箱(DAO_SANDBOX=1 时生效);仅在确认沙箱导致命令失败时使用,会强制审批"),
   }),
   // 参数级自检(只能收紧):隐藏 Unicode、绕过沙箱 → 强制确认。灾难命令由 permissions/hardline.ts 统一判定。
@@ -360,19 +364,22 @@ export const execShellTool = defineTool({
       const seconds = parseFloat(sleepMatch[1]!);
       if (seconds >= 2) {
         return `不要用 sleep 阻塞等待。后台 shell(background=true)和后台子代理完成时会自动通知你--` +
-          `先做独立工作,无独立工作时主会话单独调用 TaskWait。\n` +
+          `把不依赖结果的事做完,一句话说明状态后结束回合,结果会作为新消息送达。\n` +
           `如果你确实需要等待(如等端口可用、等容器启动),用 Bash 的 background 参数起后台命令,` +
-          `主会话用 TaskWait 等待此后台 id,无需重复查询。\n` +
+          `然后结束回合,完成后会自动唤醒你,无需重复查询。\n` +
           `你刚才的命令等了 ${seconds} 秒--这段时间整个 dao 会话被完全阻塞,无法响应用户输入。`;
       }
     }
+    if (args.service && !args.background) return "service=true 只能和 background=true 一起用(常驻服务要在后台跑)。命令未执行。";
     if (args.background) {
       // 后台命令一定会真正执行,备份放在这里(不像下面 foreground 分支,还有可能被
       // python-inline 小文件拦截提前返回、命令根本没跑,那种情况不该白白备份一次)。
       const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
       ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行——不判定是否针对某个具体文件,任何一次执行都算已有反馈
-      const id = await processManager.startManaged(args.command, (ctx.cwd ?? ctx.workspaceRoot));
-      const started = `已在后台启动(id=${id})。进程完成后会自动通知你--先做其他独立工作,无独立工作时主会话单独调用 TaskWait 等待此 id。BashOutput 仅用于具体进度查询。`;
+      const id = await processManager.startManaged(args.command, (ctx.cwd ?? ctx.workspaceRoot), { service: args.service });
+      const started = args.service
+        ? `已在后台启动常驻服务(id=${id}),会话不会等它结束。报告服务可用前先实际探测就绪(如 curl 端口、看日志里的就绪行);不再需要时用 JobStop ${id} 停止。`
+        : `已在后台启动(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`;
       return dbBackupNotice ? `${dbBackupNotice}\n${started}` : started;
     }
     const isPythonInline = PYTHON_INLINE_RE.test(args.command);
@@ -391,7 +398,11 @@ export const execShellTool = defineTool({
     // 不依赖模型记不记得先备份;备份本身不阻塞、不影响命令是否执行,只是多一份磁盘拷贝。
     const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
     ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行(即便报错/中断)——不判定是否针对某个具体文件,任何一次执行都算已有反馈
-    const r = await runForeground(args.command, (ctx.cwd ?? ctx.workspaceRoot), ctx.signal, args.dangerouslyDisableSandbox, ctx.headless, ctx.foregroundRegistry);
+    // 主代理在前台写"循环 + sleep"等后台任务:任一后台任务完成就提前结束这条轮询(子代理不适用)。
+    const watcher = !ctx.subagentDepth && isPollingLoop(args.command) ? watchBackgroundCompletion(ctx, ctx.signal) : undefined;
+    const r = await runForeground(args.command, (ctx.cwd ?? ctx.workspaceRoot), watcher?.signal ?? ctx.signal, args.dangerouslyDisableSandbox, ctx.headless, ctx.foregroundRegistry);
+    const finishedBy = watcher?.finishedBy();
+    watcher?.dispose();
     if (r.converted) return r.stdout; // Ctrl+B 转后台:干净返回,不走下面 exit code/运行时长的拼接
     if (ctx.headless && ctx.todoWriteRequired && matchesCrashSignature(r.stdout + r.stderr, r.code)) {
       ctx.todoWriteRequired.done = false; // 崩溃是会改变计划的新信息,重新武装"下一步先过TodoWrite"这道 gate
@@ -400,7 +411,9 @@ export const execShellTool = defineTool({
     if (dbBackupNotice) parts.push(dbBackupNotice);
     if (r.stdout.trim()) parts.push(r.stdout.trimEnd());
     if (r.stderr.trim()) parts.push(`[stderr]\n${r.stderr.trimEnd()}`);
-    parts.push(r.aborted ? `[已中断,运行 ${Math.round(r.elapsedMs / 1000)}s]` : `[exit ${r.code},运行 ${Math.round(r.elapsedMs / 1000)}s]`);
+    parts.push(finishedBy
+      ? `[轮询已提前结束,运行 ${Math.round(r.elapsedMs / 1000)}s] 后台任务「${finishedBy}」已完成,结果会作为新消息送达。不要用循环等待后台任务,结束回合即可。`
+      : r.aborted ? `[已中断,运行 ${Math.round(r.elapsedMs / 1000)}s]` : `[exit ${r.code},运行 ${Math.round(r.elapsedMs / 1000)}s]`);
     if (isPythonInline && pythonInlineStreak >= 3 && !pythonInlineNudged) {
       pythonInlineNudged = true;
       parts.push(

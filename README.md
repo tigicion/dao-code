@@ -77,7 +77,7 @@ When you correct it, state a preference, or explain context the code doesn't sho
 
 ### 🪢 Long-task robustness
 
-Session log + crash recovery (`dao -c`); **shadow-git checkpoints** (`/restore` `/rewind`, a separate snapshot that never touches your `.git`); todo list survives compaction to prevent goal drift; Definition-of-Done verification (`/dod` + `verify_done`); stuck detection with a circuit breaker; parallel / background / worktree-isolated subagents with two-way child↔parent messaging; `--goal` autonomous long-task mode.
+Session log + crash recovery (`dao -c`); **shadow-git checkpoints** (`/restore` `/rewind`, a separate snapshot that never touches your `.git`); todo list survives compaction to prevent goal drift; Definition-of-Done verification (`/dod` + `verify_done`); stuck detection with a circuit breaker; background subagents (always async; results arrive as a new message, inspect/stop via `JobOutput`/`JobStop`); `--goal` autonomous long-task mode.
 
 ### 🎐 A Taoist-aesthetic terminal experience
 
@@ -124,7 +124,7 @@ npm install && npm run build && npm link   # then dao is global
    dao                # installed (binary / global); or npx dao-code
    ```
 
-   On first run with no key detected, it walks you through pasting one and saves it to `~/.dao/config.json` (auto-read next time — no env setup needed).
+   Choose your provider and paste your API key. Dao names the account and looks up models. It stores the key in the system keychain when available and otherwise in your user configuration. For a custom gateway, enter its API URL and confirm a model. Use `/account` to add or switch accounts later.
 
 3. Or use headless one-shot with a key:
 
@@ -139,7 +139,7 @@ Common slash commands (full list via `/help`):
 | Command | Effect |
 |---|---|
 | `/init` | Scan the repo and generate `DAO.md` (project overview/conventions, auto-loaded in future sessions) |
-| `/model [id]` | Switch model (no arg toggles `deepseek-v4-pro` / `deepseek-flash`) |
+| `/model [id]` | Refresh the current account’s model list. For plans without a listing API, Dao tries a public plan catalog. Offline, it shows local choices. You can also enter a provider model ID. |
 | `/mode [x]` | Permission mode `default` / `yolo` (also **Shift+Tab** to toggle) |
 | `/plan` | Quick toggle plan (read-only + propose) / normal |
 | `/goal <objective>` | Autonomous long-task mode (auto-approve + keep going; large tasks auto-staged) |
@@ -204,7 +204,7 @@ Built for long tasks that "run autonomously for a long time without drifting, ar
 - **Definition-of-Done verification**: `/dod <command>` (or `DAO_VERIFY_CMD`) sets an executable acceptance command; `verify_done` runs it — only success (exit 0) counts as done; if unset, the model self-judges from evidence.
 - **Stuck detection + circuit breaker**: repeating the same tool call / hitting the same error past a threshold → first a nudge to change approach, then a stop, so it doesn't spin and burn budget (`src/agent/stuck.ts`).
 - **Large output spilled to disk**: when tool output exceeds a threshold it's spilled in full to `.dao/spill/`; the context keeps only a truncation + pointer, fetched back on demand via `read_file`.
-- **Parallel / background subagents + notification queue**: pass `tasks[]` to run in parallel, or `background:true` to run in the background (returns immediately, doesn't block the main loop); on completion the result is auto-injected as a `<task-notification>` to continue (`src/agent/tasks.ts`).
+- **Background subagents + event wake-up**: `Agent` always runs the subagent in the background (call it several times in one message to parallelize; at most 10 run at once, the rest queue). The main agent finishes what doesn't depend on the result and ends its turn; when a subagent or background shell finishes, the result is injected as a new message and a new turn starts automatically — interactive and headless alike (`src/agent/session_scheduler.ts`).
 - **Long-task autonomous mode**: `dao --goal` (legacy `--task` / `--coordinator` still accepted) or `/goal <objective>` at runtime — auto-approve + autonomous continuous progress + higher turn cap; large tasks auto-stage (parallel research → synthesize → implement → `verify_done`), asking you only when truly stuck.
 
 ---
@@ -223,7 +223,7 @@ Built for long tasks that "run autonomously for a long time without drifting, ar
 - **Skills (ready-to-use skills)**: `.dao/skills/<name>/SKILL.md`. Progressive disclosure: startup lists only name+description; the model loads the body on demand via the `skill` tool.
 - **Hooks (lifecycle hooks)**: `.dao/hooks.json`. PreToolUse (can block) / PostToolUse (e.g. auto-format) / UserPromptSubmit (inject context / block) / SessionStart / End.
 - **MCP**: `.dao/mcp.json`. Connects to stdio MCP servers; tools auto-register as `mcp__<server>__<tool>`.
-- **Subagent orchestration**: parallel `tasks[]`, async `background:true`, `isolate:true` git-worktree isolation, `task_send` to append instructions to a running task, foreground timeout auto-converts to background, transcripts spilled to `.dao/subagents/`.
+- **Subagent types**: built-in `general-purpose` (all tools) and `explore` (read-only); custom types via `.dao/agents/*.md`. Subagents cannot nest, ask the user, or manage background jobs; a subagent interrupted by a restart settles as failed.
 - **Steering**: type during a running turn; Enter queues it, processed automatically once the current turn ends.
 
 > Compatible with Claude Code: `settings.json`, `SKILL.md`, `hooks.json`, and `mcp.json` use the same formats as CC (tool names auto-map, e.g. `Bash↔exec_shell`), so existing CC configs/skills work as-is.
@@ -239,14 +239,14 @@ Registry in `src/index.ts`, implementations in `src/tools/`.
 | `write_file` | Create or wholesale-rewrite a file (must have read it before overwriting) |
 | `edit_file` / `multi_edit` | Exact string replacement (single / many at once) |
 | `notebook_edit` | Edit Jupyter notebook cells |
-| `exec_shell` (+`_poll`/`_kill`) | Run shell; foreground/background (`background=true`), read output, terminate |
+| `exec_shell` | Run shell; foreground/background (`background=true`) |
 | `grep_files` / `file_search` | Search by content regex / by filename glob |
 | `ask_user` | Ask the user one clarifying question and wait |
 | `fetch_url` / `web_search` | Fetch web page as text / DuckDuckGo web search |
 | `todo_write` | Maintain a single-level task list (whole-table replace) |
 | `verify_done` | Run the DoD acceptance command to decide if the task is complete |
 | `skill` / `skill_install` | Load a skill body / install an external skill |
-| `agent` / `task_send` / `message_parent` | Dispatch a subagent / append to a running one / child→parent reply |
+| `Agent` / `JobOutput` / `JobStop` | Dispatch a background subagent / inspect background jobs (subagents, shells, monitors) / stop one |
 | `schedule` | Create an OS crontab scheduled task |
 
 ---
@@ -300,7 +300,7 @@ The remaining failures are triaged into named root-cause categories (real engine
 | `DAO_THEME` | Force terminal background `light` / `dark` | detected from `COLORFGBG` / OSC 11, else `dark` |
 | `DAO_REASONING_EFFORT` | Reasoning effort | `max` |
 | `DAO_MAX_TURNS` | Max model iterations per main-session turn | Unlimited |
-| `DAO_SUBAGENT_MAX_TURNS` | Max subagent model iterations (positive integer; call override > agent definition `maxTurns` > environment) | `500` |
+| `DAO_SUBAGENT_MAX_TURNS` | Max subagent model iterations (positive integer; call override > environment) | `500` |
 | `DAO_EXPLORE_MODEL` | Explore model; use an exact gateway-supported ID, or inherit the current main model | `inherit` |
 | `DAO_AUTO_APPROVE` | Skip all approvals (**sandbox/eval only**) | off |
 | `DAO_REFOCUS_EVERY` | Refocuser: re-check direction every N turns on long tasks (`0`=off; only in `--goal` long-task mode) | `3` |

@@ -86,11 +86,11 @@ describe("t / setLang", () => {
   it("斜杠命令描述 cmd.* 抽样 zh/en", () => {
     setLang("zh");
     expect(t("cmd.tasks")).toBe("查看后台任务");
-    expect(t("cmd.model")).toBe("切换模型(Pro/Flash)");
+    expect(t("cmd.model")).toBe("查看并切换当前账户的模型");
     expect(t("cmd.help")).toBe("查看帮助");
     setLang("en");
     expect(t("cmd.tasks")).toBe("Show background tasks");
-    expect(t("cmd.model")).toBe("Switch model (Pro/Flash)");
+    expect(t("cmd.model")).toBe("View and switch models for this account");
     expect(t("cmd.help")).toBe("Show help");
   });
 });

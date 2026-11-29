@@ -55,6 +55,31 @@ describe("processManager", () => {
     expect(r.status).toBe("exited");
   });
 
+  it("切换会话后不列出、不能查询或误停上一会话的后台进程(含 Ctrl+B 转入后台的)", async () => {
+    processManager.setSession("session-a");
+    const started = processManager.start("sleep 5", workDir);
+    const child = spawn("sleep", ["5"], { detached: true });
+    const adopted = processManager.adopt(child, "sleep 5 (ctrl+b)", workDir, { stdout: "", stderr: "" });
+    expect(processManager.list().map((p) => p.id)).toEqual(expect.arrayContaining([started, adopted]));
+    processManager.setSession("session-b");
+    expect(processManager.list()).toEqual([]);
+    expect(processManager.runningCount()).toBe(0);
+    expect(() => processManager.poll(adopted)).toThrow(/未知后台进程/);
+    expect(() => processManager.kill(adopted)).toThrow(/未知后台进程/);
+    processManager.setSession("session-a");
+    expect(processManager.poll(adopted).status).toBe("running");
+    processManager.setSession(undefined);
+  });
+  it("拦截 SIGTERM 的进程在宽限期后被 SIGKILL,以 canceled 结算", async () => {
+    processManager.killGraceMs = 300;
+    try {
+      const id = processManager.start("trap '' TERM; while true; do sleep 0.1; done", workDir);
+      await new Promise((r) => setTimeout(r, 200));
+      processManager.kill(id);
+      const r = await waitExited(id, 5000);
+      expect(r.signal).toBe("SIGKILL");
+    } finally { processManager.killGraceMs = 5000; }
+  });
   it("throws on unknown id", () => {
     expect(() => processManager.poll("proc-999")).toThrow(/未知后台进程/);
     expect(() => processManager.kill("proc-999")).toThrow(/未知后台进程/);
@@ -109,34 +134,30 @@ describe("processManager", () => {
     try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} }
   });
 
-  // ── 后台 shell 完成通知 ──
+  // ── 后台 shell 终态事件(经调度器送达模型) ──
 
-  it("进程退出时自动入队完成通知", async () => {
+  function terminalEvents() {
+    const events: { type: string; taskId: string; result?: string }[] = [];
+    const off = processManager.subscribe((e) => { if (["completed", "failed", "canceled"].includes(e.type)) events.push({ type: e.type, taskId: e.snapshot.taskId, result: e.snapshot.result }); });
+    return { events, off };
+  }
+
+  it("进程退出时发布一次完成事件", async () => {
+    const t = terminalEvents();
     const id = processManager.start("echo done", workDir);
     await waitExited(id);
-    const notes = processManager.drainNotifications();
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain("<task-notification>");
-    expect(notes[0]).toContain(`<task-id>${id}</task-id>`);
-    expect(notes[0]).toContain("completed");
-    expect(notes[0]).toContain("exit code 0");
+    expect(t.events).toEqual([expect.objectContaining({ type: "completed", taskId: id })]);
+    expect(t.events[0]!.result).toContain("exit=0");
+    t.off();
   });
 
   it("非零退出码标记为 failed", async () => {
+    const t = terminalEvents();
     const id = processManager.start("exit 3", workDir);
     await waitExited(id);
-    const notes = processManager.drainNotifications();
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain("failed");
-    expect(notes[0]).toContain("exit code 3");
-  });
-
-  it("drainNotifications 后清空(不重复投递)", async () => {
-    const id = processManager.start("echo once", workDir);
-    await waitExited(id);
-    expect(processManager.drainNotifications()).toHaveLength(1);
-    expect(processManager.drainNotifications()).toHaveLength(0);
-    expect(processManager.hasShellNotifications()).toBe(false);
+    expect(t.events.map((e) => e.type)).toEqual(["failed"]);
+    expect(t.events[0]!.result).toContain("exit=3");
+    t.off();
   });
 
   it("进程退出时触发 onChange 回调", async () => {
@@ -149,39 +170,14 @@ describe("processManager", () => {
     processManager.onChange(() => {}); // 清除回调
   });
 
-  it("kill 导致的退出也入队通知", async () => {
+  it("kill 导致的退出以 canceled 结算,只发布一次", async () => {
+    const t = terminalEvents();
     const id = processManager.start("sleep 30", workDir);
     processManager.kill(id);
     await waitExited(id);
-    const notes = processManager.drainNotifications();
-    expect(notes).toHaveLength(1);
-    // kill 发 SIGTERM,退出码非 0 -> failed
-    expect(notes[0]).toContain("failed");
-  });
-
-  it("hasShellNotifications 在有通知时返回 true", async () => {
-    expect(processManager.hasShellNotifications()).toBe(false);
-    const id = processManager.start("echo check", workDir);
-    await waitExited(id);
-    expect(processManager.hasShellNotifications()).toBe(true);
-    processManager.drainNotifications();
-    expect(processManager.hasShellNotifications()).toBe(false);
-  });
-
-  // 回归测试:reset() 后,上一个会话残留进程的 exit 事件不应往新 notifications 数组里 push。
-  // 此前 exit 回调里不检查 this.procs.has(id),reset() clear procs + 赋值新 notifications 数组后,
-  // 延迟触发的 exit 事件会往新数组里 push 不该存在的通知,污染下一轮。
-  it("reset() 后延迟触发的 exit 事件不污染新 notifications 数组", async () => {
-    const id = processManager.start("echo pollute-test", workDir);
-    await waitExited(id);
-    processManager.drainNotifications(); // 清掉正常通知
-    expect(processManager.hasShellNotifications()).toBe(false);
-    // reset 后 exit 回调如果延迟触发,不应往新数组 push
-    processManager.reset();
-    // 给 exit 事件一点时间在事件循环里传播
-    await new Promise((r) => setTimeout(r, 100));
-    expect(processManager.hasShellNotifications()).toBe(false);
-    expect(processManager.drainNotifications()).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.events.map((e) => e.type)).toEqual(["canceled"]);
+    t.off();
   });
 
   // ── adopt():接管已在跑的前台子进程(Ctrl+B 转后台用) ──
