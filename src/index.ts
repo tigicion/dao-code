@@ -2127,7 +2127,7 @@ async function main() {
           sessionId: store.id,
         }),
         cycleMode: () => {
-          // Shift+Tab 两档切换:默认 ↔ 全权放行(yolo)。
+          // Shift+Tab 两档切换:默认 ↔ 免审批(yolo)。
           yolo = !yolo;
           session.mode = "normal";
           const next: PermissionMode = getMode();
