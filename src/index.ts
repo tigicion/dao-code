@@ -782,6 +782,8 @@ async function main() {
   // 快字段(顶层目录/内存)同步瞬时,直接拼进不可变 system prompt。慢字段(工具链/git/网络)
   // 不再同步 await——见下方 envNoticeQueue,避免网络探测拖慢 Ink 挂载(index.ts 里的 runInkApp)。
   const envSnapshot = formatFastEnvFields(probeTopLevelDir(workspaceRoot), probeMemory(), lang === "en");
+  // 项目指令原文(DAO.md/AGENTS.md/CLAUDE.md + 用户级):主系统提示词与子代理共用;--no-project-instructions / --eval 跳过。
+  const projectInstructionsText = noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot);
   const systemPrompt =
     buildSystemPrompt({
       modelId: cfg.model,
@@ -793,7 +795,7 @@ async function main() {
       platform: process.platform,
       envSnapshot,
       // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
-      projectInstructions: noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot), // DAO.md/AGENTS.md/CLAUDE.md + 用户级
+      projectInstructions: projectInstructionsText,
       lang,
       reflectChallengerEnabled: reflectChallengerFlag,
       interactive: interactiveSession,
@@ -1142,7 +1144,7 @@ async function main() {
     ...params,
     toolUseContext: { ...ctx, sessionModel: session.model },
     availableTools: registry,
-    projectInstructions: systemPrompt, // CLAUDE.md/DAO.md/gitStatus 等;omitClaudeMd 的 agent(explore)自己会跳过
+    projectInstructions: projectInstructionsText, // 只带项目指令,不继承主代理整份系统提示词;explore(omitClaudeMd)不拼
     config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
     streamChat,
     executeToolCalls,

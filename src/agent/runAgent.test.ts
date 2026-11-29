@@ -160,6 +160,25 @@ describe("runAgent 阶段接线", () => {
     expect(sysText).toContain("我是通用子代理");
   });
 
+  it("子代理系统提示词 = 角色提示词在前 + 独立的项目指令段 + 环境信息(不再拼主代理整份系统提示词)", async () => {
+    let sysText = "";
+    const params = baseParams({
+      agentDef: { agentType: "general-purpose", whenToUse: "", source: "built-in", getSystemPrompt: () => "我是通用子代理" } as BuiltInAgentDef,
+      projectInstructions: "### CLAUDE.md @ .\n用 TypeScript",
+      runTurn: async (deps) => {
+        sysText = String(deps.session.messages[0]!.content);
+        deps.session.messages.push({ role: "assistant", content: "done" });
+      },
+    });
+    await drain(runAgent(params));
+    expect(sysText.startsWith("我是通用子代理")).toBe(true);
+    const proj = sysText.indexOf("# 项目指令(CLAUDE.md / DAO.md 等)\n### CLAUDE.md @ .\n用 TypeScript");
+    const env = sysText.indexOf("# 环境信息");
+    expect(proj).toBeGreaterThan(0);
+    expect(env).toBeGreaterThan(proj);
+    expect(sysText).not.toContain("# 你的专用角色");
+  });
+
   it("agentDef.omitClaudeMd=true 时不拼 projectInstructions(explore 省 token,只留自己的角色 prompt)", async () => {
     let capturedMessages: ChatMessage[] | undefined;
     const params = baseParams({

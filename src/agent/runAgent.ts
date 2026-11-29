@@ -39,8 +39,8 @@ export interface RunAgentParams {
   worktreePath?: string;
   /** 任务描述(持久化用) */
   description?: string;
-  /** 父会话的完整项目指令(CLAUDE.md/DAO.md/gitStatus 等已组装好的 system prompt);
-   *  agentDef.omitClaudeMd!==true 时拼进子代理 system prompt,省 token 的一次性 agent(explore/plan)不拼。 */
+  /** 项目指令原文(CLAUDE.md/DAO.md/AGENTS.md + 用户级),不是主代理的整份系统提示词;
+   *  agentDef.omitClaudeMd!==true 时作为独立段落拼进子代理 system prompt(explore 不拼)。 */
   projectInstructions?: string;
   /** 每条消息回调(活性检测用) */
   onQueryProgress?: () => void;
@@ -156,13 +156,12 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
 
   // ---- 阶段 2:上下文构建 ----
 
-  // system prompt:内置 agent 闭包 > 自定义 agent frontmatter content。
-  // 除非 agentDef.omitClaudeMd(explore/plan 省 token),否则拼上父级 projectInstructions——
-  // 不拼的话子代理完全拿不到 CLAUDE.md/DAO.md/gitStatus 等项目上下文,只剩自己的角色 prompt。
+  // system prompt = 角色提示词(内置闭包 / 自定义 .md 正文)+ 项目指令段(explore 省略)+ 环境信息(下方)。
+  // 不继承主代理的整份系统提示词:那里面的派子代理、后台等待等指引对子代理无用甚至冲突。
   const own = agentDef.source === "built-in" ? agentDef.getSystemPrompt({ toolUseContext }) : agentDef.getSystemPrompt();
   let agentSystemPrompt = agentDef.omitClaudeMd || !projectInstructions
     ? own
-    : `${projectInstructions}\n\n# 你的专用角色(${agentDef.agentType})\n${own}`;
+    : `${own}\n\n# 项目指令(CLAUDE.md / DAO.md 等)\n${projectInstructions}`;
 
   // 环境信息追加(参考 enhanceSystemPromptWithEnvDetails):子代理需要知道 cwd/platform/工具列表,
   // 否则它不知道自己在哪个目录、用什么命令。
