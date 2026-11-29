@@ -1729,7 +1729,7 @@ describe('App shared scheduler', () => {
       expect(tabAttention.mark).toHaveBeenCalledTimes(2);
     } finally { ui.unmount(); scheduler.close(); }
   });
-  it.each(['/cost', '/tasks', '/status', '/theme'])('%s preserves background waiting and automatic completion', async (command) => {
+  it.each(['/cost', '/tasks', '/status', '/theme', '/mode', '/no-such-command'])('%s preserves background waiting and automatic completion', async (command) => {
     setLang('zh');
     const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
     const { SessionScheduler } = await import('../../agent/session_scheduler.js');
@@ -1747,6 +1747,32 @@ describe('App shared scheduler', () => {
       if (command !== '/theme') expect(runCommand).toHaveBeenCalledWith(command);
       task.finish(); await scheduler.finished(); expect(runs).toBe(2); expect(runtime.events()).toEqual([]);
     } finally { ui.unmount(); scheduler.close(); }
+  });
+
+  it('真实调度器:运行中回车追加后按 Esc 只取消排队输入,当前回合继续', async () => {
+    setLang('zh');
+    const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
+    const { SessionScheduler } = await import('../../agent/session_scheduler.js');
+    const { Session } = await import('../../session/session.js');
+    const { deferred } = await import('../../agent/background_test_helpers.js');
+    const runtime = new BackgroundRuntime(); const session = new Session('', 'm'); const gate = deferred<void>(); let runs = 0;
+    const user = vi.fn(async (text: string | unknown) => { session.addUser(text as string); });
+    const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user,
+      run: async (_signal, boundary) => { runs++; await gate.promise; await boundary(); return { kind: 'completed' }; } });
+    const ui = render(<App {...makeDeps({ scheduler })} />);
+    try {
+      await delay(); scheduler.submit('start'); await delay();
+      expect(scheduler.status().state).toBe('running');
+      ui.stdin.write('补充要求'); await delay(); ui.stdin.write('\r'); await delay();
+      expect(scheduler.queuedCount()).toBe(1);
+      ui.stdin.write('\x1b'); await delay();
+      expect(scheduler.queuedCount()).toBe(0);
+      expect(scheduler.status().state).toBe('running');
+      expect(ui.lastFrame()).toContain('已取消排队中的补充输入');
+      gate.resolve(); await scheduler.finished();
+      expect(runs).toBe(1); expect(user.mock.calls.map((c) => c[0])).toEqual(['start']);
+      expect(scheduler.status().state).toBe('idle');
+    } finally { gate.resolve(); ui.unmount(); scheduler.close(); }
   });
 
   it('renders waiting, Esc pauses automatic wakeup, new user input resumes', async () => {

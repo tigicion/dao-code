@@ -90,6 +90,19 @@ describe('SessionScheduler', () => {
     expect(session.messages.at(-1)?.content).toContain('a-1 result');
     expect(scheduler.status().state).toBe('waiting'); scheduler.close();
   });
+  it('取消排队输入不打断当前回合,被取消的输入不会进入模型请求', async () => {
+    const gate = deferred<void>(); let boundary: ((mode?: 'peek') => Promise<boolean>) | undefined;
+    const run = vi.fn<SchedulerDeps['run']>(async (_signal, b) => { boundary = b; await gate.promise; await b(); return { kind: 'completed' }; });
+    const { scheduler, user } = setup(run);
+    scheduler.submit('start'); await tick();
+    scheduler.submit('补充一'); scheduler.submit('补充二');
+    expect(scheduler.queuedCount()).toBe(2);
+    expect(scheduler.cancelQueued()).toBe(2); expect(scheduler.queuedCount()).toBe(0);
+    gate.resolve(); await scheduler.finished();
+    expect(boundary).toBeDefined(); expect(run).toHaveBeenCalledTimes(1);
+    expect(user.mock.calls.map((c) => c[0])).toEqual(['start']);
+    expect(scheduler.status().state).toBe('idle'); scheduler.close();
+  });
   it('submit during interrupted run waits for it to stop, then starts one new run', async () => {
     const gate = deferred<void>(); const run = vi.fn<SchedulerDeps['run']>()
       .mockImplementationOnce(async () => { await gate.promise; return { kind: 'interrupted', reason: 'user' }; })

@@ -1090,7 +1090,7 @@ export function App(deps: AppDeps) {
     if (key.escape && (busy || schedulerStatus?.state === "waiting")) {
       // 有还没被消费的排队输入:先只取消这些排队输入,不打断正在跑的回合——第二次 ESC 才真正中断。
       // 取消的内容不回填输入框(和下面"中断当前回合"的回填语义不一样,避免和用户当前草稿混在一起)。
-      if (queued.length > 0) {
+      if ((deps.scheduler?.cancelQueued() ?? 0) > 0 || queued.length > 0) {
         deps.drainSteering?.();
         setQueued([]);
         pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.steeringCancelled") });

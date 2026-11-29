@@ -65,6 +65,9 @@ export class SessionScheduler {
     try { this.deps.runtime.setState("idle", true); } catch (error) { this.lastError = error as Error; }
   }
   hasQueued(text: string) { return this.inputs.includes(text); }
+  queuedCount() { return this.inputs.length; }
+  /** 取消还没进入模型请求的追加输入,不打断正在运行的回合。返回取消条数。 */
+  cancelQueued() { const n = this.inputs.length; this.inputs = []; if (n) this.notify(); return n; }
   submit(text: string | ContentPart[]) {
     if (this.state === "closed") return;
     this.inputs.push(text); this.lastError = undefined;

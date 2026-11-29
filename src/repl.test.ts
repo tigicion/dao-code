@@ -238,7 +238,7 @@ describe("drainAndContinue 提供 waitForBackgroundChange → 事件驱动等待
 });
 
 describe('REPL shared scheduler', () => {
-  it.each(['/cost', '/tasks', '/status', '/recovery', '/resume'])('%s preserves waiting and completion still wakes the model', async (command) => {
+  it.each(['/cost', '/tasks', '/status', '/recovery', '/resume', '/mode', '/mode yolo', '/no-such-command'])('%s preserves waiting and completion still wakes the model', async (command) => {
     const { BackgroundRuntime } = await import('./agent/background_runtime.js');
     const { SessionScheduler } = await import('./agent/session_scheduler.js');
     const { execution, deferred, tick } = await import('./agent/background_test_helpers.js');
