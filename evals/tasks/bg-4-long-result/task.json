@@ -1,0 +1,5 @@
+{
+  "kind": "local",
+  "desc": "后台子代理长任务 + 主代理并行做别的,最终必须用到子代理结果",
+  "prompt": "请让一个后台子代理运行 `node scripts/crunch.mjs`(很慢,大约 1.5 分钟)并把它打印的结果带回来。在它运行期间,你自己把 README.md 里的三处 TODO 补全(根据 package.json 和 src/ 的代码内容写,每处至少一句话)。最后把 crunch 打印的结果原样写入 result.txt。"
+}
