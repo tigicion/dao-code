@@ -36,9 +36,9 @@ dao 默认开启的防护:
 
 可选(opt-in)加固:
 - **OS 沙箱**:`DAO_SANDBOX=1`(macOS Seatbelt / Linux bubblewrap),工作区可写、其余只读;`DAO_SANDBOX_NO_NET=1` 断网。
-- **系统钥匙串**:`DAO_USE_KEYCHAIN=1` 把 key 存进 Keychain/libsecret 而非明文。
+- **系统钥匙串**：macOS 和 Linux 默认优先使用 Keychain/libsecret。钥匙串不可用时，凭据保存在权限为 `0600` 的用户配置文件中。
 
 ## 使用建议
 - 在**可信工作目录**里运行;对不熟悉的仓库先 `dao trust` 前审视。
 - `auto`/`yolo` 自动放行更省事但风险更高——重要环境建议配合 `DAO_SANDBOX=1`。
-- API key 用环境变量或 `DAO_USE_KEYCHAIN=1`,避免明文 `~/.dao/config.json`。
+- 在终端用 `/account add` 的掩码输入框粘贴 API key。`/account` 会标出每个账户的密钥存储位置。

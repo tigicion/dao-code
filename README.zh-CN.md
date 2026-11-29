@@ -126,7 +126,7 @@ npm install && npm run build && npm link   # 之后可全局 dao
    dao                # 已安装(二进制/全局);或 npx dao-code
    ```
 
-   首次在终端运行且没检测到 key 时,会引导你粘贴,并存到 `~/.dao/config.json`(下次自动读,无需再配)。
+   首次选服务商，粘贴 API key 即可。DAO 自动命名账户并查询模型；密钥优先存入系统钥匙串，不可用时存入用户配置。自定义网关还需提供 API 地址，并确认要使用的模型。之后用 `/account` 添加或切换账户。
 
 3. 或用 headless 一次性模式传 key:
 
@@ -141,7 +141,7 @@ npm install && npm run build && npm link   # 之后可全局 dao
 | 命令 | 作用 |
 |---|---|
 | `/init` | 扫描本仓库生成 `DAO.md`(项目概览/约定,供以后会话自动加载) |
-| `/model [id]` | 切换模型(不带参数在 `deepseek-v4-pro` / `deepseek-flash` 间切换) |
+| `/model [id]` | 打开时刷新当前账户的模型列表。套餐不提供列表时尝试公开套餐目录，离线时显示本地备选。也可输入服务商提供的模型 ID。 |
 | `/mode [x]` | 权限模式 `default` / `yolo`(亦 **Shift+Tab** 切换) |
 | `/plan` | 快捷切换 plan(只读+提方案)/ normal |
 | `/goal <目标>` | 长任务自主模式(自动批准 + 连续推进,大任务自动分阶段) |

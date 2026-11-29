@@ -353,10 +353,10 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    expect(lastFrame()!).toContain("哪个 provider");
+    expect(lastFrame()!).toContain("选择服务商");
   });
 
-  it("/account 添加账户:provider 选择器(数字键选)→ key → name,provider 透传给 addAccount 且粘贴提示带上 provider 标签", async () => {
+  it("/account 添加账户:选择服务商后只需提交密钥,输入与转录均不显示密钥", async () => {
     let seenProvider: string | undefined;
     const { lastFrame, stdin } = render(
       <App {...makeDeps({
@@ -374,11 +374,13 @@ describe("App", () => {
     expect(lastFrame()!).toContain("千帆 token plan"); // 粘贴提示报出选中的 provider,不再写死 DeepSeek
     for (const ch of "qf-key") stdin.write(ch);
     await delay();
+    expect(lastFrame()).toContain("••••••");
+    expect(lastFrame()).not.toContain("qf-key");
     stdin.write("\r"); // 粘贴 key
     await delay();
-    stdin.write("\r"); // 起名(留空用默认)
-    await delay();
     expect(seenProvider).toBe("qianfan");
+    expect(lastFrame()).toContain("已添加");
+    expect(lastFrame()).not.toContain("qf-key");
   });
 
   it("/account 添加账户:↓↓ + ⏎ 选到 volcengine", async () => {
@@ -403,12 +405,10 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("\r");
-    await delay();
     expect(seenProvider).toBe("volcengine");
   });
 
-  it("/account 添加账户:↓↓↓ + ⏎ 选到 zhipu(排最后,custom 之前)", async () => {
+  it("/account 添加账户:↓↓↓ + ⏎ 选到 zhipu", async () => {
     let seenProvider: string | undefined;
     const { stdin } = render(
       <App {...makeDeps({
@@ -432,12 +432,10 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("\r");
-    await delay();
     expect(seenProvider).toBe("zhipu");
   });
 
-  it("/account 添加账户:选自定义网关 → baseUrl → token → 拉列表选 model → 起名,参数透传给 addAccount", async () => {
+  it("/account 添加自定义网关:输入地址和密钥,选完模型即连接", async () => {
     let seen: { key?: string; name?: string; provider?: string; baseUrl?: string; model?: string } = {};
     let fetchedWith: { baseUrl?: string; key?: string } = {};
     const { lastFrame, stdin } = render(
@@ -452,7 +450,7 @@ describe("App", () => {
     stdin.write("\r"); // 无账户,直接进添加
     await delay();
     expect(lastFrame()!).toContain("自定义网关"); // 选择器列出自定义网关项
-    stdin.write("5"); // 数字键选第 5 项:自定义网关(zhipu 加入后 custom 顺延)
+    stdin.write("6"); // 自定义网关
     await delay();
     for (const ch of "http://llm-gw.jd.local/v1") stdin.write(ch);
     await delay();
@@ -460,13 +458,12 @@ describe("App", () => {
     await delay();
     for (const ch of "gw-token") stdin.write(ch);
     await delay();
+    expect(lastFrame()).not.toContain("gw-token");
     stdin.write("\r"); // token → 触发拉列表
     await delay();
     expect(fetchedWith).toEqual({ baseUrl: "http://llm-gw.jd.local/v1", key: "gw-token" });
     expect(lastFrame()!).toContain("GLM-5.3-joybuilder"); // 模型列表选择器
     stdin.write("1"); // 选第 1 个模型
-    await delay();
-    stdin.write("\r"); // 起名(留空用默认)
     await delay();
     expect(seen).toEqual({ key: "gw-token", name: undefined, provider: "deepseek", baseUrl: "http://llm-gw.jd.local/v1", model: "GLM-5.3-joybuilder" });
   });
@@ -484,7 +481,7 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("5"); // 自定义网关(第 5 项)
+    stdin.write("6"); // 自定义网关
     await delay();
     for (const ch of "http://gw/v1") stdin.write(ch);
     await delay();
@@ -499,9 +496,42 @@ describe("App", () => {
     await delay();
     stdin.write("\r"); // model
     await delay();
-    stdin.write("\r"); // 起名
-    await delay();
     expect(seenModel).toBe("my-model");
+  });
+
+  it("/account add 直接打开保密引导,可用 Esc 取消 OpenAI 密钥输入", async () => {
+    const addAccount = vi.fn(async () => ({ ok: true, name: "openai" }));
+    const ui = render(<App {...makeDeps({ addAccount })} />);
+    ui.stdin.write("/account add"); await delay();
+    ui.stdin.write("\r"); await delay();
+    ui.stdin.write("5"); await delay();
+    expect(ui.lastFrame()).toContain("OpenAI");
+    ui.stdin.write("private-test-value"); await delay();
+    expect(ui.lastFrame()).not.toContain("private-test-value");
+    ui.stdin.write("\x1b"); await delay();
+    expect(addAccount).not.toHaveBeenCalled();
+    expect(ui.lastFrame()).toContain("已取消");
+  });
+
+  it("带密钥的旧账户命令不回显、不进历史,运行中仍交给命令处理", async () => {
+    let finish!: () => void;
+    const runCommand = vi.fn(() => ({ handled: true, output: "账户已处理" }));
+    const queueSteering = vi.fn();
+    const ui = render(<App {...makeDeps({
+      submit: () => new Promise<void>((resolve) => { finish = resolve; }),
+      runCommand, queueSteering,
+    })} />);
+    ui.stdin.write("work"); await delay();
+    ui.stdin.write("\r"); await delay();
+    const line = "/account add private-test-value openai work";
+    ui.stdin.write(line); await delay();
+    expect(ui.lastFrame()).not.toContain("private-test-value");
+    ui.stdin.write("\r"); await delay();
+    expect(queueSteering).not.toHaveBeenCalled();
+    expect(runCommand).toHaveBeenCalledWith(line);
+    finish(); await delay();
+    ui.stdin.write("\x1b[A"); await delay();
+    expect(ui.lastFrame()).toContain("work▎");
   });
 
   it("/account 添加账户:provider 选择器按 Esc → 取消,不调用 addAccount", async () => {
@@ -593,6 +623,46 @@ describe("App", () => {
     stdin.write("\x1b"); // Esc
     await delay();
     expect(called).toBe(false);
+  });
+
+  it("/model 每次打开时刷新,当前账户返回的空列表不会被旧模型替换", async () => {
+    const listAccountModels = vi.fn<NonNullable<AppDeps["listAccountModels"]>>()
+      .mockResolvedValueOnce({ source: "account", models: ["new-model"] })
+      .mockResolvedValueOnce({ source: "account", models: [] });
+    const runCommand = vi.fn(() => ({ handled: true }));
+    const ui = render(<App {...makeDeps({ listAccountModels, runCommand, listModels: () => [{ model: "outdated", active: false }] })} />);
+    const open = async () => { ui.stdin.write("/model"); await delay(); ui.stdin.write("\r"); await delay(); };
+    await open();
+    expect(ui.lastFrame()).toContain("new-model");
+    expect(ui.lastFrame()).not.toContain("outdated");
+    ui.stdin.write("\r"); await delay();
+    expect(runCommand).toHaveBeenLastCalledWith("/model new-model");
+    await open();
+    expect(listAccountModels).toHaveBeenCalledTimes(2);
+    expect(ui.lastFrame()).toContain("无可选模型");
+    expect(ui.lastFrame()).not.toContain("outdated");
+  });
+
+  it("/model 取消慢请求后,过期结果不会覆盖新打开的套餐目录或本地回退", async () => {
+    let finish!: (value: { source: "account"; models: string[] }) => void;
+    const listAccountModels = vi.fn<NonNullable<AppDeps["listAccountModels"]>>()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ source: "plan", models: ["plan-model"] })
+      .mockRejectedValueOnce(new Error("offline"));
+    const ui = render(<App {...makeDeps({ listAccountModels, listModels: () => [{ model: "fallback-model", active: true }] })} />);
+    const open = async () => { ui.stdin.write("/model"); await delay(); ui.stdin.write("\r"); await delay(); };
+    await open();
+    expect(ui.lastFrame()).toContain("正在获取");
+    ui.stdin.write("\x1b"); await delay();
+    await open();
+    finish({ source: "account", models: ["stale-model"] }); await delay();
+    expect(ui.lastFrame()).toContain("套餐模型目录");
+    expect(ui.lastFrame()).toContain("plan-model");
+    expect(ui.lastFrame()).not.toContain("stale-model");
+    ui.stdin.write("\x1b"); await delay();
+    await open();
+    expect(ui.lastFrame()).toContain("显示本地模型列表");
+    expect(ui.lastFrame()).toContain("fallback-model");
   });
 
   it("/skills 无参:默认只列第三方,⏎ 切换选中;按 t 显示内置", async () => {
@@ -1269,7 +1339,7 @@ describe("App", () => {
       />,
     );
     expect(lastFrame()).toContain("长任务");
-    expect(lastFrame()).toContain("全权放行"); // yolo 状态栏文案(中文名)
+    expect(lastFrame()).toContain("免审批"); // yolo 状态栏文案(中文名)
   });
 
   it("后台任务通知 → 自动作为新回合处理(注入结果)", async () => {
@@ -1381,7 +1451,7 @@ describe("App", () => {
     await delay();
     const f = lastFrame()!;
     expect(f).toContain("permission mode →");
-    expect(f).toContain("Full grant");
+    expect(f).toContain("No approval");
     expect(f).not.toContain("权限模式");
   });
 

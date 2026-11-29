@@ -18,6 +18,8 @@ import type { AppDeps, LiveState, StatusInfo, TranscriptItem } from "./types.js"
 import type { Provider } from "../../config/profiles.js";
 import type { ContentPart } from "../../client/types.js";
 import { supportsVision, VISION_MODEL_IDS } from "../../config/profiles.js";
+import { normalizeGatewayUrl } from "../../config/gateway_url.js";
+import { InputStep } from "../onboarding/steps/InputStep.js";
 import { getImageFromClipboard } from "../imagePaste.js";
 import { classifyPath, isImagePath, detectImageFormat } from "../../tools/paths.js";
 import { formatTabTitle } from "../tab_attention.js";
@@ -44,6 +46,7 @@ const COMMAND_META: ReadonlyArray<string> = [
 ];
 const SLASH_COMMANDS = COMMAND_META;
 const MAX_SLASH_MENU = 10; // 菜单最多列几条,超出提示继续输入筛选(避免刷屏)
+const ACCOUNT_ADD = /^\s*\/accounts?\s+add(?:\s|$)/;
 
 // 剥离选项开头模型自带的枚举记号(A) / A. / A、 / 1) / 1. 等),避免和界面自动编号(1. 2. 3.)叠成「1. A) …」。
 // 仅作展示用;返回给模型的值仍是原始选项串。要求字母/1-2位数字后紧跟分隔符,故「A and B」「go.mod」「C++」不会误删。
@@ -197,6 +200,7 @@ export function App(deps: AppDeps) {
   // 输入框:text + 光标位置合成一个 state,用函数式更新(避免同步连打/批处理下读到旧闭包值而丢字符)。
   const [field, setField] = useState<{ text: string; cursor: number }>({ text: "", cursor: 0 });
   const input = field.text;
+  const displayedInput = input.replace(/^(\s*\/accounts?\s+add\s+)(\S+)/, (_, prefix: string, key: string) => prefix + "•".repeat(key.length));
   const cursor = field.cursor;
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<StatusInfo>(deps.getStatus());
@@ -223,8 +227,9 @@ export function App(deps: AppDeps) {
       deps.notify?.("dao", `待确认:${first.toolName}${suffix}`);
     }
   };
-  const [ask, setAsk] = useState<{ question: string; resolve: (s: string) => void } | null>(null);
+  const [ask, setAsk] = useState<{ question: string; resolve: (s: string) => void; account?: boolean } | null>(null);
   const [askInput, setAskInput] = useState("");
+  const [keyPrompt, setKeyPrompt] = useState<{ title: string; resolve: (key: string) => void } | null>(null);
   // Shift+Tab 切权限模式后,在输入框下方短暂提示(不进 transcript scrollback);约 2.5s 后淡出。
   const [modeHint, setModeHint] = useState<string | null>(null);
   const modeHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -241,8 +246,10 @@ export function App(deps: AppDeps) {
   const [resumePick, setResumePick] = useState<{ items: { id: string; label: string }[]; idx: number } | null>(null); // /resume 会话选择器
   // /account 账户选择器:switch 模式列出账户 + ➕添加 + 🗑删除;delete 模式只列账户,选中即删。
   const [accountPick, setAccountPick] = useState<{ items: { name: string; active: boolean; detail: string }[]; idx: number; mode: "switch" | "delete" } | null>(null);
+  const [accountProgress, setAccountProgress] = useState<"validating" | "fetchingModels" | "updating" | null>(null);
   const [skillPick, setSkillPick] = useState<{ items: { name: string; on: boolean; source: string; detail: string }[]; idx: number; showBundled: boolean } | null>(null);
-  const [modelPick, setModelPick] = useState<{ items: { model: string; active: boolean }[]; idx: number } | null>(null);
+  const [modelPick, setModelPick] = useState<{ items: { model: string; active: boolean }[]; idx: number; source: "loading" | "local" | "account" | "plan" } | null>(null);
+  const modelRequest = useRef(0);
   // Ctrl+G 唤出的对话导航面板:列出所有用户消息(摘要),↑↓ 选择、Enter 跳转(回看那轮对话)、Esc 关闭。
   const [jumpPick, setJumpPick] = useState<{ idx: number } | null>(null);
   // 回看模式:Enter 跳转后激活,在动态区渲染选中的那轮历史对话(只读);Esc 退出回到当前 transcript。
@@ -466,8 +473,13 @@ export function App(deps: AppDeps) {
     const full = expandPastes(text); // 喂模型/命令用(占位展开:文本 → string,图片 → ContentPart[])
     setField({ text: "", cursor: 0 });
     if (!text) return;
-    lastSubmitRef.current = text; // 记下本次提交,供 ESC 中断后回填(只记用户提交,不含后台通知)
-    history.current.push(text);
+    const addingAccount = typeof full === "string" && ACCOUNT_ADD.test(full);
+    if (addingAccount) {
+      for (const token of pasteRef.current.keys()) if (text.includes(token)) pasteRef.current.delete(token);
+    } else {
+      lastSubmitRef.current = text;
+      history.current.push(text);
+    }
     histIdx.current = -1;
     // 命令路径只用文本;图片内容不走命令(不可能用图片 /clear)。
     // 只有"/"后紧跟不含空格/斜杠的一个词(到空白或结尾为止)才算像命令——单纯 text.startsWith("/")
@@ -475,13 +487,13 @@ export function App(deps: AppDeps) {
     // 送进 dispatchCommand 找不到匹配,报一句不知所云的"未知命令:/Users/..."。路径这类不像命令的
     // 内容直接落到下面当普通文本发送,让模型看到原文自己判断,而不是被命令分发拦在半路报错。
     const looksLikeSlashCommand = /^\/[^\s/]+(\s|$)/.test(text);
-    if (typeof full === "string" && looksLikeSlashCommand) {
+    if (typeof full === "string" && (looksLikeSlashCommand || addingAccount)) {
       // Only commands that may mutate execution/history need to stop the turn.
       if (commandNeedsPause(full)) {
         deps.scheduler?.pause();
         await deps.scheduler?.settled();
       }
-      const name = text.slice(1).split(/\s+/)[0];
+      const [name, ...commandArgs] = full.trim().slice(1).split(/\s+/);
       if (name === "theme") {
         const next = bg === "dark" ? "light" : "dark";
         setBg(next);
@@ -542,12 +554,13 @@ export function App(deps: AppDeps) {
         loadResume(rid);
         return;
       }
-      // /account 无参 → 弹账户选择器(空列表直接走粘贴引导);带参数(add/rm/切换)落到 runCommand 文本路径。
-      if (name === "account" && !text.trim().split(/\s+/)[1]) { openAccountPicker(); return; }
+      if (name === "account" || name === "accounts") {
+        if (!commandArgs.length) { openAccountPicker(); return; }
+        if (addingAccount && commandArgs.length === 1) { void runAddAccount(); return; }
+      }
       // /skills 无参 → 弹技能选择器(逐个开关 + 批量);带参(off/on/bundled…)落到 runCommand 文本路径。
       if (name === "skills" && !text.trim().split(/\s+/)[1] && deps.listSkills) { openSkillPicker(); return; }
-      // /model 无参 → 弹模型选择器(当前 provider 下可选模型);带参(如 /model deepseek-v4-flash)落到 runCommand 文本路径。
-      if (name === "model" && !text.trim().split(/\s+/)[1] && deps.listModels) { openModelPicker(); return; }
+      if (name === "model" && !commandArgs.length && (deps.listAccountModels || deps.listModels)) { void openModelPicker(); return; }
       let res: Awaited<ReturnType<typeof deps.runCommand>>;
       try {res=await deps.runCommand(full);}catch(error){pushItem({id:nextId(),kind:"notice",text:String(error)});return;}
       if (res.exit) { exit(); return; }
@@ -750,15 +763,18 @@ export function App(deps: AppDeps) {
     }catch(error){pushItem({id:nextId(),kind:"notice",text:String(error)});}
   };
 
-  // 单行输入(复用 ask 覆盖层):粘贴 key / 起名都走它;回车提交,空 = 取消。
-  const askLine = (q: string) => new Promise<string>((resolve) => setAsk({ question: q, resolve }));
-  const reasonText = (r?: string) => (r === "invalid" ? t("ui.reason.invalid") : r === "unreachable" ? t("ui.reason.unreachable") : r === "http" ? t("ui.reason.http") : t("ui.reason.unknown"));
+  const askLine = (question: string) => new Promise<string>((resolve) => setAsk({ question, resolve, account: true }));
+  // 密钥由首启共用的 InputStep 自行收集,不经过通用问答、输入历史或聊天转录。
+  const askKey = (title: string) => new Promise<string>((resolve) => setKeyPrompt({ title, resolve }));
+  const reasonText = (r?: string) => r === "no_models" ? t("validate.reason.no_models") :
+    t(["invalid", "unreachable", "http"].includes(r ?? "") ? `ui.reason.${r}` : "ui.reason.unknown");
   const askProvider = () => new Promise<Provider | "custom" | null>((resolve) => setProviderPick({
     items: [
       { provider: "deepseek", label: t("ui.account.providerLabel.deepseek") },
       { provider: "qianfan", label: t("ui.account.providerLabel.qianfan") },
       { provider: "volcengine", label: t("ui.account.providerLabel.volcengine") },
       { provider: "zhipu", label: t("ui.account.providerLabel.zhipu") },
+      { provider: "openai", label: t("ui.account.providerLabel.openai") },
       { provider: "custom", label: t("ui.account.providerLabel.custom") },
     ],
     idx: 0,
@@ -766,45 +782,34 @@ export function App(deps: AppDeps) {
   }));
   // 自定义网关拉取的模型列表选择器(↑↓选/⏎确认/Esc取消)。列表为空时调用方不会调它(走手动输入)。
   const askGatewayModel = (items: string[]) => new Promise<string | null>((resolve) => setGwModelPick({ items, idx: 0, resolve }));
-  // 添加账户:先弹选择器选 provider(deepseek/千帆/火山/自定义网关,↑↓选)→ 分流:
-  //  · 内置 provider:粘贴 key → 起名 → 校验(打 /models)→ 持久化 → 激活。
-  //  · 自定义网关(OpenAI 兼容):输入 baseUrl → 粘贴 token → 拉 /models 选 model(拉不到则手打)→
-  //    起名 → 按选中 model 探针校验(避开京东网关 4012 未授权)→ 落盘(provider 记 deepseek 复用请求路径)。
-  // 空账户列表兜底与选择器"➕"共用同一实现。
+  // 内置账户粘贴密钥即可连接。自定义网关另需地址和模型。
   const runAddAccount = async () => {
     const provider = await askProvider();
     if (!provider) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
-    if (provider === "custom") { await runAddCustomGateway(); return; }
-    const key = (await askLine(t("ui.account.pastePrompt", t(`ui.account.providerLabel.${provider}`)))).trim();
+    let baseUrl: string | undefined;
+    if (provider === "custom") {
+      while (!baseUrl) {
+        const address = (await askLine(t("ui.account.baseUrlPrompt"))).trim();
+        if (!address) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
+        baseUrl = normalizeGatewayUrl(address) ?? undefined;
+        if (!baseUrl) pushItem({ id: nextId(), kind: "notice", text: t("onboard.gateway.invalidUrl") });
+      }
+    }
+    const key = await askKey(t("ui.account.pastePrompt", t(`ui.account.providerLabel.${provider}`)));
     if (!key) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
-    const name = (await askLine(t("ui.account.namePrompt"))).trim();
-    pushItem({ id: nextId(), kind: "notice", text: t("ui.account.validating") });
-    const r = await deps.addAccount?.(key, name || undefined, provider);
-    pushItem({ id: nextId(), kind: "notice", text: r?.ok ? t("ui.account.added", r.name ?? "") : t("ui.account.addFailed", reasonText(r?.reason)) });
-    setStatus(deps.getStatus());
-  };
-  // 自定义网关引导(OpenAI 兼容,如京东 llm-gw):baseUrl → token → 选/输 model → 起名 → 校验落盘。
-  const runAddCustomGateway = async () => {
-    const baseUrl = (await askLine(t("ui.account.baseUrlPrompt"))).trim();
-    if (!baseUrl) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
-    const key = (await askLine(t("ui.account.pastePrompt", t("ui.account.providerLabel.custom")))).trim();
-    if (!key) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
-    // 拉网关模型列表(失败/空 → 回退手动输入 model 名)。
-    pushItem({ id: nextId(), kind: "notice", text: t("ui.account.fetchingModels") });
-    const models = (await deps.fetchGatewayModels?.(baseUrl, key)) ?? [];
-    let model: string;
-    if (models.length) {
-      const picked = await askGatewayModel(models);
-      if (!picked) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
-      model = picked;
-    } else {
-      model = (await askLine(t("ui.account.modelPrompt"))).trim();
+    let model: string | undefined;
+    if (baseUrl) {
+      setAccountProgress("fetchingModels");
+      const models = await deps.fetchGatewayModels?.(baseUrl, key).catch(() => []) ?? [];
+      setAccountProgress(null);
+      if (models.length === 1) model = models[0];
+      else if (models.length > 1) model = (await askGatewayModel(models)) ?? undefined;
+      else model = (await askLine(t("ui.account.modelPrompt"))).trim();
       if (!model) { pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.cancelled") }); return; }
     }
-    const name = (await askLine(t("ui.account.namePrompt"))).trim();
-    pushItem({ id: nextId(), kind: "notice", text: t("ui.account.validating") });
-    // provider 传 deepseek:自定义网关复用 OpenAI 兼容请求路径,不新增 Provider 枚举值。
-    const r = await deps.addAccount?.(key, name || undefined, "deepseek", baseUrl, model);
+    setAccountProgress("validating");
+    const r = await deps.addAccount?.(key, undefined, provider === "custom" ? "deepseek" : provider, baseUrl, model).catch(() => undefined);
+    setAccountProgress(null);
     pushItem({ id: nextId(), kind: "notice", text: r?.ok ? t("ui.account.added", r.name ?? "") : t("ui.account.addFailed", reasonText(r?.reason)) });
     setStatus(deps.getStatus());
   };
@@ -812,6 +817,21 @@ export function App(deps: AppDeps) {
     const list = deps.listAccounts?.() ?? [];
     if (!list.length) { void runAddAccount(); return; } // 无账户 → 直接走添加
     setAccountPick({ items: list, idx: 0, mode: "switch" });
+  };
+  const updateAccount = async (name: string, action: "switch" | "remove") => {
+    setAccountPick(null);
+    setAccountProgress("updating");
+    let message: string;
+    try {
+      const update = action === "switch" ? deps.switchAccount : deps.removeAccount;
+      const ok = update && (await update(name)) !== false;
+      message = ok ? t(action === "switch" ? "ui.account.switched" : "ui.account.removed", name) : t("ui.account.updateFailed", name);
+    } catch {
+      message = t("ui.account.updateFailed", name);
+    }
+    setAccountProgress(null);
+    pushItem({ id: nextId(), kind: "notice", text: message });
+    setStatus(deps.getStatus());
   };
   // skill 选择器:默认只列【已安装的第三方】技能;内置默认隐藏,批量开关全走快捷键。
   const isBundledSkill = (s: { source: string }) => s.source.startsWith("内置");
@@ -821,19 +841,13 @@ export function App(deps: AppDeps) {
     setSkillPick({ items: list, idx: 0, showBundled: false });
   };
   const openModelPicker = async () => {
-    const list = deps.listModels?.() ?? [];
-    if (!list.length) { pushItem({ id: nextId(), kind: "notice", text: t("ui.model.none") }); return; }
-    const idx = Math.max(0, list.findIndex((m) => m.active));
-    setModelPick({ items: list, idx });
-    // 自定义网关:异步拉取 /models 替换列表(拉不到则保留当前 model 单项)。
-    const gwModels = await deps.listGatewayModels?.();
-    if (gwModels && gwModels.length) {
-      const currentModel = deps.getStatus().model;
-      setModelPick((p) => p && {
-        items: gwModels.map((m) => ({ model: m, active: m === currentModel })),
-        idx: Math.max(0, gwModels.indexOf(currentModel)),
-      });
-    }
+    const request = ++modelRequest.current;
+    setModelPick({ items: [], idx: 0, source: "loading" });
+    const catalog = await deps.listAccountModels?.().catch(() => null);
+    if (request !== modelRequest.current) return;
+    const active = deps.getStatus().model;
+    const items = catalog ? catalog.models.map((model) => ({ model, active: model === active })) : deps.listModels?.() ?? [];
+    setModelPick({ items, idx: Math.max(0, items.findIndex((m) => m.active)), source: catalog?.source ?? "local" });
   };
 
   useInput((ch, key) => {
@@ -841,6 +855,7 @@ export function App(deps: AppDeps) {
     if (ch === "[I") { deps.tabAttention?.clear(); return; }
     if (ch === "[O") return;
     deps.tabAttention?.clear(); // 不支持焦点事件的终端,首次按键也能清除。
+    if (accountProgress || keyPrompt) return;
     if (accountPick) {
       const accts = accountPick.items, nA = accts.length;
       // switch 模式额外两行动作:➕添加 / 🗑删除;delete 模式只列账户。
@@ -856,11 +871,11 @@ export function App(deps: AppDeps) {
         const i = ch && /[1-9]/.test(ch) ? Number(ch) - 1 : accountPick.idx;
         if (i < 0 || i >= rowCount) return;
         if (accountPick.mode === "switch") {
-          if (i < nA) { const n = accts[i]!.name; setAccountPick(null); deps.switchAccount?.(n); pushItem({ id: nextId(), kind: "notice", text: t("ui.account.switched", n) }); setStatus(deps.getStatus()); return; }
+          if (i < nA) { void updateAccount(accts[i]!.name, "switch"); return; }
           if (i === nA) { setAccountPick(null); void runAddAccount(); return; } // ➕ 添加
           setAccountPick((p) => p && { ...p, mode: "delete", idx: 0 }); return; // 🗑 删除 → 进删除模式
         } else {
-          const n = accts[i]!.name; setAccountPick(null); deps.removeAccount?.(n); pushItem({ id: nextId(), kind: "notice", text: t("ui.account.removed", n) }); setStatus(deps.getStatus()); return;
+          void updateAccount(accts[i]!.name, "remove"); return;
         }
       }
       return;
@@ -888,7 +903,8 @@ export function App(deps: AppDeps) {
     }
     if (modelPick) {
       const items = modelPick.items, n = items.length;
-      if (key.escape) { setModelPick(null); return; }
+      if (key.escape) { modelRequest.current++; setModelPick(null); return; }
+      if (!n) return;
       if (key.upArrow) { setModelPick((p) => p && { ...p, idx: Math.max(0, p.idx - 1) }); return; }
       if (key.downArrow) { setModelPick((p) => p && { ...p, idx: Math.min(n - 1, p.idx + 1) }); return; }
       if (key.return || (ch && /[1-9]/.test(ch))) {
@@ -1049,10 +1065,13 @@ export function App(deps: AppDeps) {
       return;
     }
     if (ask) {
-      if (key.escape) { ask.resolve("[用户中断]"); setAsk(null); setAskInput(""); controllerRef.current?.abort(); deps.scheduler?.pause(); return; }
+      if (key.escape) {
+        ask.resolve(ask.account ? "" : "[用户中断]"); setAsk(null); setAskInput("");
+        if (!ask.account) { controllerRef.current?.abort(); deps.scheduler?.pause(); }
+        return;
+      }
       if (key.return) {
-        const val = askInput || "(用户未回答)";
-        pushItem({ id: nextId(), kind: "user", text: val });
+        pushItem({ id: nextId(), kind: "user", text: askInput || "(用户未回答)" });
         ask.resolve(askInput); setAsk(null); setAskInput("");
       }
       else if (key.backspace || key.delete) setAskInput((s) => s.slice(0, -1));
@@ -1094,7 +1113,7 @@ export function App(deps: AppDeps) {
       exitArmedTimer.current = setTimeout(() => setExitArmed(false), 2000);
       return;
     }
-    // Shift+Tab:权限模式在 默认 ↔ 全权放行 间切换,随时可用。
+    // Shift+Tab:权限模式在 默认 ↔ 免审批 间切换,随时可用。
     if (key.tab && key.shift && deps.cycleMode) {
       const m = deps.cycleMode();
       setStatus(deps.getStatus());
@@ -1166,6 +1185,7 @@ export function App(deps: AppDeps) {
         const v = field.text.trim();
         if (v) {
           const ev = expandPastes(v);
+          if (typeof ev === "string" && ACCOUNT_ADD.test(ev)) { void onSubmit(v); return; }
           const s = typeof ev === "string" ? ev : JSON.stringify(ev);
           if (deps.scheduler) {
             deps.scheduler.submit(ev);
@@ -1264,7 +1284,7 @@ export function App(deps: AppDeps) {
   // 粘贴:bracketed paste 下整段作一个字符串进来(不经 useInput),原样追加进输入框、不自动提交。
   usePaste((text) => {
     deps.tabAttention?.clear();
-    if (approval) return;
+    if (approval || keyPrompt || accountProgress || modelPick || accountPick || providerPick || gwModelPick) return;
     if (choice) { if (choiceIdx === choice.options.length + (choice.multi ? 1 : 0)) setAskInput((s) => s + text); return; } // 焦点在"自己输入"行才接受粘贴
     if (ask) { setAskInput((s) => s + text); return; }
     if (agentTasksOpen) return;
@@ -1484,22 +1504,14 @@ export function App(deps: AppDeps) {
         );
       })()}
 
-      {modelPick && (() => {
-        const rows = modelPick.items.map((m) => `${m.active ? "● " : "○ "}${m.model}`);
-        return (
-          <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
-            <Text color={c("jade")}>{t("ui.model.pickerTitle")}</Text>
-            {rows.map((label, i) => {
-              const focused = i === modelPick.idx;
-              return (
-                <Text key={i} color={focused ? c("jade") : c("ink")}>
-                  {focused ? "❯ " : "  "}{label}
-                </Text>
-              );
-            })}
-          </Box>
-        );
-      })()}
+      {modelPick && (
+        <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
+          <Text color={c("jade")}>{t("ui.model.pickerTitle")}</Text>
+          {modelPick.source !== "account" && <Text color={c("dim")}>{t(`ui.model.${modelPick.source}`)}</Text>}
+          {modelPick.source !== "loading" && !modelPick.items.length && <Text>{t("ui.model.none")}</Text>}
+          <ModelRows labels={modelPick.items.map((m) => `${m.active ? "● " : "○ "}${m.model}`)} selected={modelPick.idx} bg={bg} />
+        </Box>
+      )}
 
       {jumpPick && (() => {
         const userItems = items.filter((it): it is TranscriptItem => "kind" in it && it.kind === "user");
@@ -1547,21 +1559,12 @@ export function App(deps: AppDeps) {
         );
       })()}
 
-      {gwModelPick && (() => {
-        return (
-          <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
-            <Text color={c("jade")}>{t("ui.account.gatewayModelTitle")}</Text>
-            {gwModelPick.items.map((m, i) => {
-              const focused = i === gwModelPick.idx;
-              return (
-                <Text key={i} color={focused ? c("jade") : c("ink")}>
-                  {focused ? "❯ " : "  "}{i + 1}. {m}
-                </Text>
-              );
-            })}
-          </Box>
-        );
-      })()}
+      {gwModelPick && (
+        <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
+          <Text color={c("jade")}>{t("ui.account.gatewayModelTitle")}</Text>
+          <ModelRows labels={gwModelPick.items.map((m, i) => `${i + 1}. ${m}`)} selected={gwModelPick.idx} bg={bg} />
+        </Box>
+      )}
 
       {choice && (() => {
         const nOpt = choice.options.length;
@@ -1619,22 +1622,30 @@ export function App(deps: AppDeps) {
         );
       })()}
 
-      {ask && (
+      {keyPrompt && (
+        <Box marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
+          <InputStep bg={bg} title={keyPrompt.title} secret
+            onSubmit={(value) => { keyPrompt.resolve(value); setKeyPrompt(null); }}
+            onCancel={() => { keyPrompt.resolve(""); setKeyPrompt(null); }} />
+        </Box>
+      )}
+      {ask && !keyPrompt && (
         <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
           <Text color={c("jade")}>{ask.question}</Text>
           <Text color={c("ink")}>› {askInput}<Text color={c("jade")}>▎</Text></Text>
         </Box>
       )}
 
-      {!agentTasksOpen && !approval && !ask && !choice && !resumePick && !accountPick && !skillPick && !modelPick && !providerPick && !gwModelPick && (
+      {accountProgress && <Text color={c("dim")}>{t(`ui.account.${accountProgress}`)}</Text>}
+      {!agentTasksOpen && !approval && !ask && !choice && !resumePick && !accountPick && !skillPick && !modelPick && !providerPick && !gwModelPick && !keyPrompt && !accountProgress && (
         <Box flexDirection="column" marginTop={1}>
           {/* 输入行加圆角边框,交互时清晰可辨(活跃=青玉,运行中=暗);补全/提示行在框外。 */}
           <Box borderStyle="round" borderColor={busy ? c("dim") : c("jade")} paddingX={1}>
             <Text>
               <Text color={busy ? c("dim") : c("jade")}>{busy ? "⏎ " : "› "}</Text>
-              {input.slice(0, cursor)}
+              {displayedInput.slice(0, cursor)}
               <Text color={c("jade")}>▎</Text>
-              {input.slice(cursor)}
+              {displayedInput.slice(cursor)}
             </Text>
           </Box>
           {input.startsWith("/") && !input.includes(" ") ? (() => {
@@ -1666,7 +1677,7 @@ export function App(deps: AppDeps) {
             );
           })() : null}
           {(() => {
-            const m = input.slice(0, cursor).match(/@(\S*)$/);
+            const m = displayedInput.slice(0, cursor).match(/@(\S*)$/);
             const matches = m && deps.completeFiles ? deps.completeFiles(m[1] ?? "") : [];
             return matches.length ? (
               <Text color={c("dim")}>{"  "}{matches.slice(0, 6).join("  ")}  <Text color={c("jade")}>{t("ui.complete.tab")}</Text></Text>
@@ -1700,6 +1711,22 @@ export function App(deps: AppDeps) {
       {bgRunning > 0 ? <Text color={c("gold")}>{t("ui.bgRunning", bgRunning)}{deps.listAgentTasks ? " · Ctrl+T" : ""}</Text> : null}
       <StatusBar status={status} c={c} bgShells={bgShells} />
     </Box>
+  );
+}
+
+function ModelRows({ labels, selected, bg }: { labels: string[]; selected: number; bg: AppDeps["welcome"]["bg"] }) {
+  const visible = Math.max(4, Math.min(15, (process.stdout.rows ?? 40) - 12));
+  const start = Math.max(0, Math.min(selected - Math.floor(visible / 2), labels.length - visible));
+  const end = Math.min(labels.length, start + visible);
+  return (
+    <>
+      {start > 0 && <Text color={semHex("dim", bg)}>{t("ui.resume.more", start)}</Text>}
+      {labels.slice(start, end).map((label, i) => {
+        const focused = start + i === selected;
+        return <Text key={start + i} color={semHex(focused ? "jade" : "ink", bg)}>{focused ? "❯ " : "  "}{label}</Text>;
+      })}
+      {end < labels.length && <Text color={semHex("dim", bg)}>{t("ui.resume.moreBelow", labels.length - end)}</Text>}
+    </>
   );
 }
 

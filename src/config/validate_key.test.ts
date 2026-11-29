@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validateCredential, fetchModels } from "./validate_key.js";
+import { validateCredential, fetchModelCatalog, fetchModels } from "./validate_key.js";
 
 const cred = { baseUrl: "https://api.deepseek.com", key: "sk-x" };
 
@@ -186,5 +186,50 @@ describe("fetchModels", () => {
   it("filters out non-string / empty ids", async () => {
     const fakeFetch = async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: "ok" }, { id: 42 }, { id: "" }, {}] }) } as unknown as Response);
     expect(await fetchModels(baseUrl, "gw-x", fakeFetch as unknown as typeof fetch)).toEqual(["ok"]);
+  });
+});
+
+describe("fetchModelCatalog", () => {
+  it("使用真实目录的新 ID、去重，按发布时间排序；同日和缺失日期保持服务端顺序", async () => {
+    const data = [
+      { id: "undated" }, { id: "old", created: 1 }, { id: "future-new-model", created: 10 },
+      { id: "future-new-model", created: 2 }, { id: "same-day", created: 10 },
+      { id: "gpt-image-1", created: 30 }, { id: "gpt-4o-mini-tts", created: 20 },
+    ];
+    const result = await fetchModelCatalog(
+      { provider: "openai", baseUrl: "https://api.openai.com/v1/", key: "fixture" },
+      async (url, opts) => {
+        expect(url).toBe("https://api.openai.com/v1/models");
+        expect(opts?.redirect).toBe("error");
+        expect(opts?.signal).toBeInstanceOf(AbortSignal);
+        return Response.json({ data });
+      },
+    );
+    expect(result).toEqual({ ok: true, models: ["future-new-model", "same-day", "old", "undated"] });
+  });
+
+  it("区分空目录、拒绝认证、目录不可用和无效响应", async () => {
+    const fetchCatalog = (response: Response) => fetchModelCatalog(cred, async () => response);
+    expect(await fetchCatalog(Response.json({ data: [] }))).toEqual({ ok: true, models: [] });
+    expect(await fetchCatalog(new Response(null, { status: 401 }))).toEqual({ ok: false, reason: "invalid" });
+    expect(await fetchCatalog(new Response(null, { status: 403 }))).toEqual({ ok: false, reason: "unavailable" });
+    expect(await fetchCatalog(Response.json({ models: [] }))).toEqual({ ok: false, reason: "unavailable" });
+  });
+
+  it("Anthropic 官方 /v1/models 使用游标连续取页", async () => {
+    const urls: string[] = [];
+    const result = await fetchModelCatalog(
+      { baseUrl: "https://api.anthropic.com", key: "fixture", provider: "anthropic" },
+      async (url, opts) => {
+        urls.push(String(url));
+        expect(new Headers(opts?.headers).get("x-api-key")).toBe("fixture");
+        expect(new Headers(opts?.headers).has("anthropic-version")).toBe(true);
+        return Response.json(urls.length === 1
+          ? { data: [{ id: "new", created_at: "2026-01-01" }], has_more: true, last_id: "new" }
+          : { data: [{ id: "old", created_at: "2025-01-01" }], has_more: false });
+      },
+    );
+    expect(urls).toEqual(["https://api.anthropic.com/v1/models", "https://api.anthropic.com/v1/models?after_id=new"]);
+    expect(result).toEqual({ ok: true, models: ["new", "old"] });
   });
 });

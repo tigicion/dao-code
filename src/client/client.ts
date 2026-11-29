@@ -62,6 +62,7 @@ function apiLabel(opts: { provider?: string; baseUrl: string }): string {
 export async function* streamChat(
   opts: StreamChatOptions,
 ): AsyncGenerator<StreamDelta, AssistantMessage> {
+  if (!opts.apiKey) throw new Error("请先用 /account 添加 API key。");
   const useResponses = usesResponses(opts.baseUrl, opts.model);
   const fetchImpl = useResponses ? responsesFetch(opts.fetchImpl ?? fetch) : opts.fetchImpl ?? fetch;
   // DeepSeek 官方文档(api-docs.deepseek.com/guides/thinking_mode):两个 user 消息之间,

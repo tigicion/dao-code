@@ -133,6 +133,17 @@ function normTarget(t: string): string {
   return s === "" ? "/" : s;
 }
 
+// 解释器是否把 stdin 当代码执行:带 -c/-e 内联脚本或脚本文件参数时,管道进来的只是数据
+// (如 curl … | node -e '解析 JSON'),不算"下载即执行";显式 - / -s 仍是读 stdin 执行。
+function readsCodeFromStdin(args: string[]): boolean {
+  for (const x of args) {
+    if (x === "-" || x === "-s") return true;
+    if (/^-[a-zA-Z]*[ce]$/.test(x) || x === "--eval") return false;
+    if (!x.startsWith("-")) return false;
+  }
+  return true;
+}
+
 function segmentReason(seg: Segment, next: Segment | undefined): string | null {
   const a = realArgv(seg.argv);
   const prog = (a[0] ?? "").replace(/^.*\//, "");
@@ -148,8 +159,9 @@ function segmentReason(seg: Segment, next: Segment | undefined): string | null {
   if (prog === "systemctl" && /^(poweroff|reboot|halt)$/.test(args[0] ?? "")) return "关机/重启";
   if (prog === "git" && args[0] === "push" && args.some((x) => x === "-f" || x === "--force")) return "git 强制推送(覆盖远端历史)";
   if ((prog === "curl" || prog === "wget") && seg.pipeTo && next) {
-    const n = (realArgv(next.argv)[0] ?? "").replace(/^.*\//, "");
-    if (INTERPRETERS.has(n)) return "下载内容直接交给解释器执行";
+    const na = realArgv(next.argv);
+    const n = (na[0] ?? "").replace(/^.*\//, "");
+    if (INTERPRETERS.has(n) && readsCodeFromStdin(na.slice(1))) return "下载内容直接交给解释器执行";
   }
   return null;
 }

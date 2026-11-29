@@ -124,7 +124,7 @@ npm install && npm run build && npm link   # then dao is global
    dao                # installed (binary / global); or npx dao-code
    ```
 
-   On first run with no key detected, it walks you through pasting one and saves it to `~/.dao/config.json` (auto-read next time — no env setup needed).
+   Choose your provider and paste your API key. Dao names the account and looks up models. It stores the key in the system keychain when available and otherwise in your user configuration. For a custom gateway, enter its API URL and confirm a model. Use `/account` to add or switch accounts later.
 
 3. Or use headless one-shot with a key:
 
@@ -139,7 +139,7 @@ Common slash commands (full list via `/help`):
 | Command | Effect |
 |---|---|
 | `/init` | Scan the repo and generate `DAO.md` (project overview/conventions, auto-loaded in future sessions) |
-| `/model [id]` | Switch model (no arg toggles `deepseek-v4-pro` / `deepseek-flash`) |
+| `/model [id]` | Refresh the current account’s model list. For plans without a listing API, Dao tries a public plan catalog. Offline, it shows local choices. You can also enter a provider model ID. |
 | `/mode [x]` | Permission mode `default` / `yolo` (also **Shift+Tab** to toggle) |
 | `/plan` | Quick toggle plan (read-only + propose) / normal |
 | `/goal <objective>` | Autonomous long-task mode (auto-approve + keep going; large tasks auto-staged) |

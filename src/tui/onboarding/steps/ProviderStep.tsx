@@ -1,12 +1,13 @@
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { Background } from "../../background.js";
 import { semHex } from "../../theme.js";
 import { Select } from "../Select.js";
 import { t } from "../../../i18n/i18n.js";
 import type { Provider } from "../../../config/profiles.js";
 
-export function ProviderStep({ bg, onPick }: { bg: Background; onPick: (provider: Provider) => void }) {
+export function ProviderStep({ bg, onPick, onLanguage }: { bg: Background; onPick: (provider: Provider | "custom") => void; onLanguage?: () => void }) {
+  useInput((_ch, key) => { if (key.tab) onLanguage?.(); });
   return (
     <Box flexDirection="column">
       <Text color={semHex("dim", bg)}>{t("onboard.provider.title")}</Text>
@@ -17,9 +18,12 @@ export function ProviderStep({ bg, onPick }: { bg: Background; onPick: (provider
           { label: t("onboard.provider.volcengine"), value: "volcengine" },
           { label: t("onboard.provider.qianfan"), value: "qianfan" },
           { label: t("onboard.provider.zhipu"), value: "zhipu" },
+          { label: t("ui.account.providerLabel.openai"), value: "openai" },
+          { label: t("ui.account.providerLabel.custom"), value: "custom" },
         ]}
-        onSelect={(v) => onPick(v as Provider)}
+        onSelect={(v) => onPick(v as Provider | "custom")}
       />
+      {onLanguage && <Text color={semHex("dim", bg)}>Tab · 中文 / English</Text>}
     </Box>
   );
 }

@@ -12,6 +12,10 @@
 - 内置子代理只保留 `general-purpose` 与 `explore`;删除子代理续跑(`/recovery continue`)、子代理 hooks、专属 MCP、skills 预加载、周期摘要与转录落盘。自定义 `.dao/agents/*.md` 只认 name/description/tools/model,旧字段读到忽略。进程重启时被中断的子代理以失败结算。
 - 子代理的系统提示词改为「角色提示词 + 项目指令(CLAUDE.md/DAO.md 等)+ 环境信息」,不再继承主代理的整份系统提示词;`explore` 仍不带项目指令。
 
+### 变更
+
+- 首次配置和添加账户时自动取名、查询模型。密钥输入使用遮罩。`/model` 实时查询当前账户，支持选用新发布的模型及手动填写模型 ID。
+
 ## [0.5.15] - 2026-10-22
 
 ### 新增
