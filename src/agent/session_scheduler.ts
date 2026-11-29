@@ -9,7 +9,7 @@ export interface SchedulerDeps {
   runtime: BackgroundRuntime;
   session: Session;
   save: () => void | Promise<void>;
-  run: (signal: AbortSignal, boundary: () => Promise<void>) => Promise<TurnOutcome>;
+  run: (signal: AbortSignal, boundary: (mode?: "peek") => Promise<boolean>) => Promise<TurnOutcome>;
   user: (text: string | ContentPart[]) => Promise<boolean | void>;
   notice?: (text: string) => void;
 }
@@ -87,8 +87,10 @@ export class SessionScheduler {
     this.deps.runtime.record("wake_scheduled", { reason: this.inputs.length ? "user" : this.wait ? "wait_ready" : "event", count: this.deps.runtime.events().length });
     queueMicrotask(() => { this.scheduled = false; void this.pump(); this.notify(); });
   }
-  private async boundary(): Promise<boolean> {
+  private async boundary(mode?: "peek"): Promise<boolean> {
     if (this.state === "paused" || this.state === "closed" || this.controller?.signal.aborted) return false;
+    if (mode === "peek") return this.inputs.length > 0 || this.deps.runtime.events().length > 0;
+    const historyEnd = this.deps.session.messages.length;
     let accepted = false;
     while (this.inputs.length) {
       const input = this.inputs.shift()!;
@@ -96,13 +98,14 @@ export class SessionScheduler {
       if (this.controller?.signal.aborted) return false;
     }
     const events = this.deps.runtime.events();
-    await this.delivery.deliver(events);
+    // 同一边界内，先给模型后台资料，再给它这批真人指令。保留已闭合的工具调用和回执。
+    if (events.length) await this.delivery.deliver(events, historyEnd);
     if (accepted && !events.length) await this.deps.save();
     return accepted || events.length > 0;
   }
   private async run() {
     this.counters.runCalls++;
-    return this.deps.run(this.controller!.signal, async () => { await this.boundary(); });
+    return this.deps.run(this.controller!.signal, (mode) => this.boundary(mode));
   }
   private async pump() {
     if (this.active || !this.canRun()) return;
@@ -125,7 +128,7 @@ export class SessionScheduler {
         this.state = "idle";this.deps.runtime.setState("idle",true);
         const running = this.deps.runtime.running();
         // 回合结束仍有后台任务在跑:进入等待,任一完成即唤醒(交互与 headless 一致;用户输入/Esc 会释放)。
-        if (running.length) {
+        if (running.length && !this.inputs.length && !this.deps.runtime.events().length) {
           this.wait = this.deps.runtime.prepare({ ids: running.slice(0, 32).map((s) => s.taskId), mode: "any" }).handle;
           await this.deps.save();
           if (!this.wait || epoch !== this.epoch || this.status().state === "paused" || this.status().state === "closed") return;

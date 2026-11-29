@@ -45,7 +45,7 @@ describe('SessionScheduler', () => {
   });
   it('user input releases wait immediately, and late results never start concurrent model turns', async () => {
     const run = vi.fn<SchedulerDeps['run']>(); const { runtime, scheduler, user } = setup(run); const a = execution(runtime);
-    const gate = deferred<void>(); let boundary!: () => Promise<void>;
+    const gate = deferred<void>(); let boundary!: () => Promise<boolean>;
     run.mockImplementationOnce(async () => ({ kind: 'completed' }))
       .mockImplementationOnce(async (_signal, cb) => { boundary = cb; await gate.promise; return { kind: 'completed' }; })
       .mockResolvedValue({ kind: 'completed' });
@@ -58,11 +58,37 @@ describe('SessionScheduler', () => {
   it('failed save pauses, retries same delivery without duplicate append or losing events', async () => {
     const run = vi.fn<SchedulerDeps['run']>().mockResolvedValue({ kind: 'completed' }); let fail = true;
     const { runtime, session, scheduler } = setup(run, () => { if (fail) throw new Error('disk full'); });
-    execution(runtime).finish(); await scheduler.settled();
+    execution(runtime, 'a').finish(); await scheduler.settled();
     expect(run).not.toHaveBeenCalled(); expect(scheduler.status().state).toBe('paused'); expect(runtime.events()).toHaveLength(1);
+    execution(runtime, 'b').finish();
     fail = false; scheduler.submit('retry'); await scheduler.finished();
     expect(run).toHaveBeenCalledTimes(1); expect(runtime.events()).toHaveLength(0);
-    expect(session.messages.filter(m => String(m.content).includes('[后台任务数据'))).toHaveLength(1); scheduler.close();
+    const messages = session.messages.map(m => m.content);
+    expect(messages.filter(m => String(m).includes('a-1 result'))).toHaveLength(1);
+    expect(messages.filter(m => String(m).includes('b-1 result'))).toHaveLength(1);
+    expect(messages.at(-1)).toBe('retry'); scheduler.close();
+  });
+  it('生成后台消息失败后仍可重试，并与追加要求一起交给模型', async () => {
+    const run = vi.fn<SchedulerDeps['run']>().mockResolvedValue({ kind: 'completed' });
+    const { runtime, session, scheduler } = setup(run);
+    vi.spyOn(runtime, 'renderResult').mockImplementationOnce(() => { throw new Error('附件写入失败'); });
+    execution(runtime, 'a').finish(); await scheduler.settled();
+    expect(runtime.events()).toHaveLength(1); expect(run).not.toHaveBeenCalled();
+    scheduler.submit('只分析原因'); await scheduler.finished();
+    expect(session.messages.slice(-2).map(m => m.content)).toEqual([expect.stringContaining('a-1 result'), '只分析原因']);
+    expect(runtime.events()).toHaveLength(0); scheduler.close();
+  });
+  it('模型刚收尾时已到的结果可以继续工作，不受其他运行中任务阻塞', async () => {
+    const gate = deferred<void>();
+    const run = vi.fn<SchedulerDeps['run']>().mockImplementationOnce(async () => { await gate.promise; return { kind: 'completed' }; })
+      .mockResolvedValue({ kind: 'completed' });
+    const { runtime, session, scheduler } = setup(run);
+    const a = execution(runtime, 'a'); execution(runtime, 'b');
+    scheduler.submit('开始'); await tick();
+    a.finish(); gate.resolve(); await scheduler.settled();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(session.messages.at(-1)?.content).toContain('a-1 result');
+    expect(scheduler.status().state).toBe('waiting'); scheduler.close();
   });
   it('submit during interrupted run waits for it to stop, then starts one new run', async () => {
     const gate = deferred<void>(); const run = vi.fn<SchedulerDeps['run']>()

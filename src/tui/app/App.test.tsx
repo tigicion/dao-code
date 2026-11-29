@@ -1,7 +1,7 @@
 import React from "react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { App } from "./App.js";
@@ -1645,6 +1645,62 @@ describe("App", () => {
 });
 
 describe('App shared scheduler', () => {
+  it.each([
+    ["zh", "运行中可按回车追加消息", "已追加，将随下一次模型请求发送。"],
+    ["en", "Press Enter to add a message", "Added to the next model request."],
+  ] as const)("运行中追加的图文在本回合的下一次请求被读取，界面只回显预览 (%s)", async (lang, hint, notice) => {
+    setLang(lang);
+    const { BackgroundRuntime } = await import("../../agent/background_runtime.js");
+    const { SessionScheduler } = await import("../../agent/session_scheduler.js");
+    const { Session } = await import("../../session/session.js");
+    const { deferred } = await import("../../agent/background_test_helpers.js");
+    const nextStep = deferred<void>();
+    const session = new Session("", "m");
+    const run = vi.fn(async (_signal: AbortSignal, boundary: () => Promise<boolean>) => {
+      await nextStep.promise;
+      await boundary();
+      return { kind: "completed" as const };
+    });
+    const scheduler = new SessionScheduler({
+      runtime: new BackgroundRuntime(), session, save: () => {}, run,
+      user: async text => { session.addUser(text); },
+    });
+    const dir = mkdtempSync(path.join(os.tmpdir(), "dao-steering-"));
+    const file = path.join(dir, "shot.png");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    writeFileSync(file, png);
+    const paste = "review this\na\nb\nc\nd\ne\nlast line only for the model";
+    const ui = render(<App {...makeDeps({ scheduler })} />);
+    try {
+      scheduler.submit("start");
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain(hint));
+      ui.stdin.write(`\x1b[200~${paste}\x1b[201~`);
+      ui.stdin.write(`\x1b[200~${file}\x1b[201~`);
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain("[图片#2]"));
+      ui.stdin.write("\r");
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain(notice));
+      const frame = ui.lastFrame()!;
+      expect(frame.match(/review this/g)).toHaveLength(1);
+      expect(frame).not.toContain("last line only for the model");
+      expect(frame).not.toContain("base64");
+      expect(frame).toContain("[图片#2]");
+      expect(session.messages.at(-1)?.content).toBe("start");
+
+      nextStep.resolve();
+      await scheduler.finished();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(session.messages.at(-1)?.content).toEqual([
+        { type: "text", text: paste },
+        { type: "image_url", image_url: { url: `data:image/png;base64,${png.toString("base64")}` } },
+      ]);
+    } finally {
+      nextStep.resolve();
+      ui.unmount();
+      scheduler.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('后台等待不点亮圆点,正常完成用绿点,后续失败用黄点', async () => {
     const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
     const { SessionScheduler } = await import('../../agent/session_scheduler.js');
@@ -1707,10 +1763,11 @@ describe('App shared scheduler', () => {
       scheduler.submit('start'); await scheduler.settled(); await delay();
       expect(ui.lastFrame()).toContain('等待 1 个后台任务');
       ui.stdin.write('\x1b'); await delay();
-      expect(ui.lastFrame()).toContain('会话已暂停，输入新消息继续');
+      expect(scheduler.status().state).toBe('paused');
+      expect(ui.lastFrame()).not.toContain('会话已暂停');
       expect(ui.lastFrame()).toContain('后台任务仍在运行');
       a.finish(); await delay(); expect(runs).toBe(1);
-      expect(ui.lastFrame()).toContain('会话已暂停，输入新消息继续');
+      expect(ui.lastFrame()).not.toContain('会话已暂停');
       expect(ui.lastFrame()).not.toContain('后台任务仍在运行');
       ui.stdin.write('continue'); await delay(); ui.stdin.write('\r'); await delay();
       expect(runs).toBe(2); expect(runtime.events()).toEqual([]);

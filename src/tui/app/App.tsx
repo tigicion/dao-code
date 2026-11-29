@@ -1186,15 +1186,16 @@ export function App(deps: AppDeps) {
         if (v) {
           const ev = expandPastes(v);
           if (typeof ev === "string" && ACCOUNT_ADD.test(ev)) { void onSubmit(v); return; }
-          const s = typeof ev === "string" ? ev : JSON.stringify(ev);
           if (deps.scheduler) {
             deps.scheduler.submit(ev);
-            pushItem({ id: nextId(), kind: "user", text: pastePreview(s) });
+            pushItem({ id: nextId(), kind: "user", text: pastePreview(v) });
+            pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.inputAdded") });
           } else {
+            const s = typeof ev === "string" ? ev : JSON.stringify(ev);
             setQueued((q) => [...q, s]);
             deps.queueSteering?.(s);
+            pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.queued", v.slice(0, 50)) });
           }
-          pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.queued", v.slice(0, 50)) });
         }
         setField({ text: "", cursor: 0 });
         return;
@@ -1702,11 +1703,8 @@ export function App(deps: AppDeps) {
       ) : null}
       {schedulerStatus?.state === "waiting" ? <Text color={c("gold")}>{t("ui.waitingTasks", schedulerStatus.waiting?.count ?? 0, schedulerStatus.waiting?.mode ?? "any")}</Text> : null}
       {schedulerStatus?.state === "recovering" ? <Text color={c("gold")}>{t("ui.backgroundRecovering")}</Text> : null}
-      {schedulerStatus?.state === "paused" ? (
-        <Text color={c("gold")}>
-          {t("ui.backgroundPaused")}
-          {schedulerStatus.runningTasks > 0 || bgRunning > 0 || bgShells > 0 ? t("ui.backgroundStillRunning") : ""}
-        </Text>
+      {schedulerStatus?.state === "paused" && (schedulerStatus.runningTasks > 0 || bgRunning > 0 || bgShells > 0) ? (
+        <Text color={c("gold")}>{t("ui.backgroundStillRunning")}</Text>
       ) : null}
       {bgRunning > 0 ? <Text color={c("gold")}>{t("ui.bgRunning", bgRunning)}{deps.listAgentTasks ? " · Ctrl+T" : ""}</Text> : null}
       <StatusBar status={status} c={c} bgShells={bgShells} />

@@ -146,7 +146,8 @@ export interface TurnDeps {
   // 运行没有独立会话文件,不需要这层)。
   onCheckpoint?: () => void | Promise<void>;
   backgroundRuntime?: BackgroundRuntime;
-  onBoundary?: () => Promise<void>;
+  // 通常在安全边界投递并报告是否加入新消息；最后一个可用模型轮只检查是否还有待处理的消息。
+  onBoundary?: (mode?: "peek") => Promise<boolean | void>;
 }
 
 // 在已有的 session.messages 上跑一个用户回合,直到模型不再请求工具。
@@ -624,7 +625,11 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
     if (deps.ctx.durableStore && toolCalls.length) await deps.onCheckpoint?.();
     if (toolCalls.length === 0) {
       await deps.onCheckpoint?.();
-      return signal?.aborted ? { kind: "interrupted", reason: "user" } : { kind: "completed" }; // 纯文本回合(含被打断只剩 content):直接结束
+      if (signal?.aborted) return { kind: "interrupted", reason: "user" };
+      const newMessages = await deps.onBoundary?.(t + 1 < maxTurns ? undefined : "peek");
+      if (signal?.aborted) return { kind: "interrupted", reason: "user" };
+      if (newMessages) continue;
+      return { kind: "completed" };
     }
     // 取消发生在记录 assistant(tool_calls) 之后、执行之前(模型已答完、用户随即 ESC):
     // 必须为每个 tool_call 补一条 tool 结果,否则下一轮历史里 assistant(tool_calls) 悬空,

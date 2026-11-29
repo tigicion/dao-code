@@ -1326,7 +1326,7 @@ async function main() {
 
   // onCheckpoint(可选):一次性/--goal 长任务(argvPrompt)整个用户回合可能含大量工具轮,
   // 中途异常上抛会丢掉此前已成功的所有步骤——传入时每个工具轮结束后落一次盘(与交互态同一层修复)。
-  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: () => Promise<void>): Promise<TurnOutcome> => {
+  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: (mode?: "peek") => Promise<boolean>): Promise<TurnOutcome> => {
     const outcome = await withPresence(() => runTurn({
       session,
       config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
