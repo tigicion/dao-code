@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.5.17] - 2026-11-30
+
 ### 变更(子代理与后台任务精简,破坏性)
 
 - `Agent` 一律后台运行,参数只剩 `description` / `prompt` / `agent_type`;删除 `tasks[]`、`background`、`fork`、`isolate`/`isolation`、调用级 `model`/`mode` 与前台转后台。同时运行最多 10 个,超出排队。
