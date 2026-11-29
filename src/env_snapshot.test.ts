@@ -24,9 +24,12 @@ function stubProxyEnvCleared(): void {
   for (const k of PROXY_ENV_KEYS) vi.stubEnv(k, undefined);
 }
 
+// CI 慢机上生产默认的 3s shell 探测会超时,工具链断言用宽松超时。
+const SLOW_CI_PROBE_MS = 15_000;
+vi.setConfig({ testTimeout: 30_000 });
 describe("gatherEnvSnapshotData", () => {
   it("非 git 目录:探测到工具链,gitBranch/gitDirtyCount 为 null", async () => {
-    const data = await gatherEnvSnapshotData(ws);
+    const data = await gatherEnvSnapshotData(ws, SLOW_CI_PROBE_MS);
     expect(data).not.toBeNull();
     // 跑测试的机器本身就装了 node,这条必然探测到
     expect(data!.toolchain.some((l) => /node/i.test(l))).toBe(true);
@@ -35,7 +38,7 @@ describe("gatherEnvSnapshotData", () => {
   });
 
   it("补充探测 pip3/yarn/cargo(有则报版本,无则报 not found)", async () => {
-    const data = await gatherEnvSnapshotData(ws);
+    const data = await gatherEnvSnapshotData(ws, SLOW_CI_PROBE_MS);
     expect(data).not.toBeNull();
     const joined = data!.toolchain.join(" | ");
     expect(/pip \d|pip3: not found/.test(joined)).toBe(true);
@@ -47,7 +50,7 @@ describe("gatherEnvSnapshotData", () => {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: ws });
     execFileSync("git", ["-c", "user.email=t@t.com", "-c", "user.name=t", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: ws });
 
-    const data = await gatherEnvSnapshotData(ws);
+    const data = await gatherEnvSnapshotData(ws, SLOW_CI_PROBE_MS);
     expect(data).not.toBeNull();
     expect(data!.gitBranch).toBe("main");
     expect(data!.gitDirtyCount).toBe(0);
@@ -58,7 +61,7 @@ describe("gatherEnvSnapshotData", () => {
     execFileSync("git", ["-c", "user.email=t@t.com", "-c", "user.name=t", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: ws });
     await fs.writeFile(path.join(ws, "untracked.txt"), "x");
 
-    const data = await gatherEnvSnapshotData(ws);
+    const data = await gatherEnvSnapshotData(ws, SLOW_CI_PROBE_MS);
     expect(data!.gitDirtyCount).toBe(1);
   });
 

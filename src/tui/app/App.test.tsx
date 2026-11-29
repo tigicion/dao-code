@@ -1561,10 +1561,11 @@ describe("App", () => {
     stdin.write("\r");
     await delay();
     stdin.write("\x07"); // Ctrl+G
-    await delay();
+    // 慢机上一跳 delay 不够:轮询等面板出现/消失,消除 timing flake。
+    for (let i = 0; i < 50 && !lastFrame()!.includes("对话导航"); i++) await delay(20);
     expect(lastFrame()!).toContain("对话导航");
     stdin.write("\x1b"); // Esc
-    await delay();
+    for (let i = 0; i < 50 && lastFrame()!.includes("对话导航"); i++) await delay(20);
     expect(lastFrame()!).not.toContain("对话导航");
   });
 
