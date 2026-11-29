@@ -2277,7 +2277,8 @@ async function main() {
     activeScheduler?.close();
     taskManager.cancelAll();
     backgroundRuntime.dispose();
-    if(keepBackgroundOnExit) processManager.detach(); else processManager.reset();
+    // 一次性运行已等完所有有限任务,此时还在跑的只有常驻服务:断开不杀,之后可用 dao -c <会话> 按原 id 停止。
+    if(keepBackgroundOnExit || isHeadlessOneShot) processManager.detach(); else processManager.reset();
     activeStore?.close?.();
     process.removeListener("SIGTERM",preserveStop);process.removeListener("SIGINT",preserveStop);
     closeRl();
