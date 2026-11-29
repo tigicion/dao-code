@@ -40,7 +40,15 @@ const TASKS_DIR = path.join(__dirname, "tasks");
 const RUNS_DIR = path.join(__dirname, "runs"); // 每次跑的轨迹/diff/测试输出落盘,供失败复盘
 const RUNS = Number(process.env.EVAL_RUNS || 3);
 const TIMEOUT = Number(process.env.EVAL_TIMEOUT_MS || 180000);
-const MODEL = process.env.DEEPSEEK_MODEL || "deepseek-v4-pro";
+// dao 只用激活 profile 的模型(不读任何模型环境变量);标题照此显示,真实请求模型以 trace/cache.jsonl 为准。
+async function activeProfileModel() {
+  try {
+    const cfg = JSON.parse(await fs.readFile(path.join(os.homedir(), ".dao", "config.json"), "utf8"));
+    const p = cfg.profiles?.[cfg.activeProfile];
+    return p ? `${p.model}(profile ${cfg.activeProfile}, ${p.provider})` : "未知(无激活 profile)";
+  } catch { return "未知(读不到 ~/.dao/config.json)"; }
+}
+const MODEL = await activeProfileModel();
 
 // docker 是否可用(用于 kind:"docker";不可用就跳过而非崩溃)
 let DOCKER_OK = null;
