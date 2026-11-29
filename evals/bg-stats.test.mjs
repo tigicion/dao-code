@@ -1,0 +1,56 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { statsFromTrace, WAIT_TOOLS } from "./bg-stats.mjs";
+
+const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+const call = (name, args = "{}") => ({ name, args });
+
+let dir;
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "bgstats-"));
+});
+
+describe("statsFromTrace", () => {
+  it("主/子请求分开计,等待/sleep/Agent 分别计数", async () => {
+    const usage = (depth) => ({ agent: depth ? "sub" : "main", depth, prompt: 100, completion: 10 });
+    await fs.writeFile(path.join(dir, "cache.jsonl"), jsonl([usage(0), usage(1), usage(1), usage(0), usage(1)]));
+    await fs.writeFile(path.join(dir, "events.jsonl"), jsonl([
+      { t: "user", text: "go", ts: 1000 },
+      { t: "assistant", content: null, toolCalls: [call("Agent"), call("Agent")], ts: 2000 },
+      { t: "tool_result", name: "Agent", ok: true, content: "x", ts: 2500 },
+      { t: "assistant", content: null, toolCalls: [call("TaskWait"), call("Bash", JSON.stringify({ command: "sleep 30 && ls" }))], ts: 5000 },
+      { t: "assistant", content: null, toolCalls: [call("BashOutput")], ts: 9000 },
+    ]));
+    const s = await statsFromTrace(dir);
+    expect(s).toMatchObject({
+      incomplete: false, mainRequests: 2, subRequests: 3, toolCalls: 5,
+      waitCalls: 2, sleepCalls: 1, agentCalls: 2, promptTokens: 500, completionTokens: 50, wallMs: 8000,
+    });
+  });
+
+  it("args 被截断成非法 JSON 也能识别 sleep", async () => {
+    await fs.writeFile(path.join(dir, "events.jsonl"), jsonl([
+      { t: "assistant", toolCalls: [call("Bash", '{"command": "sleep 60; make bu')], ts: 1 },
+      { t: "assistant", toolCalls: [call("Bash", '{"command": "echo sleepy"}')], ts: 2 },
+    ]));
+    const s = await statsFromTrace(dir);
+    expect(s.sleepCalls).toBe(1);
+  });
+
+  it("events.jsonl 缺失 → incomplete,不抛错", async () => {
+    const s = await statsFromTrace(dir);
+    expect(s).toMatchObject({ incomplete: true, toolCalls: 0, mainRequests: 0 });
+  });
+
+  it("JobOutput 计入等待类", async () => {
+    expect(WAIT_TOOLS.has("JobOutput")).toBe(true);
+    await fs.writeFile(path.join(dir, "events.jsonl"), jsonl([
+      { t: "assistant", toolCalls: [call("JobOutput"), call("Read")], ts: 1 },
+    ]));
+    const s = await statsFromTrace(dir);
+    expect(s.waitCalls).toBe(1);
+    expect(s.toolCalls).toBe(2);
+  });
+});
