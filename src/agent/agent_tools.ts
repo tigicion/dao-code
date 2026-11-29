@@ -10,20 +10,14 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   "Agent",
   "AskUserQuestion",
   "JobOutput", "JobStop", // 子代理不管理后台任务;结果只回给派发它的主代理
+  // 会话级/交互类工具:改主会话状态或直接面向用户,子代理不该用
+  "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree",
+  "CronCreate", "CronDelete", "CronList", "Schedule", "Config", "SkillInstall",
+  "Monitor", "SendUserMessage",
 ]);
 
 export const CUSTOM_AGENT_DISALLOWED_TOOLS = new Set([
   ...ALL_AGENT_DISALLOWED_TOOLS,
-]);
-
-export const ASYNC_AGENT_ALLOWED_TOOLS = new Set([
-  "Read", "ListDir", "Grep", "Glob",
-  "Bash",
-  "Write", "Edit", "NotebookEdit",
-  "WebSearch", "WebFetch",
-  "TodoWrite",
-  "Skill",
-  "NotifyUser",
 ]);
 
 // 一次性 agent(不支持 resume)
@@ -34,18 +28,15 @@ export const ONE_SHOT_AGENT_TYPES = new Set(["explore", "plan"]);
 export function filterToolsForAgent({
   tools,
   isBuiltIn,
-  isAsync = false,
 }: {
   tools: ToolRegistry;
   isBuiltIn: boolean;
-  isAsync?: boolean;
 }): ToolRegistry {
   const internal = tools as unknown as { tools: Map<string, Tool> };
   const filtered = new ToolRegistry();
   for (const [name, tool] of internal.tools) {
     if (ALL_AGENT_DISALLOWED_TOOLS.has(name)) continue;
     if (!isBuiltIn && CUSTOM_AGENT_DISALLOWED_TOOLS.has(name)) continue;
-    if (isAsync && !ASYNC_AGENT_ALLOWED_TOOLS.has(name)) continue;
     filtered.register(tool);
   }
   return filtered;
@@ -54,13 +45,11 @@ export function filterToolsForAgent({
 export function resolveAgentTools(
   agentDef: Pick<AgentDef, "tools" | "disallowedTools" | "source">,
   availableTools: ToolRegistry,
-  isAsync = false,
 ): { resolvedTools: ToolRegistry; hasWildcard: boolean } {
   const isBuiltIn = agentDef.source === "built-in";
   const filtered = filterToolsForAgent({
     tools: availableTools,
     isBuiltIn,
-    isAsync,
   });
 
   const disallowedSet = new Set(agentDef.disallowedTools ?? []);

@@ -35,7 +35,6 @@ describe("durable agent continuation", () => {
                 promptMessages: ChatMessage[];
                 worktreePath: string;
             };
-            expect(params.model).toBe("saved-model");
             expect(params.worktreePath).toBe(f.dir);
             expect(params.promptMessages[0]?.content).toBe("saved analysis");
             expect(params.promptMessages[1]?.role).toBe("tool");

@@ -4,7 +4,6 @@ import { defineTool } from "../tools/types.js";
 import { z } from "zod";
 import {
   ALL_AGENT_DISALLOWED_TOOLS,
-  ASYNC_AGENT_ALLOWED_TOOLS,
   ONE_SHOT_AGENT_TYPES,
   filterToolsForAgent,
   resolveAgentTools,
@@ -50,37 +49,28 @@ describe("ALL_AGENT_DISALLOWED_TOOLS", () => {
   });
 });
 
-describe("ASYNC_AGENT_ALLOWED_TOOLS", () => {
-  it("不含已删除的 MessageParent/BashOutput/KillShell", () => {
-    for (const name of ["MessageParent", "BashOutput", "KillShell"]) expect(ASYNC_AGENT_ALLOWED_TOOLS.has(name)).toBe(false);
-  });
-});
-
 describe("filterToolsForAgent", () => {
   it("内置 agent 过滤全局禁用工具", () => {
     const r = mkRegistry(["Agent", "AskUserQuestion", "Read", "Grep"]);
-    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: true, isAsync: false });
+    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: true });
     const names = [...filtered["tools" as never] as Map<string, unknown>].map(([, v]) => (v as { name: string }).name);
     expect(names).not.toContain("Agent");
     expect(names).not.toContain("AskUserQuestion");
     expect(names).toContain("Read");
   });
 
-  it("异步 agent 只保留白名单工具", () => {
-    const r = mkRegistry(["Read", "AskUserQuestion", "Agent", "Bash"]);
-    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: false, isAsync: true });
+  it("保留 MCP/LSP/RepoMap 等能力工具,过滤会话级与交互类工具(子代理一律后台,不再用后台白名单)", () => {
+    const r = mkRegistry(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search", "EnterPlanMode", "EnterWorktree", "CronCreate", "Config", "Monitor", "SendUserMessage", "JobOutput"]);
+    const filtered = filterToolsForAgent({ tools: r, isBuiltIn: false });
     const names = [...filtered["tools" as never] as Map<string, unknown>].map(([, v]) => (v as { name: string }).name);
-    expect(names).toContain("Read");
-    expect(names).toContain("Bash");
-    expect(names).not.toContain("AskUserQuestion");
-    expect(names).not.toContain("Agent");
+    expect(names).toEqual(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search"]);
   });
 });
 
 describe("resolveAgentTools", () => {
   it("tools=undefined -> 全部(减禁用)", () => {
     const r = mkRegistry(["Read", "Agent", "Grep"]);
-    const { resolvedTools, hasWildcard } = resolveAgentTools(builtinAgent, r, false);
+    const { resolvedTools, hasWildcard } = resolveAgentTools(builtinAgent, r);
     expect(hasWildcard).toBe(true);
     // resolvedTools 是 ToolRegistry,检查不含 agent
     const names = [...(resolvedTools as any).tools.keys()];
@@ -91,7 +81,7 @@ describe("resolveAgentTools", () => {
   it("tools 白名单 -> 只含白名单", () => {
     const agent: AgentDef = { ...customAgent, tools: ["Read", "Grep"] };
     const r = mkRegistry(["Read", "Grep", "Bash", "Agent"]);
-    const { resolvedTools, hasWildcard } = resolveAgentTools(agent, r, false);
+    const { resolvedTools, hasWildcard } = resolveAgentTools(agent, r);
     expect(hasWildcard).toBe(false);
     const names = [...(resolvedTools as any).tools.keys()];
     expect(names).toEqual(["Read", "Grep"]);
@@ -100,7 +90,7 @@ describe("resolveAgentTools", () => {
   it("disallowedTools 排除", () => {
     const agent: AgentDef = { ...customAgent, disallowedTools: ["Bash"] };
     const r = mkRegistry(["Read", "Bash", "Grep"]);
-    const { resolvedTools } = resolveAgentTools(agent, r, false);
+    const { resolvedTools } = resolveAgentTools(agent, r);
     const names = [...(resolvedTools as any).tools.keys()];
     expect(names).not.toContain("Bash");
     expect(names).toContain("Read");

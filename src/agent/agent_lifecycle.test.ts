@@ -19,7 +19,6 @@ async function* throwingStream(before: ChatMessage[], err: Error): AsyncGenerato
 function mkTaskManager() {
   return {
     appendMessage: vi.fn((_taskId: string, _m: ChatMessage) => true),
-    updateSummary: vi.fn((_taskId: string, _s: string) => true),
     update: vi.fn((_taskId: string, _patch: { status?: "completed" | "failed" | "canceled"; result?: string }) => true),
   };
 }
@@ -97,29 +96,5 @@ describe("runAsyncAgentLifecycle", () => {
     expect(patch.status).toBe("failed");
     expect(patch.result).toContain("网络中断");
     expect(patch.result).toContain("跑到一半");
-  });
-
-  it("makeStream 收到缓存安全参数回调时启动摘要,stream 结束后停止", async () => {
-    const taskManager = mkTaskManager();
-    const stopFn = vi.fn();
-    const startSummarization = vi.fn(() => ({ stop: stopFn }));
-    const messages: ChatMessage[] = [{ role: "assistant", content: "done" }];
-
-    await runAsyncAgentLifecycle({
-      taskId: "task-1", agentId: "agent-1", prompt: "do x", model: "flash",
-      makeStream: (onCacheSafeParams) => {
-        onCacheSafeParams({ systemPrompt: "sp", forkContextMessages: [] });
-        return fakeStream(messages);
-      },
-      taskManager,
-      startSummarization,
-    });
-
-    expect(startSummarization).toHaveBeenCalledWith(
-      "task-1", "agent-1",
-      { systemPrompt: "sp", messages: [], model: "flash" },
-      expect.any(Function),
-    );
-    expect(stopFn).toHaveBeenCalledTimes(1);
   });
 });

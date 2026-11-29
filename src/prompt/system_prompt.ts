@@ -768,14 +768,13 @@ export const LONG_TASK_DIRECTIVE = `[长任务自主模式已开启]
 你将自主、连续地把这个长任务推进到完成。准则:
 - 用 TodoWrite 拆解任务并维护清单,边做边更新状态(同一时刻只一个 in_progress)。
 - 自主推进,不要每步都停下问用户;能自行决定的就按合理默认做并简述理由。
-- 善用并行:相互独立的调查/分析用 agent 的 tasks[] 并行派子代理。
-- 耗时且能与其它工作并行的独立子任务,用 agent 的 background:true 后台跑——立即返回、不阻塞,
-  完成后结果会自动通知你;你可以同时推进别的事,别干等。
+- 善用并行:相互独立的调查/分析,在同一条消息里多次调用 Agent 并行派子代理。子代理一律后台运行——
+  立即返回、不阻塞,完成后结果会作为新消息送达;你可以同时推进别的事,别干等。
   【禁止用 sleep 轮询后台任务】后台子代理完成时结果会自动回灌,不要用 Bash 跑 sleep 来等待、
   也不要反复 JobOutput 检查状态——把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。真想看跑得怎么样了,
   用 JobOutput 看一眼中间进度即可,同样不要连续循环调用。
 - 任务大到需分工时,按阶段编排:研究(并行)→ 综合 → 实现 → 验证。
-  · 研究=只读探查:用 agent_type:"explore"(默认继承当前主模型)并行派;耗时的用 background:true 后台派。
+  · 研究=只读探查:用 agent_type:"explore"(默认继承当前主模型)并行派。
     派出后把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。
   · 任务分工:研究/搜索/定位走只读 explore;综合、实现、验证由你完成。仅在确认网关支持时显式指定其他模型，不要猜测模型 ID。
   · worker 看不到当前对话——每个 worker 的 prompt 必须【自包含】:背景、目标、要产出什么、约束。
@@ -791,14 +790,13 @@ export const LONG_TASK_DIRECTIVE_EN = `[Long-task autonomous mode enabled]
 You will autonomously and continuously drive this long task to completion. Guidelines:
 - Use TodoWrite to decompose the task and maintain the checklist, updating status as you go (only one in_progress at a time).
 - Drive forward autonomously; don't stop to ask the user at every step. When you can decide on your own, use reasonable defaults and briefly state your reasoning.
-- Leverage parallelism: for mutually independent investigation/analysis, dispatch subagents in parallel via agent's tasks[].
-- For time-consuming independent subtasks that can run alongside other work, use agent's background:true — returns immediately, non-blocking,
-  results auto-notify on completion; you can advance other things simultaneously, don't just wait.
+- Leverage parallelism: for mutually independent investigation/analysis, call Agent several times in one message to dispatch subagents in parallel. Subagents always run in the background —
+  the call returns immediately and results arrive as a new message; you can advance other things simultaneously, don't just wait.
   [NEVER use sleep to poll background tasks] Background subagent results auto-inject on completion - do NOT run sleep via Bash to wait,
   and do NOT repeatedly call JobOutput to check status. Finish whatever does not depend on the result, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll.
   If you genuinely want to check progress, a single JobOutput call is fine — but don't loop it either.
 - When tasks are large enough to need division of labor, orchestrate in phases: research (parallel) → synthesize → implement → verify.
-  · Research = read-only exploration: dispatch with agent_type:"explore" (inherits the current main model by default) in parallel; for time-consuming ones use background:true.
+  · Research = read-only exploration: dispatch with agent_type:"explore" (inherits the current main model by default) in parallel.
     After dispatching: Finish whatever does not depend on the result, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll.
   · Task division: research/search/location goes to read-only explore; you handle synthesis, implementation and verification. Only override the model when its exact ID is known to be supported by the gateway.
   · Workers cannot see the current conversation — each worker's prompt must be [self-contained]: background, goal, what to produce, constraints.

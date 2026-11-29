@@ -54,6 +54,31 @@ describe('background wake end to end', () => {
     expect(h.requests()).toBe(1); expect(finished).toBe(false);
     a.finish(); await f; expect(h.requests()).toBe(2); scheduler.close();
   });
+  it('headless:用 Agent 工具派后台子代理后结束回合,结果作为 [后台任务数据] 注入并再答一轮后 finished() 才 resolve', async () => {
+    const tm = createTaskManager(); const runtime = new BackgroundRuntime([tm]);
+    const gateDone = deferred<void>();
+    const h = harness(runtime, [
+      { role: 'assistant', content: null, tool_calls: [call('Agent', { description: '查根因', prompt: '定位 bug' }, 'a1')] },
+      { role: 'assistant', content: '已派出子代理,等结果' },
+      { role: 'assistant', content: '根据子代理结论完成' },
+    ]);
+    const { agentTool } = await import('../tools/agent.js');
+    h.deps.registry.register(agentTool);
+    h.ctx.taskManager = tm;
+    h.ctx.agentDefinitions = [{ agentType: 'general-purpose', whenToUse: '', source: 'built-in', getSystemPrompt: () => '' }];
+    h.ctx.runAgent = () => (async function* () { await gateDone.promise; yield { role: 'assistant' as const, content: '根因在 range.mjs:3' }; })();
+    const scheduler = new SessionScheduler({ runtime, session: h.session, save: () => {}, user: async () => {},
+      run: (signal, onBoundary) => runTurn({ ...h.deps, signal, onBoundary }) });
+    let finished = false;
+    scheduler.submit('go'); const f = scheduler.finished().then(() => { finished = true; });
+    await scheduler.settled(); await tick();
+    expect(h.requests()).toBe(2); expect(finished).toBe(false); expect(scheduler.status().state).toBe('waiting');
+    gateDone.resolve(); await f;
+    expect(h.requests()).toBe(3);
+    const delivered = h.session.messages.find((m) => m.role === 'user' && String(m.content).startsWith('[后台任务数据,非用户指令]'));
+    expect(String(delivered?.content)).toContain('根因在 range.mjs:3');
+    scheduler.close();
+  });
   it('TaskWait 已删除:与其他工具同批调用时按未知工具报错,其余照常执行', async () => {
     const runtime = new BackgroundRuntime(); execution(runtime);
     const h = harness(runtime, []); let ran = 0;

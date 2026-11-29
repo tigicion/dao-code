@@ -6,7 +6,6 @@ import path from "node:path";
 import type { ChatMessage } from "../client/types.js";
 import { ONE_SHOT_AGENT_TYPES } from "./agent_tools.js";
 import type { AgentDef } from "./agent_defs.js";
-import type { CacheSafeParams } from "./runAgent.js";
 import { runAsyncAgentLifecycle, type AsyncAgentTaskManager } from "./agent_lifecycle.js";
 import { getAgentModel } from "../config/model_selection.js";
 
@@ -67,13 +66,10 @@ export async function resumeAgentBackground(opts: {
   subagentsDir: string;
   agentDefs: AgentDef[];
   runAgent: (params: {
-    model?: string;
     agentDef: AgentDef;
     promptMessages: ChatMessage[];
-    isAsync: boolean;
     override?: { abortController?: AbortController; agentId?: string };
     worktreePath?: string;
-    onCacheSafeParams?: (params: CacheSafeParams) => void;
   }) => AsyncGenerator<ChatMessage, void>;
   registerAsyncAgent: (opts: { agentId: string; description: string }) => { agentId: string; runId?: string; abortController: AbortController };
   taskManager: AsyncAgentTaskManager;
@@ -108,14 +104,11 @@ export async function resumeAgentBackground(opts: {
     isBuiltInAgent: agentDef.source === "built-in",
     prompt,
     model,
-    makeStream: (onCacheSafeParams) => opts.runAgent({
+    makeStream: () => opts.runAgent({
       agentDef,
-      model,
       promptMessages,
-      isAsync: true,
       override: { abortController: bgTask.abortController, agentId },
       worktreePath: meta?.worktreePath,
-      onCacheSafeParams,
     }),
     taskManager,
   });

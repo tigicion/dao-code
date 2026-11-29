@@ -20,11 +20,11 @@ describe('BackgroundRuntime', () => {
     if (kind === 'attention') b.attention(); else b.finish(kind);
     expect(runtime.ready(handle)).toBe(true);
   });
-  it('validates all targets atomically, excludes manual/foreground, enforces distinct limit', () => {
+  it('validates all targets atomically, excludes manual tasks, enforces distinct limit', () => {
     const tm = createTaskManager(); const runtime = new BackgroundRuntime([tm]);
-    const manual = tm.create('todo'); tm.registerAgentForeground({ agentId: 'fg', description: 'foreground' });
+    const manual = tm.create('todo');
     execution(runtime, 'a');
-    for (const id of ['missing', manual, 'fg']) expect(() => runtime.prepare({ ids: ['a', id], mode: 'any' })).toThrow();
+    for (const id of ['missing', manual]) expect(() => runtime.prepare({ ids: ['a', id], mode: 'any' })).toThrow();
     expect(runtime.activeWaits).toBe(0);
     expect(() => runtime.prepare({ ids: [], mode: 'any' })).toThrow();
     expect(() => runtime.prepare({ ids: Array.from({ length: 33 }, (_, i) => `${i}`), mode: 'any' })).toThrow();

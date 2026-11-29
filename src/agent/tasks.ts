@@ -35,15 +35,8 @@ export interface TaskManager {
   // 不接受手动改 status,防止和自动结算打架——但 description 任何时候都能改)。
   // status 改为 completed/failed 时,和 promise 结算路径一样入队 <task-notification>。
   update(id: string, patch: { status?: "completed" | "failed" | "canceled"; result?: string; description?: string }, runId?: string): boolean;
-  // 前台任务在"没有转后台、正常跑完"这条路径上结算:running -> completed,但不入队 <task-notification>
-  // (结果已经作为工具调用本身的返回值同步交给父代理了,再入队会在下一回合边界重复投递同一个结果)。
-  // 只做状态收尾,好让 cancelAll()/JobStop 别把一个早就跑完的前台任务当成还在运行的任务去"中止"。
-  // status 默认 completed;runOne 内部抛错时传 "failed" 结算(错误本身已经作为异常同步抛给父代理)。
-  settle(id: string, status?: "completed" | "failed"): boolean;
-  // 给运行中的任务追加一条消息(SendMessage),由其在下一个工具回合边界消费。
-  // 运行中任务给父代理发一条 mid-run 消息(进度/发现/提问):入通知队列 + 触发 onChange。
+  // 运行中任务发一条中途消息(Monitor 推送输出用):attention 入通知队列,progress 只更新 summary。
   emitFromTask(id: string, message: string, kind?: MessageKind, runId?: string): boolean;
-  // 取出并清空某任务的待消费消息(子代理 runTurn 在回合边界调用)。
   drainNotifications(): string[]; // 取出并清空待通知(已完成/失败任务的 XML 通知)
   hasPending(): boolean;
   running(): BgTask[];
@@ -53,18 +46,8 @@ export interface TaskManager {
   cancelAll(): void;
   subscribe(cb: (event: ExecutionEvent) => void): () => void;
   onChange(cb: () => void): void; // 任务状态变化(启动/完成/失败/取消)时回调,驱动 UI 刷新与通知处理
-  // 前台 agent 注册。taskId 恒等于 agentId(与 registerAsyncAgent 用同一套 id 空间)——此前这里
-  // 另起一个 task-N 计数器,和子代理自己的 agentId 是两套不相干的 id,导致 TaskSend/cancel 用
-  // task-N 发消息,而子代理的 drainPending 却用 agentId 去读,两边永远对不上号,消息发了等于没发。
-  // 内部自建 abortController 并随结果返回(与 registerAsyncAgent 同一套写法)——调用方不用自己
-  // new 一个再传进来,这样 cancel()/JobStop 才能真正中止这个还在跑的子代理,而不是只翻状态位。
-  // 前台就是前台:同步等到它跑完,不会被任何计时器悄悄转后台——需要后台就在派发时显式声明
-  // (Agent 工具的 background 参数),真要中途打断一个跑太久的前台调用,用户自己 ESC。
-  registerAgentForeground(opts: { agentId: string; description: string }): { taskId: string; abortController: AbortController };
-  // 新增:后台 agent 注册(独立 AbortController)
+  // 后台子代理注册(独立 AbortController,JobStop/cancel 经它中止)
   registerAsyncAgent(opts: { agentId: string; description: string }): { agentId: string; runId: string; abortController: AbortController };
-  // 新增:更新任务摘要
-  updateSummary(taskId: string, summary: string, runId?: string): boolean;
   // 新增:追加消息到任务的实时消息列表
   appendMessage(taskId: string, message: ChatMessage, runId?: string): boolean;
 }
@@ -215,16 +198,6 @@ export function createTaskManager(): TaskManager {
       notify();
       return true;
     },
-    settle(id, status = "completed") {
-      const t = tasks.get(id);
-      if (!t || isTerminal(t.status)) return false;
-      t.status = t.status === "canceling" ? "canceled" : status;
-      t.endedAt = Date.now();
-      controllers.delete(id);
-      gcFinished();
-      notify();
-      return true;
-    },
     emitFromTask(id, message, kind = "attention", runId) {
       const t = tasks.get(id);
       if (!t || t.status !== "running" || (runId && t.runId !== runId)) return false;
@@ -258,14 +231,6 @@ export function createTaskManager(): TaskManager {
     onChange(cb) {
       onChangeCb = cb;
     },
-    registerAgentForeground(opts) {
-      const id = opts.agentId;
-      const ac = new AbortController();
-      tasks.set(id, { id, runId: randomUUID(), kind: "agent", description: opts.description, status: "running", startedAt: Date.now() });
-      controllers.set(id, ac);
-      notify();
-      return { taskId: id, abortController: ac };
-    },
     registerAsyncAgent(opts) {
       const id = opts.agentId;
       const ac = new AbortController();
@@ -274,13 +239,6 @@ export function createTaskManager(): TaskManager {
       notify();
       publish(tasks.get(id)!, "started");
       return { agentId: id, runId: tasks.get(id)!.runId, abortController: ac };
-    },
-    updateSummary(taskId, summary, runId) {
-      const t = tasks.get(taskId);
-      if (!t || (runId && t.runId !== runId)) return false;
-      t.summary = summary;
-      publish(t, "progress", summary);
-      return true;
     },
     appendMessage(taskId, message, runId) {
       const t = tasks.get(taskId);

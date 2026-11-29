@@ -35,7 +35,6 @@ describe("resumeAgentBackground", () => {
   function mkTaskManager() {
     return {
       appendMessage: vi.fn(() => true),
-      updateSummary: vi.fn(() => true),
       update: vi.fn(() => true),
     };
   }
@@ -50,7 +49,7 @@ describe("resumeAgentBackground", () => {
     await expect(resumeAgentBackground(opts)).rejects.toThrow("缺少可继承的主模型");
     expect(registerAsyncAgent).not.toHaveBeenCalled();
     await resumeAgentBackground({ ...opts, parentModel: "Current-GLM-Channel" });
-    expect(runAgent).toHaveBeenCalledWith(expect.objectContaining({ model: "Current-GLM-Channel" }));
+    expect(runAgent).toHaveBeenCalledTimes(1);
     await new Promise((r) => setImmediate(r));
     expect(taskManager.update).toHaveBeenCalledWith(agentId, { status: "completed", result: "完成" }, undefined);
   });
@@ -108,7 +107,6 @@ describe("resumeAgentBackground", () => {
     expect(result.agentId).toBe(agentId);
     expect(receivedParams.worktreePath).toBe("/tmp/wt-1");
     expect(receivedParams.override.abortController).toBe(capturedAbortController);
-    expect(receivedParams.isAsync).toBe(true);
 
     // 生命周期是 fire-and-forget 启动的,等它跑完再断言结算结果
     await new Promise((r) => setTimeout(r, 20));
