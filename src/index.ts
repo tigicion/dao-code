@@ -1787,7 +1787,7 @@ async function main() {
             const rules = [...new Set([...loadedPerms.allow, ...g.rules])];
             const dirs = [...new Set([...loadedPerms.additionalDirectories, ...g.dirs])];
             return { handled: true, output:
-              `权限(模式 ${getMode() === "bypassPermissions" ? "全权放行" : "默认"})\n` +
+              `权限(模式 ${getMode() === "bypassPermissions" ? "免审批" : "默认"})\n` +
               `边界目录(工作区外也可写):\n${dirs.length ? dirs.map((d) => `  ${d}  (${src("additionalDirectories", d)})`).join("\n") : "  (无)"}\n` +
               `放行规则:\n${rules.length ? rules.map((r) => `  ${r}  (${src("allow", r)})`).join("\n") : "  (无)"}\n` +
               `移除:/permissions remove <目录或规则>` };
@@ -2012,22 +2012,22 @@ async function main() {
             return { handled: true, output: `账户 · 当前来源 ${keySource}\n${list}\n(Ink 下直接 /account 弹选择器;/account add <key> [provider] [name] 添加 · /account <名> 切换 · /account rm <名> 删除)` };
           }
           if (name === "bypass" || name === "yolo") { // /yolo 保留为别名
-            // /yolo 是全权放行的快捷开关(可开可关,与 /mode 全权放行 等价)。
+            // /yolo 是免审批的快捷开关(可开可关,与 /mode 免审批 等价)。
             if (yolo) {
               yolo = false;
-              return { handled: true, output: "全权放行已关闭:恢复默认(工作区内放行,越界/凭据/MCP/灾难命令才问)。" };
+              return { handled: true, output: "免审批已关闭:恢复默认(工作区内放行,越界/凭据/MCP/灾难命令才问)。" };
             }
             session.mode = "normal";
             yolo = true;
-            return { handled: true, output: "⚡ 全权放行:免审批已开启(灾难命令仍需确认)。慎用。" };
+            return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
           }
           if (name === "mode") {
             const arg = line.trim().split(/\s+/)[1];
-            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "全权放行" : "默认"}${session.mode === "plan" ? "(规划只读中)" : ""}。Shift+Tab 在 默认 ↔ 全权放行 间切换;也可 /mode <default|yolo>。` };
-            if (arg === "yolo" || arg === "bypass" || arg === "bypassPermissions" || arg === "全权放行") {
+            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "免审批" : "默认"}${session.mode === "plan" ? "(规划只读中)" : ""}。Shift+Tab 在 默认 ↔ 免审批 间切换;也可 /mode <default|yolo>。` };
+            if (arg === "yolo" || arg === "bypass" || arg === "bypassPermissions" || arg === "免审批") {
               session.mode = "normal";
               yolo = true;
-              return { handled: true, output: "⚡ 全权放行:免审批已开启(灾难命令仍需确认)。慎用。" };
+              return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
             }
             if (arg === "default" || arg === "默认") {
               yolo = false;
@@ -2137,7 +2137,7 @@ async function main() {
           sessionId: store.id,
         }),
         cycleMode: () => {
-          // Shift+Tab 两档切换:默认 ↔ 全权放行(yolo)。
+          // Shift+Tab 两档切换:默认 ↔ 免审批(yolo)。
           yolo = !yolo;
           session.mode = "normal";
           const next: PermissionMode = getMode();

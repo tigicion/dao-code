@@ -1094,7 +1094,7 @@ export function App(deps: AppDeps) {
       exitArmedTimer.current = setTimeout(() => setExitArmed(false), 2000);
       return;
     }
-    // Shift+Tab:权限模式在 默认 ↔ 全权放行 间切换,随时可用。
+    // Shift+Tab:权限模式在 默认 ↔ 免审批 间切换,随时可用。
     if (key.tab && key.shift && deps.cycleMode) {
       const m = deps.cycleMode();
       setStatus(deps.getStatus());

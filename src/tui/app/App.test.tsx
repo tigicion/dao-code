@@ -1269,7 +1269,7 @@ describe("App", () => {
       />,
     );
     expect(lastFrame()).toContain("长任务");
-    expect(lastFrame()).toContain("全权放行"); // yolo 状态栏文案(中文名)
+    expect(lastFrame()).toContain("免审批"); // yolo 状态栏文案(中文名)
   });
 
   it("后台任务通知 → 自动作为新回合处理(注入结果)", async () => {
@@ -1381,7 +1381,7 @@ describe("App", () => {
     await delay();
     const f = lastFrame()!;
     expect(f).toContain("permission mode →");
-    expect(f).toContain("Full grant");
+    expect(f).toContain("No approval");
     expect(f).not.toContain("权限模式");
   });
 
