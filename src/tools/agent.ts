@@ -30,8 +30,8 @@ function release(s: Slots): void {
   s.waiters.shift()?.();
 }
 
-const END_TURN_ZH = "把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。";
-const END_TURN_EN = "Finish whatever does not depend on the result, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll.";
+const END_TURN_ZH = "不要自己重做已交给子代理的事;把与它无关的工作做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。";
+const END_TURN_EN = "Do not redo work you handed to the subagent; finish unrelated work, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll.";
 
 export const agentTool = defineTool({
   name: "Agent",
@@ -39,13 +39,13 @@ export const agentTool = defineTool({
     "把一件自包含的独立任务交给后台子代理:它在自己的上下文里用同样的工具跑完,只把最终结果作为新消息发回给你。" +
     "它看不到当前对话,prompt 要写全背景、文件路径和要它回报什么。要并行就在同一条消息里多次调用。" +
     `派出后${END_TURN_ZH}` +
-    "读具体文件、搜一个符号这类一两步的事直接自己做,不要派子代理。子代理回报的是它自称做了什么,涉及代码改动时自己复核关键结论。" +
+    "读具体文件、搜一个符号这类一两步的事直接自己做,不要派子代理。调查/定位类结果直接采用,不要自己再查一遍;只有子代理改了代码时,才自己复核关键结论(看 diff、跑测试)。" +
     "agent_type 见系统提示的可用子代理类型,省略为 general-purpose。",
   descriptionEn:
     "Hand a self-contained, independent task to a background subagent: it runs with the same tools in its own context and sends only its final result back to you as a new message. " +
     "It cannot see this conversation, so the prompt must include the background, file paths and what to report. To parallelize, call this several times in one message. " +
     `After dispatching: ${END_TURN_EN} ` +
-    "Do one- or two-step things yourself (reading a known file, finding a symbol) instead of dispatching. A subagent reports what it claims it did; verify key conclusions yourself when code changed. " +
+    "Do one- or two-step things yourself (reading a known file, finding a symbol) instead of dispatching. Use investigation/lookup results as-is instead of re-checking them yourself; only when the subagent changed code, verify key conclusions (read the diff, run tests). " +
     "agent_type: see the available subagent types in the system prompt; defaults to general-purpose.",
   capability: "plan",
   approval: "auto",
