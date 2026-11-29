@@ -76,3 +76,17 @@ export async function recoverBackground(store: DurableStore, runtime: Background
     if (runtime.fault)
         throw runtime.fault;
 }
+export const RECOVERY_DECIDE_USAGE = "用法：/recovery decide <待核实或已中断的 taskId> <completed|failed|canceled> <核实证据>";
+/** 用户核实 unknown 或确认历史中断:持久化决定并发布终态,之后不再挡住新任务、重启也不再要求确认。返回 undefined 表示已记录。 */
+export function decideRecovery(store: DurableStore, runtime: BackgroundRuntime, taskId: string, status: string, evidence: string, inTransaction?: () => void): string | undefined {
+    const snapshot = runtime.snapshot(taskId);
+    if (!snapshot || (snapshot.status !== "unknown" && snapshot.status !== "interrupted") || !["completed", "failed", "canceled"].includes(status) || !evidence.trim())
+        return RECOVERY_DECIDE_USAGE;
+    const final = status as "completed" | "failed" | "canceled";
+    store.atomic(() => {
+        store.setLaunch(snapshot.runId, { resolvedByUser: true });
+        runtime.publish({ type: final, snapshot: { ...snapshot, status: final, result: `[用户核实] ${evidence.trim()}` }, eventId: `${snapshot.runId}:user-decision` });
+        inTransaction?.();
+    });
+    return undefined;
+}

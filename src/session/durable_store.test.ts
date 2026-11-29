@@ -6,7 +6,7 @@ import { DurableStore, readDurableState } from "./durable_store.js";
 import { BackgroundRuntime } from "../agent/background_runtime.js";
 import { SessionScheduler } from "../agent/session_scheduler.js";
 import { Session } from "./session.js";
-import { repairToolPairs } from "./recovery.js";
+import { repairToolPairs, decideRecovery } from "./recovery.js";
 import type { PersistedState } from "./log.js";
 const roots: string[] = [];
 const stores: DurableStore[] = [];
@@ -38,6 +38,39 @@ describe("durable recovery transactions", () => {
         let calls=0;const scheduler=new SessionScheduler({runtime,session:new Session("sys","test"),save:()=>store.save(checkpoint(),runtime.checkpoint()),user:async()=>{},run:async()=>{calls++;return {kind:"completed"};}});
         scheduler.recover();store.save(checkpoint(),runtime.checkpoint());await scheduler.finished();
         expect(store.background()?.state).toBe("paused");expect(store.background()?.wait).toBeUndefined();expect(runtime.activeWaits).toBe(0);expect(calls).toBe(0);scheduler.close();
+    });
+    it("旧 all 等待记录:部分完成不唤醒,全部完成才唤醒;之后的新等待不再带句柄", async () => {
+        const s = open(); const r = new BackgroundRuntime(); r.bind(s);
+        const b = { ...run, taskId: "shell-2", runId: "run-2" }, c = { ...run, taskId: "shell-3", runId: "run-3" };
+        for (const x of [run, b, c]) r.publish({ type: "started", snapshot: x });
+        r.prepare({ ids: [run.taskId, b.taskId], mode: "all" }); s.save(checkpoint(), r.checkpoint()); s.close();
+        const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next); const session = new Session("system", "test"); let calls = 0;
+        const scheduler = new SessionScheduler({ runtime: restored, session, save: () => next.save(checkpoint(session.messages), restored.checkpoint()), user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } });
+        scheduler.recover(); await scheduler.settled();
+        restored.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); await scheduler.settled();
+        expect(calls).toBe(0); expect(scheduler.status().state).toBe("waiting");
+        restored.publish({ type: "completed", snapshot: { ...b, status: "completed" } }); await scheduler.settled();
+        expect(calls).toBe(1); expect(scheduler.status().state).toBe("waiting");
+        const stored = next.background()!; expect(stored.state).toBe("waiting"); expect(stored.wait).toBeUndefined();
+        expect(session.messages.filter((m) => String(m.content).includes("[后台任务数据"))).toHaveLength(1);
+        scheduler.close();
+    });
+    it("历史中断确认一次后不再挡住新任务,重启后也不再要求确认", async () => {
+        const s = open(); const r = new BackgroundRuntime(); r.bind(s);
+        r.publish({ type: "started", snapshot: run });
+        r.publish({ type: "interrupted", snapshot: { ...run, status: "interrupted" }, requiresAttention: true, eventId: "run-1:interrupted" });
+        const session = new Session("system", "test"); let calls = 0;
+        const make = (rt: BackgroundRuntime, st: DurableStore) => new SessionScheduler({ runtime: rt, session, save: () => st.save(checkpoint(session.messages), rt.checkpoint()), user: async (t) => { session.addUser(t); }, run: async () => { calls++; return { kind: "completed" }; } });
+        s.save(checkpoint(), r.checkpoint()); const scheduler = make(r, s); scheduler.recover(); await scheduler.finished();
+        expect(scheduler.status().state).toBe("paused"); expect(calls).toBe(0);
+        expect(decideRecovery(s, r, "shell-1", "failed", "")).toMatch(/用法/);
+        expect(decideRecovery(s, r, "shell-1", "failed", "进程确认已退出")).toBeUndefined();
+        scheduler.submit("继续"); await scheduler.finished();
+        expect(calls).toBe(1); expect(scheduler.status().state).toBe("idle"); scheduler.close(); s.close();
+        const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next);
+        expect(restored.snapshot("shell-1")?.status).toBe("failed");
+        const again = make(restored, next); again.recover(); again.submit("再来"); await again.finished();
+        expect(calls).toBe(2); expect(again.status().state).toBe("idle"); again.close();
     });
     it("durable result attachments detect loss instead of silently truncating",()=>{
         const store=open(),runtime=new BackgroundRuntime();runtime.bind(store);const text="result ".repeat(5000);

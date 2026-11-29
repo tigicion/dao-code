@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createDeckBridge } from "./agent/deck_bridge.js";
-import { recoverBackground, repairToolPairs } from "./session/recovery.js";
+import { decideRecovery, recoverBackground, repairToolPairs } from "./session/recovery.js";
 import type { SessionStore } from "./session/log.js";
 import { runShellRunner } from "./tools/shell_runner.js";
 import { getBackend } from "./obs/backend.js";
@@ -1188,13 +1188,10 @@ async function main() {
     };
     if(verb==="resolve") {store.atomic(()=>{store.resolveTool(scope??"",id??"",rest.join(" "));recordDecision(line);});return "已记录核实决定；请发送下一条指令继续。";}
     if(verb==="decide") {
-      const snapshot=backgroundRuntime.snapshot(scope??"");
-      if(!snapshot||snapshot.status!=="unknown"||!["completed","failed","canceled"].includes(id??"")||!rest.length)return "用法：/recovery decide <待核实 taskId> <completed|failed|canceled> <核实证据>";
-      store.atomic(()=>{store.setLaunch(snapshot.runId,{resolvedByUser:true});
-      backgroundRuntime.publish({type:id as "completed"|"failed"|"canceled",snapshot:{...snapshot,status:id as "completed"|"failed"|"canceled",result:`[用户核实] ${rest.join(" ")}`},eventId:`${snapshot.runId}:user-decision`});recordDecision(line);});
-      return "已记录该任务的核实结果；请发送下一条指令继续。";
+      const usage=decideRecovery(store,backgroundRuntime,scope??"",id??"",rest.join(" "),()=>recordDecision(line));
+      return usage??"已记录该任务的核实结果；请发送下一条指令继续。";
     }
-    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>";
+    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 或确认已中断的后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>";
   };
   const preserveStop=()=>{try{backgroundRuntime.setState("paused",true);}catch{}};
   process.once("SIGTERM",preserveStop);process.once("SIGINT",preserveStop);
