@@ -8,6 +8,8 @@ import { scrubbedEnv } from "./safe_env.js";
 import type { ExecutionSnapshot } from "../agent/background_types.js";
 export interface RunnerManifest {
     sessionId: string;
+    /** 常驻服务标记;执行进程据此重建的快照要保留它。 */
+    service?: boolean;
     taskId: string;
     runId: string;
     command: string;
@@ -30,7 +32,7 @@ export interface RunnerState {
 export async function runShellRunner(dir: string): Promise<void> {
     const manifest = JSON.parse(readFileSync(path.join(dir, "manifest.json"), "utf8")) as RunnerManifest;
     const token = readFileSync(path.join(dir, "capability"), "utf8");
-    const state: RunnerState = { snapshot: { taskId: manifest.taskId, runId: manifest.runId, kind: "shell", background: true, description: manifest.command, status: "running", recovery: "runner", runnerDir: dir }, identity: processIdentity()!, epoch: 0, started: false };
+    const state: RunnerState = { snapshot: { taskId: manifest.taskId, runId: manifest.runId, kind: "shell", background: true, description: manifest.command, status: "running", recovery: "runner", runnerDir: dir, ...(manifest.service ? { service: true } : {}) }, identity: processIdentity()!, epoch: 0, started: false };
     const clients = new Set<Socket>();
     let child: ChildProcess | undefined, canceled = false, finished = false;
     let startupTimer: ReturnType<typeof setTimeout> | undefined;

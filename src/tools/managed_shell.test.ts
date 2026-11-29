@@ -104,6 +104,10 @@ describe("managed shell durable boundaries (real processes)", () => {
         const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit, { service: true });
         shells.push(shell);
         expect(shell.snapshot.service).toBe(true);
+        // 等执行进程写回自己的状态(它会按 manifest 重建快照),标记仍在
+        const stateFile = path.join(shell.dir, "runner-state.json");
+        for (let i = 0; i < 100 && !existsSync(stateFile); i++) await new Promise((r) => setTimeout(r, 50));
+        expect(JSON.parse(readFileSync(stateFile, "utf8")).snapshot.service).toBe(true);
         expect(store.runs().find((r) => r.runId === shell.snapshot.runId)?.service).toBe(true);
         const runtime = new BackgroundRuntime(); runtime.bind(store);
         expect(runtime.running().map((r) => r.taskId)).toEqual([shell.snapshot.taskId]);

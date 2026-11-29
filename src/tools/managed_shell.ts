@@ -176,7 +176,7 @@ export class ManagedShell {
         const sb = sandboxSpawn(command, cwd);
         if (sb && "error" in sb)
             throw new Error(sb.error);
-        const manifest: RunnerManifest = { sessionId: store.sessionId, taskId, runId, command, cwd, endpoint: runnerEndpoint(runId), spawnSpec: sb ?? undefined };
+        const manifest: RunnerManifest = { sessionId: store.sessionId, taskId, runId, command, cwd, endpoint: runnerEndpoint(runId), spawnSpec: sb ?? undefined, ...(opts.service ? { service: true } : {}) };
         store.saveRun(snapshot);
         store.setLaunch(runId, { granted: false, tool: toolExecution.getStore() });
         durableJson(path.join(dir, "manifest.json"), manifest);
