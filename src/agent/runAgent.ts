@@ -408,7 +408,6 @@ ${skill.body}` });
           ...(auditSink ? { auditSink, auditId: { agent: "sub" as const, subId: agentId, depth: subDepth } } : {}),
         });
         if (outcome?.kind === "failed") throw outcome.error;
-        if (outcome?.kind === "waiting") throw new Error("子代理不支持嵌套等待");
         if (outcome?.kind === "interrupted") throw new Error("子代理已中断");
       })();
 

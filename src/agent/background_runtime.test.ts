@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { BackgroundRuntime, WaitControl } from './background_runtime.js';
+import { BackgroundRuntime } from './background_runtime.js';
 import { execution } from './background_test_helpers.js';
 import { createTaskManager } from './tasks.js';
 
@@ -31,17 +31,6 @@ describe('BackgroundRuntime', () => {
     const h = runtime.prepare({ ids: Array(50).fill('a'), mode: 'any' }).handle;
     expect(h.targets).toHaveLength(1);
     runtime.dispose();
-  });
-  it('completion before prepare is ready; completion during save remains visible after commit', () => {
-    const runtime = new BackgroundRuntime(); const a = execution(runtime); const control = new WaitControl(runtime);
-    expect(JSON.parse(control.request({ ids: ['a'], mode: 'any' })).status).toBe('waiting');
-    a.finish(); const h = control.commit()!;
-    expect(runtime.ready(h)).toBe(true); expect(runtime.events()).toHaveLength(1);
-    runtime.release(h);
-    const ready = new WaitControl(runtime);
-    expect(JSON.parse(ready.request({ ids: ['a'], mode: 'any' })).status).toBe('ready');
-    expect(runtime.events()).toHaveLength(1); // not acked before save
-    expect(ready.commit()).toBeUndefined(); expect(runtime.events()).toHaveLength(0);
   });
   it('wait binds runId; duplicate/late terminal cannot overwrite new execution', () => {
     const tm = createTaskManager(); const runtime = new BackgroundRuntime([tm]);

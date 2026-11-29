@@ -1584,7 +1584,7 @@ describe('App shared scheduler', () => {
     const tabAttention = { mark: vi.fn(), clear: vi.fn() };
     let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session: new Session('', 'm'), save: () => {}, user: async () => {},
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle }
+      run: async () => ++runs === 1 ? { kind: 'completed' }
         : runs === 3 ? { kind: 'failed', error: new Error('后续请求失败') } : { kind: 'completed' } });
     const ui = render(<App {...makeDeps({ scheduler, tabAttention })} />);
     try {
@@ -1611,7 +1611,7 @@ describe('App shared scheduler', () => {
     const { execution } = await import('../../agent/background_test_helpers.js');
     const runtime = new BackgroundRuntime(); const task = execution(runtime); const session = new Session('', 'm'); let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async () => {},
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle } : { kind: 'completed' } });
+      run: async () => { runs++; return { kind: 'completed' }; } });
     const runCommand = vi.fn(() => ({ handled: true, output: 'status result' }));
     const ui = render(<App {...makeDeps({ scheduler, runCommand })} />);
     try {
@@ -1631,7 +1631,7 @@ describe('App shared scheduler', () => {
     const { execution } = await import('../../agent/background_test_helpers.js');
     const runtime = new BackgroundRuntime(); const a = execution(runtime); const session = new Session('', 'm'); let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async (text) => { session.addUser(text); },
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle } : { kind: 'completed' } });
+      run: async () => { runs++; return { kind: 'completed' }; } });
     const ui = render(<App {...makeDeps({ scheduler })} />);
     try {
       scheduler.submit('start'); await scheduler.settled(); await delay();

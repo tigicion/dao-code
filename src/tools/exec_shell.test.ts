@@ -24,7 +24,9 @@ describe("Bash tool", () => {
   it("starts a background process and returns its id with auto-notify hint", async () => {
     const out = await execShellTool.handler({ command: "echo bg", background: true }, ctx);
     expect(out).toMatch(/id=proc-\d+/);
-    expect(out).toContain("自动通知");
+    expect(out).toContain("结束回合");
+    expect(out).toContain("作为新消息送达");
+    expect(out).not.toContain("TaskWait");
   });
 
   it("前台执行(即便非零退出)清空 pendingUnverifiedWrites——任何一次真实执行都算已有反馈,不判定针对哪个文件", async () => {

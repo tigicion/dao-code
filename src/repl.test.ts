@@ -245,7 +245,7 @@ describe('REPL shared scheduler', () => {
     const runtime = new BackgroundRuntime(); const task = execution(runtime); const session = new Session('SYS', 'm');
     let runs = 0; let reads = 0; const eof = deferred<string | null>();
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async () => {},
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'all' }).handle } : { kind: 'completed' } });
+      run: async () => { runs++; return { kind: 'completed' }; } });
     try {
       scheduler.submit('start'); await scheduler.settled();
       const repl = runRepl({ scheduler, session, readLine: async () => ++reads === 1 ? command : eof.promise,
@@ -281,7 +281,7 @@ describe('REPL shared scheduler', () => {
     const runtime = new BackgroundRuntime(); const a = execution(runtime); const session = new Session('SYS', 'm');
     const next = deferred<string | null>(); let reads = 0; let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async (text) => { session.addUser(text); },
-      run: async () => ++runs === 1 ? { kind: 'waiting', wait: runtime.prepare({ ids: ['a'], mode: 'any' }).handle } : { kind: 'completed' } });
+      run: async () => { runs++; return { kind: 'completed' }; } });
     const repl = runRepl({ scheduler, session, readLine: async () => ++reads === 1 ? 'start' : next.promise,
       runTurn: async () => { throw new Error('legacy path used'); }, compact: async () => {}, write: () => {} });
     await tick(); expect(runs).toBe(1); expect(reads).toBe(2);

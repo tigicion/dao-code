@@ -34,7 +34,7 @@ const AGENT_TOOL_PROMPT_ZH =
   "别重复子代理正在做的工作:如果你把一项调查派给了子代理,就不要自己也去跑同样的搜索。\n" +
   "何时不该用:要读某个具体文件路径,直接 Read;要搜某个类/函数定义,直接 Grep/Glob;" +
   "只需在 2-3 个文件里搜代码,直接 Read。这些简单搜索不值得派子代理。\n" +
-  "后台子任务完成后会自动通知。先做其他独立工作;没有其他工作时单独调用 TaskWait 等待所需任务,不要连续调用 TaskOutput/TaskGet/TaskList。" +
+  "后台子任务完成后会自动通知:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询,不要连续调用 TaskOutput/TaskGet/TaskList。" +
   "仅在用户询问进度或有具体排查需要时用 TaskOutput 查看中间消息,发现偏离任务目标时可用 TaskStop 终止。\n" +
   "写 prompt 的指引:像给刚进门的聪明同事 brief--子代理没看过当前对话,不知道你试过什么、为什么这个任务重要。" +
   "说清目标与背景、已排除的方向、需要判断而非窄指令的上下文。需要短回复就说『200 字以内回报』。" +
@@ -61,7 +61,7 @@ const AGENT_TOOL_PROMPT_EN =
   "Don't duplicate work that subagents are already doing - if you delegate research to a subagent, do not also perform the same searches yourself.\n" +
   "When NOT to use: to read a specific file path, use Read directly; to search for a class/function definition, use Grep/Glob directly; " +
   "to search within 2-3 specific files, use Read directly. These simple searches don't warrant a subagent.\n" +
-  "Background tasks notify you automatically on completion. Do independent work first; if none remains, call TaskWait alone for the required task IDs. " +
+  "Background tasks notify you automatically on completion. Finish whatever does not depend on the result, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll. " +
   "Do not repeatedly call TaskOutput/TaskGet/TaskList. Check intermediate progress only for a user request or a concrete investigation; use TaskStop if needed.\n" +
   "Writing the prompt: brief the agent like a smart colleague who just walked into the room - it hasn't seen this conversation. " +
   "Explain what you're trying to accomplish and why. Describe what you've already learned or ruled out. " +
@@ -250,7 +250,7 @@ export const agentTool = defineTool({
           taskManager: taskManagerAdapter,
           abortSignal: bg.abortController.signal,
         });
-        return `已后台启动子代理${type ? `(类型 ${type})` : ""}(${bg.agentId});完成后会自动通知你结果。先做其他独立工作,无独立工作时单独调用 TaskWait 等待此 id。`;
+        return `已后台启动子代理${type ? `(类型 ${type})` : ""}(${bg.agentId});完成后会自动通知你结果。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。`;
       }
 
       // ---- 同步路径:前台就是前台,同步等到跑完,不会被任何计时器悄悄转后台 ----
@@ -336,7 +336,7 @@ export const agentTool = defineTool({
               taskManager: taskManagerAdapter,
               abortSignal: bg.abortController.signal,
             });
-            return `已转后台(${bg.agentId});完成后会自动通知你结果。先做其他独立工作,无独立工作时单独调用 TaskWait 等待此 id。`;
+            return `已转后台(${bg.agentId});完成后会自动通知你结果。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。`;
           }
 
           detachParentAbort?.(); // 正常跑完:摘掉父信号监听器,不留在父 signal 上等永远不会来的 abort

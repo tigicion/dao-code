@@ -25,7 +25,7 @@ function mkTaskManager() {
 }
 
 describe("runAsyncAgentLifecycle", () => {
-  it("两个子代理报模型不存在时结束任务并唤醒主会话，不留在 TaskWait", async () => {
+  it("两个子代理报模型不存在时结束任务并唤醒主会话,不留在等待态", async () => {
     const taskManager = createTaskManager();
     const runtime = new BackgroundRuntime([taskManager]);
     const session = new Session("SYS", "gateway-model");
@@ -33,9 +33,7 @@ describe("runAsyncAgentLifecycle", () => {
     let calls = 0;
     const scheduler = new SessionScheduler({
       runtime, session, save: () => {}, user: async () => {},
-      run: async () => ++calls === 1
-        ? { kind: "waiting", wait: runtime.prepare({ ids: ["a", "b"], mode: "all" }).handle }
-        : { kind: "completed" },
+      run: async () => { calls++; return { kind: "completed" }; },
     });
     try {
       scheduler.submit("review");

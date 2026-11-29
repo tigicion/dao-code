@@ -105,7 +105,7 @@ export class BackgroundRuntime {
   }
   prepare(request: WaitRequest): { handle: WaitHandle; ready: boolean } {
     const ids = [...new Set(request.ids)];
-    if (!ids.length || ids.length > 32) throw new Error("TaskWait 需要 1–32 个不同任务 ID。");
+    if (!ids.length || ids.length > 32) throw new Error("等待需要 1–32 个不同任务 ID。");
     const targets = ids.map((taskId) => {
       const s = this.snapshot(taskId);
       if (s?.status === "unknown" || s?.status === "interrupted") throw new Error(`任务 ${taskId} 需要恢复核实，不能等待未知执行。`);
@@ -156,30 +156,4 @@ export class BackgroundRuntime {
     this.activated.clear(); this.waits.clear(); this.inbox.clear(); this.runs.clear(); this.latest.clear(); this.notify();
   }
   dispose() { this.disposedCheckpoint ??= this.checkpoint(); this.closed = true; this.unsubscribers.forEach((fn) => fn()); this.unsubscribers = []; this.reset(); this.listeners.clear(); }
-}
-
-/** Each runTurn has its own controller. No control state is stored in the shared tool context. */
-export class WaitControl {
-  private handle?: WaitHandle;
-  private readyResult = false;
-  private consumed: string[] = [];
-  constructor(readonly runtime: BackgroundRuntime) {}
-  request(request: WaitRequest): string {
-    this.rollback();
-    const { handle, ready } = this.runtime.prepare(request);
-    this.handle = handle; this.readyResult = ready;
-    this.consumed = ready ? this.runtime.resultEventIds(handle) : [];
-    if (ready) this.runtime.markReady(handle);
-    this.runtime.stageConsumed(this.consumed);
-    return JSON.stringify({ status: ready ? "ready" : "waiting", waitId: handle.waitId, mode: handle.mode, targets: this.runtime.result(handle).map((s) => ({ ...s, result: s.result === undefined ? undefined : this.runtime.renderResult(s.result) })) });
-  }
-  commit(): WaitHandle | undefined {
-    const handle = this.handle;
-    this.handle = undefined;
-    this.runtime.acknowledge(this.consumed); this.consumed = [];
-    if (handle && this.readyResult) { this.runtime.release(handle); return; }
-    return handle;
-  }
-  rollback() { this.runtime.unstageConsumed(this.consumed); if (this.handle) this.runtime.release(this.handle); this.handle = undefined; this.consumed = []; }
-  get pending() { return !!this.handle; }
 }

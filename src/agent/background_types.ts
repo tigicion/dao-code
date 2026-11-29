@@ -34,7 +34,6 @@ export interface WaitHandle {
 }
 export type TurnOutcome =
   | { kind: "completed" }
-  | { kind: "waiting"; wait: WaitHandle }
   | { kind: "interrupted"; reason: "user" | "shutdown" }
   | { kind: "failed"; error: Error };
 export type SessionState = "idle" | "running" | "waiting" | "paused" | "closed" | "recovering";

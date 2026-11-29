@@ -12,8 +12,6 @@ export interface SchedulerDeps {
   run: (signal: AbortSignal, boundary: () => Promise<void>) => Promise<TurnOutcome>;
   user: (text: string | ContentPart[]) => Promise<boolean | void>;
   notice?: (text: string) => void;
-  // headless: preserve existing "wait for remaining background work before exit" behavior.
-  keepAlive?: boolean;
 }
 
 export class SessionScheduler {
@@ -120,17 +118,14 @@ export class SessionScheduler {
       this.deps.runtime.setState("running");
       const work = await this.boundary();
       const result = this.controller.signal.aborted ? { kind: "interrupted" as const, reason: "user" as const } : !work ? { kind: "completed" as const } : await this.run();
-      if (epoch !== this.epoch || this.status().state === "closed" || this.status().state === "paused") {
-        if (result.kind === "waiting") this.deps.runtime.release(result.wait);
-        return;
-      }
+      if (epoch !== this.epoch || this.status().state === "closed" || this.status().state === "paused") return;
       if (result.kind === "failed") throw result.error;
       if (result.kind === "interrupted") this.state = this.inputs.length ? "idle" : "paused";
-      else if (result.kind === "waiting") { this.wait = result.wait; this.state = "waiting"; this.deps.runtime.setState("waiting"); this.deps.runtime.activate(result.wait); }
       else {
         this.state = "idle";this.deps.runtime.setState("idle",true);
         const running = this.deps.runtime.running();
-        if (this.deps.keepAlive && running.length) {
+        // 回合结束仍有后台任务在跑:进入等待,任一完成即唤醒(交互与 headless 一致;用户输入/Esc 会释放)。
+        if (running.length) {
           this.wait = this.deps.runtime.prepare({ ids: running.slice(0, 32).map((s) => s.taskId), mode: "any" }).handle;
           await this.deps.save();
           if (!this.wait || epoch !== this.epoch || this.status().state === "paused" || this.status().state === "closed") return;

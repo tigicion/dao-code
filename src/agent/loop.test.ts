@@ -962,7 +962,7 @@ describe("runTurn", () => {
     expect(written.join("")).not.toContain("进度提醒");
   });
 
-  it("查询不再隐式推断等待,仅 TaskWait 让出控制", async () => {
+  it("查询不隐式推断等待,纯查询回合照常继续", async () => {
     const s = new Session("SYS", "m");
     s.addUser("go");
     const pollTurn = (name: string) => () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "p", type: "function", function: { name, arguments: "{}" } }] })();
@@ -984,7 +984,7 @@ describe("runTurn", () => {
     });
     expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("进度提醒"))).toBe(false);
     expect(written.join("")).not.toContain("进度提醒");
-    expect(i).toBe(6); // 查询保持读取语义,显式等待由 TaskWait 表达
+    expect(i).toBe(6); // 查询保持读取语义,不让出控制
     expect(s.messages.filter((m) => m.role === "tool")).toHaveLength(5);
     expect(written.join("")).not.toContain("等待通知后继续");
     const notifications = ["后台任务完成:验证通过"];

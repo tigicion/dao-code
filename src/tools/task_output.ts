@@ -36,14 +36,14 @@ const cursors = new WeakMap<object, number>();
 
 export const taskOutputTool = defineTool({
   name: "TaskOutput",
-  description: "完成后会自动通知。仅在需要检查中间进展或用户询问时调用,不要连续轮询;没有其他工作时单独调用 TaskWait 等待所需任务。" +
+  description: "完成后会自动通知。仅在需要检查中间进展或用户询问时调用,不要连续轮询;没有其他工作时结束回合,结果会自动送达。" +
     "增量读取某个【后台子代理】任务自上次调用以来新产生的中间消息(思考/工具调用/工具结果),让你在任务还在跑" +
     "的时候看到进度,不用干等 TaskGet 给最终结果。每次调用推进读取位置,不会重复看到同一条消息;未读消息保留到下次查询" +
     "(TaskGet 随时能查最终结果/报错,不受影响)。仅对 agent(background:true) 真正派发的子代理任务有效——" +
     "这类任务从子代理产生每条消息起就实时记录;TaskCreate 手动建的任务没有中间消息可看,调用会提示改用 TaskGet。" +
     "典型场景:派了个跑很久的子代理去调研/改代码,过一会儿想知道'它现在做到哪一步了',用这个看最近几步在干什么," +
     "而不是盯着 TaskList 的 running 状态干等。",
-  descriptionEn: "Completion is delivered automatically. Do not poll repeatedly; call TaskWait alone when no independent work remains. " +
+  descriptionEn: "Completion is delivered automatically. Do not poll repeatedly; end your turn when no independent work remains; results arrive automatically. " +
     "Incrementally reads new intermediate messages (reasoning/tool calls/tool results) a background subagent task has produced since " +
     "the last call — lets you see progress while it's still running, instead of waiting for TaskGet's final result. Each call advances the read cursor, " +
     "so messages are not repeated; unread messages remain available on the next call. TaskGet's final result/error is unaffected. " +

@@ -1,4 +1,4 @@
-import { WaitControl, type BackgroundRuntime } from "./background_runtime.js";
+import type { BackgroundRuntime } from "./background_runtime.js";
 import { repairToolPairs } from "../session/recovery.js";
 import type { TurnOutcome } from "./background_types.js";
 import type {
@@ -151,10 +151,8 @@ export interface TurnDeps {
 
 // 在已有的 session.messages 上跑一个用户回合,直到模型不再请求工具。
 export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
-  const control = deps.backgroundRuntime && !deps.background ? new WaitControl(deps.backgroundRuntime) : undefined;
-  try { return await runTurnInner(deps, control); }
+  try { return await runTurnInner(deps); }
   catch (error) {
-    control?.rollback();
     if (deps.ctx.durableStore) {
       const scope = deps.ctx.toolScope ?? "root";
       try {
@@ -170,10 +168,9 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       ? { kind: "interrupted", reason: "user" }
       : { kind: "failed", error: error instanceof Error ? error : new Error(String(error)) };
   }
-  finally { control?.rollback(); }
 }
 
-async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<TurnOutcome> {
+async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   const { session, signal } = deps;
   const events = deps.events ?? plainEvents(deps.write);
   // 工具 ctx:直接在调用方长期持有的 deps.ctx 上原地补 signal + 当前模型名,不再 spread 出一份
@@ -182,10 +179,7 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
   // 消息、index.ts 再次调用 runTurn 时又会从没被污染过的原始 ctx 重新开始,worktree 状态悄悄
   // 消失。signal 每回合都要按当前值覆盖(没有就删掉),否则上一回合的旧 signal(已经不会再被
   // abort,但语义上已经过期)会残留到下一回合,被 Bash/fetch 等工具误当成"这一回合也可能被取消"。
-  const toolCtx = control ? new Proxy(deps.ctx, {
-    get: (target, key) => key === "requestTaskWait" ? (request: import("./background_types.js").WaitRequest) => control.request(request) : key === "rollbackTaskWait" ? () => control.rollback() : Reflect.get(target, key),
-    set: (target, key, value) => Reflect.set(target, key, value),
-  }) : deps.ctx;
+  const toolCtx = deps.ctx;
   toolCtx.sessionModel = session.model;
   if (signal) toolCtx.signal = signal;
   else delete toolCtx.signal;
@@ -210,7 +204,7 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
   // 但那发生在撞上限、触发强制重试之前,不是对强制约束本身的观测规避)。
   const PROGRESS_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
   // 单次后台进度检查允许;连续纯查询则交还控制给通知驱动的 UI/REPL,避免模型空转。
-  const POLL_TOOLS = new Set(["BashOutput", "TaskOutput", "TaskGet", "TaskList"]);
+  const POLL_TOOLS = new Set(["JobOutput", "BashOutput", "TaskOutput", "TaskGet", "TaskList"]);
 
   // 预算耗尽后那一次强制重试里,允许模型选的工具。此刻的状态按定义就是"整个输出预算烧在推理上
   // 却没动手",缺的不是信息是动作;Bash 在功能上已经涵盖读文件/搜索(cat/grep/ls),所以排除
@@ -677,24 +671,6 @@ async function runTurnInner(deps: TurnDeps, control?: WaitControl): Promise<Turn
       }
       turnToolMessages = toolMessages;
       session.messages.push(...toolMessages);
-    }
-
-    if (control?.pending) {
-      const ok = toolCalls.length === 1 && toolCalls[0]!.function.name === "TaskWait" && turnToolMessages.length === 1;
-      if (!ok || signal?.aborted) control.rollback();
-      else {
-        if (!deps.onCheckpoint) throw new Error("TaskWait 需要会话保存接口。");
-        try { await deps.onCheckpoint(); }
-        catch (error) {
-          // The tool result has not reached the model. Preserve pairing, but do not
-          // present unsaved ready data twice when the inbox is retried later.
-          turnToolMessages[0]!.content = "Error: 等待状态保存失败,未激活等待;后台结果仍待投递。";
-          throw error;
-        }
-        if (signal?.aborted) { control.rollback(); return { kind: "interrupted", reason: "user" }; }
-        const wait = control.commit();
-        if (wait) return { kind: "waiting", wait };
-      }
     }
 
     // 工具返回了图片 → 在 tool messages 后注入一条 user message 携带 image_url。

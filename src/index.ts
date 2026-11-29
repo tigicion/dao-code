@@ -7,7 +7,6 @@ import { getBackend } from "./obs/backend.js";
 import { BackgroundRuntime } from "./agent/background_runtime.js";
 import { SessionScheduler } from "./agent/session_scheduler.js";
 import type { TurnOutcome } from "./agent/background_types.js";
-import { taskWaitTool } from "./tools/task_wait.js";
 import { plainEvents, type TurnEvents } from "./tui/render.js";
 import { createInterface, type Interface } from "node:readline/promises";
 import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
@@ -585,7 +584,7 @@ async function main() {
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
     todoWriteTool, skillTool, skillInstallTool, taskSendTool, messageParentTool, agentTool, scheduleTool,
-    taskWaitTool, taskCreateTool, taskListTool, taskGetTool, taskOutputTool, taskUpdateTool, taskStopTool, notifyUserTool,
+    taskCreateTool, taskListTool, taskGetTool, taskOutputTool, taskUpdateTool, taskStopTool, notifyUserTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
     monitorTool,
@@ -1405,8 +1404,7 @@ async function main() {
       if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
       const argvCheckpoint = () =>
         store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
-      activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint,
-        keepAlive: true, notice: write, user: async () => {},
+      activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
       connectDeck(activeScheduler);
       activeScheduler.recover();
@@ -2245,8 +2243,7 @@ async function main() {
       const persistRepl = () =>
         store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
       await injectSessionStart(); // SessionStart 注入(首回合前)
-      const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl,
-        keepAlive: true, notice: write,
+      const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl, notice: write,
         user: async (text) => {
           const input = typeof text === "string" ? text : JSON.stringify(text);
           const up = await gateUserPrompt(input);
