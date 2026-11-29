@@ -293,6 +293,7 @@ export const execShellTool = defineTool({
     "选择的最优策略;确认掌握了默认行为和参数含义后再决定是否加参数。\n" +
     "例:john hash.txt 不带参数会依次尝试 single -> wordlist -> incremental(按概率从高到低)," +
     "覆盖面最广;直接加 --wordlist=password.lst 反而跳过了 single 和 incremental,把搜索空间收窄到字典里的词。\n" +
+    "要求保持运行的常驻服务(开发服务器、数据库等)用 background=true + service=true:会话和一次性运行不等它结束,报告可用前先实际探测就绪;构建、测试这类会结束的任务不要设 service,结果会自动送达。\n" +
     "可选参数:description(命令语义描述,用于审计日志);dangerouslyDisableSandbox(设为 true 绕过 DAO_SANDBOX 沙箱,仅在确认沙箱导致命令失败时使用,会强制审批)。",
   descriptionEn:
     "Executes a shell command in the workspace directory (git, running tests, build tools like npm/pip). Foreground execution waits for completion and returns stdout/stderr " +
@@ -330,6 +331,7 @@ export const execShellTool = defineTool({
     "(without extra parameters) is often the optimal strategy chosen by its designers; confirm you understand the default behavior and parameter meanings before adding any.\n" +
     "Example: john hash.txt with no parameters tries single -> wordlist -> incremental (in probability order from high to low), covering the widest space; " +
     "adding --wordlist=password.lst skips single and incremental, narrowing the search to only dictionary words.\n" +
+    "For a long-running service the task asks you to keep running (dev server, database), use background=true + service=true: the session and one-shot runs won't wait for it to end; probe readiness before reporting it available. Don't set service for builds or tests that finish; their results arrive automatically.\n" +
     "Optional: description (semantic description of the command, for audit logs); dangerouslyDisableSandbox (set true to bypass DAO_SANDBOX, only when sandbox causes failure, forces approval).",
   capability: "exec",
   approval: "required",
@@ -337,6 +339,7 @@ export const execShellTool = defineTool({
     command: z.string().describe("要执行的 shell 命令"),
     description: z.string().optional().describe("命令的语义描述(用于审计日志,如 'List files in current directory')"),
     background: z.boolean().optional().describe("是否后台运行(长任务/服务)"),
+    service: z.boolean().optional().describe("仅 background=true 时使用:这是要求保持运行的常驻服务(开发服务器、数据库等),会话不等它结束;有限任务(构建、测试)不要设"),
     dangerouslyDisableSandbox: z.boolean().optional().describe("设为 true 绕过沙箱(DAO_SANDBOX=1 时生效);仅在确认沙箱导致命令失败时使用,会强制审批"),
   }),
   // 参数级自检(只能收紧):隐藏 Unicode、绕过沙箱 → 强制确认。灾难命令由 permissions/hardline.ts 统一判定。
@@ -367,13 +370,16 @@ export const execShellTool = defineTool({
           `你刚才的命令等了 ${seconds} 秒--这段时间整个 dao 会话被完全阻塞,无法响应用户输入。`;
       }
     }
+    if (args.service && !args.background) return "service=true 只能和 background=true 一起用(常驻服务要在后台跑)。命令未执行。";
     if (args.background) {
       // 后台命令一定会真正执行,备份放在这里(不像下面 foreground 分支,还有可能被
       // python-inline 小文件拦截提前返回、命令根本没跑,那种情况不该白白备份一次)。
       const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
       ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行——不判定是否针对某个具体文件,任何一次执行都算已有反馈
-      const id = await processManager.startManaged(args.command, (ctx.cwd ?? ctx.workspaceRoot));
-      const started = `已在后台启动(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`;
+      const id = await processManager.startManaged(args.command, (ctx.cwd ?? ctx.workspaceRoot), { service: args.service });
+      const started = args.service
+        ? `已在后台启动常驻服务(id=${id}),会话不会等它结束。报告服务可用前先实际探测就绪(如 curl 端口、看日志里的就绪行);不再需要时用 JobStop ${id} 停止。`
+        : `已在后台启动(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`;
       return dbBackupNotice ? `${dbBackupNotice}\n${started}` : started;
     }
     const isPythonInline = PYTHON_INLINE_RE.test(args.command);

@@ -11,6 +11,8 @@ export interface ExecutionSnapshot {
   recovery?: "runner" | "in-process" | "legacy-adopted";
   runnerDir?: string;
   progress?: string;
+  /** 常驻服务(Bash service=true):会话不等它结束,一次性运行可先退出;缺省按有限任务处理。 */
+  service?: boolean;
 }
 export interface ExecutionEvent {
   type: "started" | "progress" | "completed" | "failed" | "canceled" | "message" | "interrupted" | "unknown";

@@ -99,6 +99,17 @@ describe("managed shell durable boundaries (real processes)", () => {
         expect(runtime.events()).toHaveLength(1);
         runtime.dispose();
     }, 15000);
+    it("常驻服务的 service 标记随执行记录持久化,重开后会话仍不等它", async () => {
+        const store = open(), done = nextEvent();
+        const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit, { service: true });
+        shells.push(shell);
+        expect(shell.snapshot.service).toBe(true);
+        expect(store.runs().find((r) => r.runId === shell.snapshot.runId)?.service).toBe(true);
+        const runtime = new BackgroundRuntime(); runtime.bind(store);
+        expect(runtime.running().map((r) => r.taskId)).toEqual([shell.snapshot.taskId]);
+        expect(runtime.awaited()).toEqual([]);
+        shell.cancel(); await done.promise; runtime.dispose();
+    }, 15000);
     it("persists cancellation and reports canceled only after real close", async () => {
         const store = open(), done = nextEvent();
         const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit);

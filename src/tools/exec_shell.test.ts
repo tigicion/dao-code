@@ -16,6 +16,17 @@ describe("Bash tool", () => {
     expect(out).toContain("[exit 0,");
   });
 
+  it("service=true 必须配合 background=true;后台常驻服务的执行事件带 service 标记", async () => {
+    expect(await execShellTool.handler({ command: "echo x", service: true }, ctx)).toMatch(/只能和 background=true 一起用/);
+    const seen: boolean[] = [];
+    const off = processManager.subscribe((e) => { if (e.type === "started") seen.push(!!e.snapshot.service); });
+    const out = await execShellTool.handler({ command: "tail -f /dev/null", background: true, service: true }, ctx);
+    off();
+    expect(out).toContain("常驻服务");
+    expect(seen).toEqual([true]);
+    processManager.reset();
+  });
+
   it("reports a non-zero exit code without throwing", async () => {
     const out = await execShellTool.handler({ command: "sh -c 'exit 3'" }, ctx);
     expect(out).toContain("[exit 3,");

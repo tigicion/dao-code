@@ -45,14 +45,14 @@ export class SessionScheduler {
       this.wait=b.wait;
       try {this.deps.runtime.ready(b.wait);this.state="waiting";this.deps.runtime.activate(b.wait);}
       catch(error){this.state="paused";this.deps.notice?.(`[等待恢复失败] ${String(error)}`);}
-    } else if(b.state==="waiting" && !b.wait && !unsafe && this.deps.runtime.running().length) this.state="waiting";
+    } else if(b.state==="waiting" && !b.wait && !unsafe && this.deps.runtime.awaited().length) this.state="waiting";
     else this.state=b.state==="paused"||b.state==="running"||unsafe||this.deps.runtime.events().length?"paused":"idle";
     if(this.state==="paused") {this.wait??=b.wait;this.release();this.deps.runtime.setState("paused",true);this.deps.notice?.("[恢复已暂停] 请查看任务和未决操作后明确继续。\n");}
     this.notify();this.schedule();
   }
   status(): SchedulerStatus {
     const runningTasks = this.deps.runtime.running().length;
-    return { state: this.state, waiting: this.state === "waiting" ? { count: runningTasks } : undefined, runningTasks };
+    return { state: this.state, waiting: this.state === "waiting" ? { count: this.deps.runtime.awaited().length } : undefined, runningTasks };
   }
   subscribe(cb: (status: SchedulerStatus) => void) { this.listeners.add(cb); cb(this.status()); return () => { this.listeners.delete(cb); }; }
   private notify() { for (const cb of this.listeners) cb(this.status()); }
@@ -60,7 +60,7 @@ export class SessionScheduler {
   /** 按事件等待时,任务没了又没有待投递事件(如被重置),回到 idle,不能一直挂在 waiting。 */
   private leaveEmptyWait() {
     if (this.active || this.state !== "waiting" || this.wait) return;
-    if (this.deps.runtime.running().length || this.deps.runtime.events().length) return;
+    if (this.deps.runtime.awaited().length || this.deps.runtime.events().length) return;
     this.state = "idle";
     try { this.deps.runtime.setState("idle", true); } catch (error) { this.lastError = error as Error; }
   }
@@ -143,7 +143,7 @@ export class SessionScheduler {
       if (result.kind === "interrupted") this.state = this.inputs.length ? "idle" : "paused";
       else {
         this.state = "idle";this.deps.runtime.setState("idle",true);
-        const running = this.deps.runtime.running();
+        const running = this.deps.runtime.awaited(); // 常驻服务不等
         // 回合结束仍有后台任务在跑:按事件等待,不列举目标;任一任务进入终态(收件箱有事件)即唤醒。
         // 交互与 headless 一致;用户输入/Esc 会释放。
         if (running.length && !this.inputs.length && !this.deps.runtime.events().length) {

@@ -96,6 +96,8 @@ export class BackgroundRuntime {
   snapshot(id: string) { const run = this.latest.get(id); return run ? this.runs.get(run) : undefined; }
   snapshots() { return [...this.latest.values()].flatMap((id) => this.runs.get(id) ?? []); }
   running() { return this.snapshots().filter((s) => s.status === "running" || s.status === "canceling"); }
+  /** 会话需要等它结束的运行中任务:排除常驻服务。 */
+  awaited() { return this.running().filter((s) => !s.service); }
   events() { return [...this.inbox.values()]; }
   acknowledge(ids: string[]) {
     let count = 0; for (const id of ids) { this.consumed.delete(id); if (this.inbox.delete(id)) count++; }

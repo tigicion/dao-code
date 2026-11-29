@@ -51,6 +51,7 @@ function killTree(child: ChildProcess, sig: NodeJS.Signals): void {
 interface BgProc {
   id: string;
   sessionId?: string; // 启动时所属会话;切换会话后只看得到、停得了本会话的进程
+  service?: boolean; // 常驻服务:会话不等它结束
   runId: string;
   cancelRequested?: boolean;
   command: string;
@@ -106,9 +107,9 @@ class ProcessManager {
   setSession(id: string | undefined) { this.sessionId = id; }
   private own(id: string) { const p = this.procs.get(id); return p && p.sessionId === this.sessionId ? p : undefined; }
   private emitManaged = (event: ExecutionEvent) => { for(const cb of this.listeners) cb(event); this.notify(); };
-  async startManaged(command:string,cwd:string) {
-    if(!this.durable) return this.start(command,cwd);
-    const shell=await ManagedShell.start(this.durable,command,cwd,this.emitManaged);
+  async startManaged(command:string,cwd:string,opts:{service?:boolean}={}) {
+    if(!this.durable) return this.start(command,cwd,opts);
+    const shell=await ManagedShell.start(this.durable,command,cwd,this.emitManaged,opts);
     this.managed.set(shell.snapshot.taskId,shell);return shell.snapshot.taskId;
   }
   async recover(snapshot:ExecutionSnapshot) {
@@ -132,7 +133,7 @@ class ProcessManager {
   }
   private publish(p: BgProc, type: "started" | "progress" | "completed" | "failed" | "canceled" | "message", message?: string) {
     const snapshot: ExecutionSnapshot = { taskId: p.id, runId: p.runId, kind: "shell", background: true,
-      recovery:"legacy-adopted", description: p.command, status: p.status === "running" ? (p.cancelRequested ? "canceling" : "running") : (p.cancelRequested ? "canceled" : p.exitCode === 0 ? "completed" : "failed"),
+      recovery:"legacy-adopted", ...(p.service ? { service: true } : {}), description: p.command, status: p.status === "running" ? (p.cancelRequested ? "canceling" : "running") : (p.cancelRequested ? "canceled" : p.exitCode === 0 ? "completed" : "failed"),
       result: p.status === "exited" ? `${p.stopNote ? `${p.stopNote}; ` : ""}exit=${p.exitCode}, signal=${p.signal}; stdout: ${p.stdoutPath}; stderr: ${p.stderrPath}` : undefined };
     for (const cb of this.listeners) cb(type === "message" ? { type, snapshot, message, requiresAttention: true } : { type, snapshot });
     this.notify();
@@ -174,7 +175,7 @@ class ProcessManager {
 
   onChange(cb: () => void): void { this.onChangeCb = cb; }
 
-  start(command: string, cwd: string): string {
+  start(command: string, cwd: string, opts: { service?: boolean } = {}): string {
     const id = `proc-${++this.counter}`;
     const runId = randomUUID();
     const logDir = path.join(cwd, ".dao", "bg", `${id}-${runId}`);
@@ -195,7 +196,7 @@ class ProcessManager {
     closeSync(errFd); // spawn 内部已 dup,父进程这两个 fd 用不上了,不关会泄漏
     if (!this.listeners.size) child.unref(); // 有调度器时保持事件循环存活,解除订阅后才独立运行
     const proc: BgProc = {
-      id, runId, sessionId: this.sessionId,
+      id, runId, sessionId: this.sessionId, service: opts.service,
       command,
       child,
       stdoutPath,

@@ -110,6 +110,20 @@ describe('SessionScheduler', () => {
     scheduler.submit('再说一句'); expect(runtime.waiting).toBe(false);
     scheduler.close();
   });
+  it('常驻服务不让会话等待,一次性运行可以结束;同时有有限任务时只等有限任务', async () => {
+    const run = vi.fn<SchedulerDeps['run']>(async () => ({ kind: 'completed' }));
+    const { runtime, scheduler } = setup(run);
+    runtime.publish({ type: 'started', snapshot: { taskId: 'srv', runId: 'srv-1', kind: 'shell', background: true, service: true, description: 'server', status: 'running' } });
+    scheduler.submit('start'); await scheduler.finished();
+    expect(scheduler.status().state).toBe('idle'); expect(runtime.waiting).toBe(false);
+    expect(scheduler.status().runningTasks).toBe(1);
+    const job = execution(runtime, 'build');
+    scheduler.submit('build it'); await scheduler.settled();
+    expect(scheduler.status().state).toBe('waiting'); expect(scheduler.status().waiting).toEqual({ count: 1 });
+    job.finish(); await scheduler.finished();
+    expect(run).toHaveBeenCalledTimes(3); expect(scheduler.status().state).toBe('idle');
+    scheduler.close();
+  });
   it('submit during interrupted run waits for it to stop, then starts one new run', async () => {
     const gate = deferred<void>(); const run = vi.fn<SchedulerDeps['run']>()
       .mockImplementationOnce(async () => { await gate.promise; return { kind: 'interrupted', reason: 'user' }; })
