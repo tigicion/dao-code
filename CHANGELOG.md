@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 变更(子代理与后台任务精简,破坏性)
+
+- `Agent` 一律后台运行,参数只剩 `description` / `prompt` / `agent_type`;删除 `tasks[]`、`background`、`fork`、`isolate`/`isolation`、调用级 `model`/`mode` 与前台转后台。同时运行最多 10 个,超出排队。
+- 删除工具 `TaskWait`、`TaskOutput`、`TaskGet`、`TaskList`、`TaskStop`、`TaskCreate`、`TaskUpdate`、`TaskSend`、`MessageParent`、`BashOutput`、`KillShell`;后台任务统一用 `JobOutput`(无参列出全部)与 `JobStop`。
+- 回合结束时若仍有后台任务,交互模式与 headless 都进入等待,任一完成即注入结果并开新一轮;不再需要也不再提供等待工具。
+- 内置子代理只保留 `general-purpose` 与 `explore`;删除子代理续跑(`/recovery continue`)、子代理 hooks、专属 MCP、skills 预加载、周期摘要与转录落盘。自定义 `.dao/agents/*.md` 只认 name/description/tools/model,旧字段读到忽略。进程重启时被中断的子代理以失败结算。
+
 ## [0.5.15] - 2026-10-22
 
 ### 新增
