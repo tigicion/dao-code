@@ -72,6 +72,8 @@ export class SessionScheduler {
     if (this.state === "closed") return;
     this.inputs.push(text); this.lastError = undefined;
     this.release();
+    // 用户输入解除按事件等待:同步清掉 runtime 的 waiting,避免下一轮开始前的保存仍记成在等。
+    if (this.state === "waiting") this.deps.runtime.setState("idle");
     if (!this.active || this.state === "paused") this.state = "idle";
     this.schedule();
   }

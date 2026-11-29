@@ -103,6 +103,13 @@ describe('SessionScheduler', () => {
     expect(user.mock.calls.map((c) => c[0])).toEqual(['start']);
     expect(scheduler.status().state).toBe('idle'); scheduler.close();
   });
+  it('用户输入解除等待后,下一轮开始前 runtime 已不再报告 waiting', async () => {
+    const { runtime, scheduler } = setup(async () => ({ kind: 'completed' })); execution(runtime);
+    scheduler.submit('start'); await scheduler.settled();
+    expect(runtime.waiting).toBe(true);
+    scheduler.submit('再说一句'); expect(runtime.waiting).toBe(false);
+    scheduler.close();
+  });
   it('submit during interrupted run waits for it to stop, then starts one new run', async () => {
     const gate = deferred<void>(); const run = vi.fn<SchedulerDeps['run']>()
       .mockImplementationOnce(async () => { await gate.promise; return { kind: 'interrupted', reason: 'user' }; })
