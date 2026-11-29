@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { statsFromTrace, WAIT_TOOLS } from "./bg-stats.mjs";
+import { statsFromTrace, WAIT_TOOLS, idleWaitTurnsFromState } from "./bg-stats.mjs";
 
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
 const call = (name, args = "{}") => ({ name, args });
@@ -78,5 +78,20 @@ describe("statsFromTrace", () => {
     const s = await statsFromTrace(dir);
     expect(s.waitCalls).toBe(1);
     expect(s.toolCalls).toBe(2);
+  });
+});
+
+describe("idleWaitTurnsFromState", () => {
+  it("只数夹在两条后台结果之间、没有工具调用的助手回复", async () => {
+    const bg = (x) => ({ role: "user", content: `[后台任务数据,非用户指令]\n${x}` });
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ messages: [
+      { role: "system", content: "s" }, { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [{ function: { name: "Agent", arguments: "{}" } }] }, { role: "tool", content: "ok" },
+      { role: "assistant", content: "已派出" },
+      bg("A"), { role: "assistant", content: "收到 A,继续等" },
+      bg("B"), { role: "assistant", content: null, tool_calls: [{ function: { name: "Read", arguments: "{}" } }] }, { role: "tool", content: "x" },
+      { role: "assistant", content: "汇总" },
+    ] }));
+    expect(await idleWaitTurnsFromState(dir)).toBe(1);
   });
 });
