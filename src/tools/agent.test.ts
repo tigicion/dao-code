@@ -4,6 +4,7 @@ import { agentTool } from "./agent.js";
 import { createTaskManager } from "../agent/tasks.js";
 import type { ChatMessage } from "../client/types.js";
 import type { AgentDef } from "../agent/agent_defs.js";
+import { jobRows } from "./job_output.js";
 
 // ---- 测试用 fake:ctx.runAgent(AsyncGenerator 引擎)----
 
@@ -107,9 +108,11 @@ describe("Agent 工具(一律后台)", () => {
     expect(out).toContain("排队中");
     await tick();
     expect(g.calls).toHaveLength(10);
+    expect(jobRows(ctx.taskManager).filter((r) => r.startsWith("queued"))).toEqual([expect.stringContaining("t10")]);
     g.release(0);
     await tick(); await tick(); await tick();
     expect(g.calls).toHaveLength(11);
+    expect(jobRows(ctx.taskManager).some((r) => r.startsWith("queued"))).toBe(false);
   });
 
   it("排队中的子代理被 cancel 后以 canceled 结算且从不调用 runAgent", async () => {

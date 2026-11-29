@@ -55,6 +55,21 @@ describe("processManager", () => {
     expect(r.status).toBe("exited");
   });
 
+  it("切换会话后不列出、不能查询或误停上一会话的后台进程(含 Ctrl+B 转入后台的)", async () => {
+    processManager.setSession("session-a");
+    const started = processManager.start("sleep 5", workDir);
+    const child = spawn("sleep", ["5"], { detached: true });
+    const adopted = processManager.adopt(child, "sleep 5 (ctrl+b)", workDir, { stdout: "", stderr: "" });
+    expect(processManager.list().map((p) => p.id)).toEqual(expect.arrayContaining([started, adopted]));
+    processManager.setSession("session-b");
+    expect(processManager.list()).toEqual([]);
+    expect(processManager.runningCount()).toBe(0);
+    expect(() => processManager.poll(adopted)).toThrow(/未知后台进程/);
+    expect(() => processManager.kill(adopted)).toThrow(/未知后台进程/);
+    processManager.setSession("session-a");
+    expect(processManager.poll(adopted).status).toBe("running");
+    processManager.setSession(undefined);
+  });
   it("throws on unknown id", () => {
     expect(() => processManager.poll("proc-999")).toThrow(/未知后台进程/);
     expect(() => processManager.kill("proc-999")).toThrow(/未知后台进程/);

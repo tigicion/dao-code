@@ -43,7 +43,7 @@ import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentD
 import { loadProjectInstructions } from "./project_doc.js";
 import { gatherEnvSnapshotData, formatEnvSnapshot, probeTopLevelDir, probeMemory, formatFastEnvFields, wrapDelayedEnvNotice } from "./env_snapshot.js";
 import { execShellTool, cleanupDbBackups } from "./tools/exec_shell.js";
-import { jobOutputTool } from "./tools/job_output.js";
+import { jobOutputTool, jobRows } from "./tools/job_output.js";
 import { jobStopTool } from "./tools/job_stop.js";
 import { grepFilesTool } from "./tools/grep_files.js";
 import { fileSearchTool } from "./tools/file_search.js";
@@ -1722,9 +1722,9 @@ async function main() {
             return { handled: true, output: lines.join("\n") };
           }
           if (name === "tasks") {
-            const r = taskManager.running();
+            const r = jobRows(taskManager, true);
             if (r.length === 0) return { handled: true, output: "无运行中的后台任务。" };
-            return { handled: true, output: `后台任务(${r.length}):\n` + r.map((t) => `  ${t.id} · ${t.status} · ${t.description}`).join("\n") };
+            return { handled: true, output: `后台任务(${r.length}):\n` + r.map((row) => `  ${row}`).join("\n") };
           }
           if (name === "mcp") {
             const rest = line.trim().split(/\s+/).slice(1);

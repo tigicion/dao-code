@@ -50,6 +50,7 @@ function killTree(child: ChildProcess, sig: NodeJS.Signals): void {
 
 interface BgProc {
   id: string;
+  sessionId?: string; // 启动时所属会话;切换会话后只看得到、停得了本会话的进程
   runId: string;
   cancelRequested?: boolean;
   command: string;
@@ -110,7 +111,11 @@ class ProcessManager {
   private durable?: DurableStore;
   private managed = new Map<string, ManagedShell>();
   private managedOffsets = new Map<string, {out:number;err:number}>();
-  bindStore(store: DurableStore) { this.durable=store; }
+  private sessionId?: string;
+  bindStore(store: DurableStore) { this.durable=store; this.sessionId=store.sessionId; }
+  /** 当前会话;此后新进程归属它,列表/查询/停止只针对它的进程。 */
+  setSession(id: string | undefined) { this.sessionId = id; }
+  private own(id: string) { const p = this.procs.get(id); return p && p.sessionId === this.sessionId ? p : undefined; }
   private emitManaged = (event: ExecutionEvent) => { for(const cb of this.listeners) cb(event); this.notify(); };
   async startManaged(command:string,cwd:string) {
     if(!this.durable) return this.start(command,cwd);
@@ -183,7 +188,7 @@ class ProcessManager {
     closeSync(errFd); // spawn 内部已 dup,父进程这两个 fd 用不上了,不关会泄漏
     if (!this.listeners.size) child.unref(); // 有调度器时保持事件循环存活,解除订阅后才独立运行
     const proc: BgProc = {
-      id, runId,
+      id, runId, sessionId: this.sessionId,
       command,
       child,
       stdoutPath,
@@ -238,7 +243,7 @@ class ProcessManager {
     writeFileSync(stdoutPath, buffered.stdout);
     writeFileSync(stderrPath, buffered.stderr);
     const proc: BgProc = {
-      id, runId, command, child, stdoutPath, stderrPath,
+      id, runId, sessionId: this.sessionId, command, child, stdoutPath, stderrPath,
       // offset 从 0 开始,不是引导内容的字节长度:接管前的输出只存在于调用方内存里,没人通过
       // JobOutput 读过它——第一次 poll() 就该把引导内容 + 后续新增内容一起读到,不能让它凭空消失。
       stdoutOffset: 0,
@@ -287,7 +292,7 @@ class ProcessManager {
       this.managedOffsets.set(id,{out:out.newOffset,err:err.newOffset});
       return {status:["running","canceling"].includes(managed.snapshot.status)?"running":"exited",stdout:out.text,stderr:err.text,exitCode:managed.state?.exitCode??null,signal:managed.state?.signal??null};
     }
-    const p = this.procs.get(id);
+    const p = this.own(id);
     if (!p) throw new Error(`未知后台进程:${id}`);
     const out = readNewBytes(p.stdoutPath, p.stdoutOffset);
     const err = readNewBytes(p.stderrPath, p.stderrOffset);
@@ -308,7 +313,7 @@ class ProcessManager {
   // 这类同步断言不受影响。
   kill(id: string): Promise<string | undefined> {
     const managed=this.managed.get(id);if(managed){managed.cancel();return Promise.resolve(undefined);}
-    const p = this.procs.get(id);
+    const p = this.own(id);
     if (!p) throw new Error(`未知后台进程:${id}`);
     if (p.status === "exited") return Promise.resolve(undefined);
     p.cancelRequested = true;
@@ -326,13 +331,13 @@ class ProcessManager {
   list(): { id: string; status: "running" | "exited"; command: string }[] {
     const rows: { id: string; status: "running" | "exited"; command: string }[] = [];
     for (const [id, m] of this.managed) rows.push({ id, status: ["running", "canceling"].includes(m.snapshot.status) ? "running" : "exited", command: m.snapshot.description });
-    for (const p of this.procs.values()) rows.push({ id: p.id, status: p.status, command: p.command });
+    for (const p of this.procs.values()) if (p.sessionId === this.sessionId) rows.push({ id: p.id, status: p.status, command: p.command });
     return rows;
   }
 
   runningCount(): number {
     let n = [...this.managed.values()].filter(s=>["running","canceling"].includes(s.snapshot.status)).length;
-    for (const p of this.procs.values()) if (p.status === "running") n++;
+    for (const p of this.procs.values()) if (p.status === "running" && p.sessionId === this.sessionId) n++;
     return n;
   }
 

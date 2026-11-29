@@ -30,6 +30,9 @@ function release(s: Slots): void {
   s.waiters.shift()?.();
 }
 
+/** 子代理等并发槽位时的进度摘要;任务列表据此显示排队。 */
+export const QUEUED_SUMMARY = "排队中";
+
 const END_TURN_ZH = "不要自己重做已交给子代理的事;把与它无关的工作做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。";
 const END_TURN_EN = "Do not redo work you handed to the subagent; finish unrelated work, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll.";
 
@@ -74,11 +77,13 @@ export const agentTool = defineTool({
     const slots = slotsFor(tm);
     const queued = slots.running >= limit;
 
+    if (queued) tm.emitFromTask(bg.agentId, QUEUED_SUMMARY, "progress", bg.runId);
     void (async () => {
       if (!(await acquire(slots, limit, bg.abortController.signal))) {
         tm.update(bg.agentId, { status: "canceled", result: "排队中被取消,未开始执行。" }, bg.runId);
         return;
       }
+      if (queued) tm.emitFromTask(bg.agentId, "开始执行", "progress", bg.runId);
       try {
         await runAsyncAgentLifecycle({
           taskId: bg.agentId, runId: bg.runId, agentId,

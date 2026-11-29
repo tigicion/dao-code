@@ -5,6 +5,8 @@ import { defineTool } from "./types.js";
 import { processManager } from "./process_manager.js";
 import { msg } from "./lang.js";
 import type { ChatMessage } from "../client/types.js";
+import type { TaskManager } from "../agent/tasks.js";
+import { QUEUED_SUMMARY } from "./agent.js";
 
 function trunc(s: string, n = 500): string {
   return s.length > n ? `${s.slice(0, n)}…(截断)` : s;
@@ -63,6 +65,16 @@ function shellOutput(id: string): string {
   return parts.join("\n");
 }
 
+/** 本会话后台任务一行一项(JobOutput 与 /tasks 共用);排队中的子代理标为 queued。onlyActive 只列未结束的。 */
+export function jobRows(tm: TaskManager | undefined, onlyActive = false): string[] {
+  const agents = (tm?.all() ?? []).filter((t) => !onlyActive || t.status === "running");
+  const shells = processManager.list().filter((p) => !onlyActive || p.status === "running");
+  return [
+    ...agents.map((t) => `${t.status === "running" && t.summary === QUEUED_SUMMARY ? "queued" : t.status}  ${t.id}  ${t.kind === "agent" ? "subagent" : "task"}  ${t.description}`),
+    ...shells.map((p) => `${p.status}  ${p.id}  shell  ${p.command}`),
+  ];
+}
+
 export const jobOutputTool = defineTool({
   name: "JobOutput",
   description:
@@ -79,10 +91,7 @@ export const jobOutputTool = defineTool({
   handler: async (args, ctx) => {
     const tm = ctx.taskManager;
     if (!args.id) {
-      const rows = [
-        ...(tm?.all() ?? []).map((t) => `${t.status}  ${t.id}  ${t.kind === "agent" ? "subagent" : "task"}  ${t.description}`),
-        ...processManager.list().map((p) => `${p.status}  ${p.id}  shell  ${p.command}`),
-      ];
+      const rows = jobRows(tm);
       return rows.length ? rows.join("\n") : msg("没有后台任务。", "No background jobs.");
     }
     const t = tm?.get(args.id);
