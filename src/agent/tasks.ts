@@ -1,5 +1,5 @@
-// 后台任务管理器 + 通知队列:让子代理可异步后台跑,主循环不阻塞;完成后把结果作为
-// <task-notification> 入队,主循环在后续回合注入给模型(CC 的异步任务 + 消息队列模型)。
+// 后台任务管理器:让子代理可异步后台跑,主循环不阻塞;状态变化作为执行事件发布,
+// 由 BackgroundRuntime 收件、SessionScheduler 在回合边界送达模型。
 
 import { randomUUID } from "node:crypto";
 import { isTerminal, type ExecutionEvent, type ExecutionSnapshot, type ExecutionStatus, type MessageKind } from "./background_types.js";
@@ -33,12 +33,10 @@ export interface TaskManager {
   create(description: string): string;
   // 手动更新一个任务(仅对 create() 建的、或已结束的任务生效;运行中的 launch/adopt 任务由 promise 驱动,
   // 不接受手动改 status,防止和自动结算打架——但 description 任何时候都能改)。
-  // status 改为 completed/failed 时,和 promise 结算路径一样入队 <task-notification>。
+  // status 改为 completed/failed 时,和 promise 结算路径一样发布终态事件。
   update(id: string, patch: { status?: "completed" | "failed" | "canceled"; result?: string; description?: string }, runId?: string): boolean;
-  // 运行中任务发一条中途消息(Monitor 推送输出用):attention 入通知队列,progress 只更新 summary。
+  // 运行中任务发一条中途消息:attention 作为需处理的消息事件发布,progress 只更新 summary。
   emitFromTask(id: string, message: string, kind?: MessageKind, runId?: string): boolean;
-  drainNotifications(): string[]; // 取出并清空待通知(已完成/失败任务的 XML 通知)
-  hasPending(): boolean;
   running(): BgTask[];
   all(): BgTask[]; // 全部任务(含已结束),供 JobOutput 工具查询历史
   get(id: string): BgTask | undefined;
@@ -52,42 +50,9 @@ export interface TaskManager {
   appendMessage(taskId: string, message: ChatMessage, runId?: string): boolean;
 }
 
-// 转义注入文本里的 XML 元字符:description/result/message 来自用户任务或子代理输出,
-// 可能含 < > &(甚至字面 </message>),不转义会破坏父代理对通知块的解析。
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function notificationXml(t: BgTask): string {
-  const body = t.status === "completed" ? (t.result ?? "") : (t.error ?? "");
-  return [
-    `<task-notification>`,
-    `<task-id>${t.id}</task-id>`,
-    `<description>${escapeXml(t.description)}</description>`,
-    `<status>${t.status}</status>`,
-    `<result>`,
-    escapeXml(body),
-    `</result>`,
-    `</task-notification>`,
-  ].join("\n");
-}
-
-function taskMessageXml(t: BgTask, message: string): string {
-  return [
-    `<task-message>`,
-    `<task-id>${t.id}</task-id>`,
-    `<description>${escapeXml(t.description)}</description>`,
-    `<message>`,
-    escapeXml(message),
-    `</message>`,
-    `</task-message>`,
-  ].join("\n");
-}
-
 export function createTaskManager(): TaskManager {
   const tasks = new Map<string, BgTask>();
   const controllers = new Map<string, AbortController>();
-  const notifications: string[] = [];
   let counter = 0;
   let onChangeCb: (() => void) | undefined;
   const notify = () => onChangeCb?.();
@@ -107,7 +72,6 @@ export function createTaskManager(): TaskManager {
     if (t.status === "completed") t.result = result; else t.error = result;
     t.endedAt = Date.now();
     controllers.delete(t.id);
-    if (t.background && !listeners.size) notifications.push(notificationXml(t));
     publish(t, t.status);
     gcFinished();
   };
@@ -143,7 +107,7 @@ export function createTaskManager(): TaskManager {
   };
 
   return {
-    clearRestored() { if(controllers.size) throw new Error("仍有子代理运行，不能切换会话。"); tasks.clear();notifications.length=0; },
+    clearRestored() { if(controllers.size) throw new Error("仍有子代理运行，不能切换会话。"); tasks.clear(); },
     restore(s,messages) { tasks.set(s.taskId,{id:s.taskId,runId:s.runId,kind:"agent",description:s.description,status:s.status,result:s.result,background:true,startedAt:Date.now(),messages}); },
     launch(description, run) {
       const id = `task-${++counter}`;
@@ -191,7 +155,6 @@ export function createTaskManager(): TaskManager {
           if (t.status === "completed") t.result = patch.result;
           else t.error = patch.result;
         }
-        if (t.kind !== "manual" && !listeners.size) notifications.push(notificationXml(t));
         publish(t, t.status);
         gcFinished();
       }
@@ -201,16 +164,9 @@ export function createTaskManager(): TaskManager {
     emitFromTask(id, message, kind = "attention", runId) {
       const t = tasks.get(id);
       if (!t || t.status !== "running" || (runId && t.runId !== runId)) return false;
-      if (kind === "attention" && !listeners.size) notifications.push(taskMessageXml(t, message));
       if (kind === "progress") t.summary = message;
       publish(t, kind === "progress" ? "progress" : "message", message, kind === "attention");
       return true;
-    },
-    drainNotifications() {
-      return notifications.splice(0);
-    },
-    hasPending() {
-      return notifications.length > 0;
     },
     running() {
       return [...tasks.values()].filter((t) => !isTerminal(t.status));

@@ -204,7 +204,6 @@ export const en: Record<string, string> = {
   "ui.notice.compactResult": "Compacted: ~{0} → ~{1} tok ({2}% saved)",
   "ui.notice.compactSkipped": "Conversation too short, no compaction needed",
   "ui.notice.error": "Error: {0}",
-  "ui.notice.bgResults": "↩ Received {0} background task result(s); continuing…",
   "ui.notice.cancelled": "Cancelled.",
   "ui.notice.queued": "⏎ Queued: {0}",
   "ui.notice.inputAdded": "Added to the next model request.",

@@ -670,9 +670,9 @@ export function App(deps: AppDeps) {
     }
   }
 
-  // 后台任务完成 → 空闲时把 <task-notification> 作为新回合自动喂给模型继续处理。
+  // 无调度器时的兜底:回合刚收尾时漏在队列里的追加输入,开一个新回合补上。后台结果一律经调度器送达。
   const procRef = useRef(false);
-  async function processNotifications() {
+  async function flushLeftoverSteering() {
     if (deps.scheduler || procRef.current || busyRef.current) return;
     // 正常情况下排队输入在上一个回合的下一个工具轮边界就被 drainPending 消费掉了(见 runAgentTurn
     // 里 events.userMessage),这里是兜底:极窄的竞态窗口(模型刚给出最终答案、回合已经收尾,
@@ -692,15 +692,6 @@ export function App(deps: AppDeps) {
         return;
       }
       setQueued([]); // 真实队列已空(已被上一个回合正常消费完),本地镜像跟着清空
-    }
-    const notes = deps.drainNotifications?.() ?? [];
-    if (notes.length === 0) return;
-    procRef.current = true;
-    try {
-      pushItem({ id: nextId(), kind: "notice", text: t("ui.notice.bgResults", notes.length) });
-      await runAgentTurn(notes.join("\n\n"));
-    } finally {
-      procRef.current = false;
     }
   }
 
@@ -731,11 +722,11 @@ export function App(deps: AppDeps) {
       wasRunning = running;
     });
   }, []);
-  // 任务变化或回合结束时:刷新运行计数;空闲则处理待注入的通知(自动续跑)。
+  // 任务变化或回合结束时:刷新运行计数;空闲则补上漏掉的追加输入。
   useEffect(() => {
     setBgRunning(deps.runningTasks?.() ?? 0);
     setBgShells(deps.runningShells?.() ?? 0);
-    if (!busy) void processNotifications();
+    if (!busy) void flushLeftoverSteering();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, taskTick, queued]);
 

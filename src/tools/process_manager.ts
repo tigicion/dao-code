@@ -75,21 +75,6 @@ export interface PollResult {
   signal: string | null;
 }
 
-// 后台 shell 完成通知(与子代理的 <task-notification> 同构,复用主循环的 drainNotifications 通路)。
-function shellNotificationXml(id: string, command: string, exitCode: number | null, signal: string | null): string {
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const status = exitCode === 0 ? "completed" : "failed";
-  const detail = exitCode !== null ? `exit code ${exitCode}` : `signal ${signal ?? "unknown"}`;
-  return [
-    `<task-notification>`,
-    `<task-id>${id}</task-id>`,
-    `<description>${esc(command)}</description>`,
-    `<status>${status}</status>`,
-    `<result>后台命令 "${esc(command)}" 已结束(${detail})。用 JobOutput 查看完整输出。</result>`,
-    `</task-notification>`,
-  ].join("\n");
-}
-
 // 读文件里 [offset, EOF) 这一段新增内容;文件还不存在(比如 child 还没来得及第一次写)当空串处理。
 function readNewBytes(filePath: string, offset: number): { text: string; newOffset: number } {
   let size: number;
@@ -132,7 +117,6 @@ class ProcessManager {
   detach() { for(const shell of this.managed.values())shell.disconnect(); this.managed.clear();this.managedOffsets.clear();this.durable=undefined; }
   private procs = new Map<string, BgProc>();
   private counter = 0;
-  private notifications: string[] = [];
   private onChangeCb: (() => void) | undefined;
   private notify = () => this.onChangeCb?.();
   private listeners = new Set<(event: ExecutionEvent) => void>();
@@ -183,8 +167,6 @@ class ProcessManager {
   }
 
   onChange(cb: () => void): void { this.onChangeCb = cb; }
-  drainNotifications(): string[] { return this.notifications.splice(0); }
-  hasShellNotifications(): boolean { return this.notifications.length > 0; }
 
   start(command: string, cwd: string): string {
     const id = `proc-${++this.counter}`;
@@ -223,7 +205,6 @@ class ProcessManager {
       if (proc.notified || this.procs.get(id) !== proc) return;
       proc.status = "exited"; proc.exitCode = -1; proc.notified = true;
       appendFileSync(proc.stderrPath, String(error) + "\n");
-      if (!this.listeners.size) this.notifications.push(shellNotificationXml(id, command, -1, null));
       this.publish(proc, proc.cancelRequested ? "canceled" : "failed");
     });
     child.on("close", (code, signal) => {
@@ -231,14 +212,10 @@ class ProcessManager {
       proc.status = "exited";
       proc.exitCode = code;
       proc.signal = signal;
-      // 进程退出时自动入队通知 -- 模型在下一个回合边界收到,不需要手动轮询。
-      // notified 标记防止 poll()/kill() 路径二次入队同一个退出事件。
-      // reset() 会 clear procs 并赋值新 notifications 数组——此时 procs 里已没有这个 id,
-      // 旧 XML 只通知当前条目;结构化事件带 runId,让仍等待旧执行的 Runtime 能确认取消,
-      // 而已 reset 的 Runtime 会丢弃旧 runId,不会污染下一轮。
+      // 进程退出时发布一次终态事件,经调度器在下一个回合边界送达模型;notified 防止重复发布。
+      // 事件带 runId:仍在等旧执行的 Runtime 能确认取消,已 reset 的 Runtime 会丢弃旧 runId。
       if (!proc.notified) {
         proc.notified = true;
-        if (!this.listeners.size && this.procs.get(id) === proc) this.notifications.push(shellNotificationXml(id, command, code, signal));
         this.publish(proc, proc.cancelRequested ? "canceled" : code === 0 ? "completed" : "failed");
       }
       this.gcFinished();
@@ -284,7 +261,6 @@ class ProcessManager {
       if (proc.notified || this.procs.get(id) !== proc) return;
       proc.status = "exited"; proc.exitCode = -1; proc.notified = true;
       appendFileSync(proc.stderrPath, String(error) + "\n");
-      if (!this.listeners.size) this.notifications.push(shellNotificationXml(id, command, -1, null));
       this.publish(proc, proc.cancelRequested ? "canceled" : "failed");
     });
     child.on("close", (exitCode, exitSignal) => {
@@ -294,7 +270,6 @@ class ProcessManager {
       proc.signal = exitSignal;
       if (!proc.notified) {
         proc.notified = true;
-        if (!this.listeners.size && this.procs.get(id) === proc) this.notifications.push(shellNotificationXml(id, command, exitCode, exitSignal));
         this.publish(proc, proc.cancelRequested ? "canceled" : exitCode === 0 ? "completed" : "failed");
       }
       this.gcFinished();
@@ -373,7 +348,6 @@ class ProcessManager {
     }
     this.procs.clear();
     this.counter = 0;
-    this.notifications = [];
   }
 }
 

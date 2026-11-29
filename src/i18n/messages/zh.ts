@@ -204,7 +204,6 @@ export const zh: Record<string, string> = {
   "ui.notice.compactResult": "已压缩对话:~{0} → ~{1} tok(节省 {2}%)",
   "ui.notice.compactSkipped": "对话较短,无需压缩",
   "ui.notice.error": "出错:{0}",
-  "ui.notice.bgResults": "↩ 收到 {0} 个后台任务结果,继续处理…",
   "ui.notice.cancelled": "已取消。",
   "ui.notice.queued": "⏎ 已排队:{0}",
   "ui.notice.inputAdded": "已追加，将随下一次模型请求发送。",

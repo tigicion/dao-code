@@ -978,7 +978,6 @@ describe("runTurn", () => {
       streamChat: (() => turns[i++]!()) as any,
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "仍在运行" }],
       write: (t) => written.push(t),
-      drainNotifications: () => [],
       maxTurns: 10,
       progressAdvice: true,
     });
@@ -987,16 +986,6 @@ describe("runTurn", () => {
     expect(i).toBe(6); // 查询保持读取语义,不让出控制
     expect(s.messages.filter((m) => m.role === "tool")).toHaveLength(5);
     expect(written.join("")).not.toContain("等待通知后继续");
-    const notifications = ["后台任务完成:验证通过"];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      drainNotifications: () => notifications.splice(0),
-      executeToolCalls: async () => [],
-      streamChat: (() => turn([], { role: "assistant", content: "已收到验证结果" })()) as any,
-      write: () => {},
-    });
-    expect(s.messages.some((m) => String(m.content).includes("后台任务完成:验证通过"))).toBe(true);
-    expect(s.messages.at(-1)?.content).toBe("已收到验证结果");
   });
 
   it.each([
@@ -1009,7 +998,6 @@ describe("runTurn", () => {
     await runTurn({
       session: s, config, registry: emptyReg(), gate: stubGate,
       ctx: { ...ctx, taskManager: { running: () => [{ id: "task", background }] } as any },
-      drainNotifications: () => [],
       streamChat: (() => {
         const name = names[calls++];
         return name ? turn([], { role: "assistant", content: null, tool_calls: [{ id: "p", type: "function", function: { name, arguments: "{}" } }] })()
@@ -1096,23 +1084,6 @@ describe("runTurn", () => {
     });
     expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("[审视者]"))).toBe(true);
     expect(out.join("")).toContain("审视者介入"); // 注入时给用户可见提示(与失败式挑战者一致)
-  });
-
-  it("drainNotifications:回合边界把后台子代理结果注入为 user 消息 + 发提示(修复 headless 后台丢失)", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    let drained = false;
-    const out: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }) as any,
-      executeToolCalls: async () => [],
-      write: (sx) => out.push(sx),
-      drainNotifications: () => (drained ? [] : (drained = true, ["子代理结论:根因在 executor.rs:721"])),
-    });
-    // 后台结果作为 user 消息持久化进历史(append-only),供模型当轮接住
-    expect(s.messages.some((m) => m.role === "user" && String(m.content).includes("executor.rs:721"))).toBe(true);
-    expect(out.join("")).toContain("后台任务结果"); // 注入时给用户可见提示
   });
 
   it("drainEnvNotices:回合边界把环境探测补充注入为 system 消息(不发可见提示)", async () => {

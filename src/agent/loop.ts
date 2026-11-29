@@ -93,13 +93,10 @@ export interface TurnDeps {
   drainPending?: () => string[];
   // 回合边界注入的 advisory(system 角色);用于异步挑战者结论"本回合内尽量接住"。省略=不注入。
   drainAdvisories?: () => string[];
-  // 回合边界注入的后台子代理完成结果(user 角色):自主长任务(单个大 runTurn)中也能及时拿到,
-  // 不必等整轮跑完才回灌——修复 headless/--goal 下后台结果丢失。省略=不处理(行为同旧版)。
-  drainNotifications?: () => string[];
   // 回合边界注入的 MCP server 状态变化通知(system 角色):server 连接/断开/工具列表变化这类
   // 异步事件可能在任意时刻发生,不能直接 push 进 session.messages——如果正好落在模型刚发出
   // 一个 tool_use、还没等到对应 tool_result 的窗口期,历史里就会出现"assistant(tool_calls) 后面
-  // 不是紧跟着 tool 消息"这种结构,下一次请求会被 API 判成 400。和 drainNotifications 一样,
+  // 不是紧跟着 tool 消息"这种结构,下一次请求会被 API 判成 400。所以
   // 只在工具轮边界(这里)统一消费,保证不会插进一对未闭合的 tool_use/tool_result 中间。
   drainMcpNotices?: () => string[];
   // 回合边界注入的环境探测补充(system 角色):env_snapshot.ts 的慢字段(工具链/git/网络)
@@ -439,15 +436,6 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       for (const a of deps.drainAdvisories()) {
         events.notice("\n[反思:审视者介入…]\n");
         session.messages.push({ role: "system", content: a });
-      }
-    }
-    // 后台子代理完成结果:回合边界 drain 注入为 user 消息。放在工具轮边界(而非仅整轮末)
-    // 才能让自主长任务(单个大 runTurn)中途也拿到后台结果,修复 headless/--goal 下结果丢失。
-    if (deps.drainNotifications) {
-      const notes = deps.drainNotifications();
-      if (notes.length) {
-        events.notice(`\n[↩ 收到 ${notes.length} 个后台任务结果]\n`);
-        for (const n of notes) session.messages.push({ role: "user", content: `[后台任务结果]\n${n}` });
       }
     }
     // MCP server 状态变化通知:同样放工具轮边界统一消费,不在事件发生的任意时刻直接改
