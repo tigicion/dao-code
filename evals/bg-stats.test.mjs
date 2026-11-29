@@ -57,6 +57,14 @@ describe("statsFromTrace", () => {
     expect(s).toMatchObject({ incomplete: false, toolCalls: 3, waitCalls: 1, mainRequests: 2, wallMs: 60_000 });
   });
 
+  it("实际模型取自 cache.jsonl(去重,按出现顺序)", async () => {
+    await fs.writeFile(path.join(dir, "cache.jsonl"), jsonl([
+      { depth: 0, model: "deepseek-v4.1-flash" }, { depth: 1, model: "deepseek-v4.1-flash" }, { depth: 0, model: "glm-5.2" },
+    ]));
+    const s = await statsFromTrace(dir);
+    expect(s.model).toBe("deepseek-v4.1-flash,glm-5.2");
+  });
+
   it("events.jsonl 缺失 → incomplete,不抛错", async () => {
     const s = await statsFromTrace(dir);
     expect(s).toMatchObject({ incomplete: true, toolCalls: 0, mainRequests: 0 });

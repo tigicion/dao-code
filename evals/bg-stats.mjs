@@ -26,13 +26,14 @@ async function readJsonl(file) {
 }
 
 export async function statsFromTrace(traceDir) {
-  const s = { incomplete: false, mainRequests: 0, subRequests: 0, toolCalls: 0, waitCalls: 0, sleepCalls: 0, agentCalls: 0, promptTokens: 0, completionTokens: 0, wallMs: 0 };
+  const s = { incomplete: false, mainRequests: 0, subRequests: 0, toolCalls: 0, waitCalls: 0, sleepCalls: 0, agentCalls: 0, promptTokens: 0, completionTokens: 0, wallMs: 0, model: "" };
   const usage = await readJsonl(path.join(traceDir, "cache.jsonl"));
   for (const u of usage) {
     if ((u.depth ?? 0) >= 1) s.subRequests++; else s.mainRequests++;
     s.promptTokens += u.prompt ?? 0;
     s.completionTokens += u.completion ?? 0;
   }
+  s.model = [...new Set(usage.map((u) => u.model).filter(Boolean))].join(",");
   // 主代理工具调用来源:headless 会话只有 state.json(完整消息);交互会话另有 events.jsonl。
   const fromState = await callsFromState(traceDir);
   const events = fromState ? [] : await readJsonl(path.join(traceDir, "events.jsonl"));
@@ -79,12 +80,12 @@ const f1 = (x) => x.toFixed(1);
 
 export function renderReport(label, byTask) {
   const lines = [`# 后台评测:${label}`, "", `生成于 ${new Date().toISOString()}`, "",
-    "| 题目 | pass^k | 通过率 | 等待类调用 | sleep | Agent 调用 | 主请求 | 子请求 | 工具调用 | 墙钟(s) | prompt tok | 不完整 |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|"];
+    "| 题目 | 实际模型 | pass^k | 通过率 | 等待类调用 | sleep | Agent 调用 | 主请求 | 子请求 | 工具调用 | 墙钟(s) | prompt tok | 不完整 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|"];
   for (const [id, runs] of byTask) {
-    if (!runs.length) { lines.push(`| ${id} | - | 无运行 | | | | | | | | | |`); continue; }
+    if (!runs.length) { lines.push(`| ${id} | | - | 无运行 | | | | | | | | | |`); continue; }
     const m = (k) => f1(avg(runs.map((r) => r[k])));
-    lines.push(`| ${id} | ${runs.every((r) => r.pass) ? "✓" : "✗"} | ${runs.filter((r) => r.pass).length}/${runs.length} | ${m("waitCalls")} | ${m("sleepCalls")} | ${m("agentCalls")} | ${m("mainRequests")} | ${m("subRequests")} | ${m("toolCalls")} | ${f1(avg(runs.map((r) => r.wallMs)) / 1000)} | ${Math.round(avg(runs.map((r) => r.promptTokens)))} | ${runs.filter((r) => r.incomplete).length} |`);
+    lines.push(`| ${id} | ${[...new Set(runs.map((r) => r.model))].join(";")} | ${runs.every((r) => r.pass) ? "✓" : "✗"} | ${runs.filter((r) => r.pass).length}/${runs.length} | ${m("waitCalls")} | ${m("sleepCalls")} | ${m("agentCalls")} | ${m("mainRequests")} | ${m("subRequests")} | ${m("toolCalls")} | ${f1(avg(runs.map((r) => r.wallMs)) / 1000)} | ${Math.round(avg(runs.map((r) => r.promptTokens)))} | ${runs.filter((r) => r.incomplete).length} |`);
   }
   lines.push("", "## 每次运行", "", "| 题目 | run | pass | 等待 | sleep | Agent | 主请求 | 子请求 | 工具 | 墙钟(s) | note |", "|---|---|---|---|---|---|---|---|---|---|---|");
   for (const [id, runs] of byTask) for (const r of runs) {
