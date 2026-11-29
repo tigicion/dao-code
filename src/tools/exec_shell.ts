@@ -1,3 +1,4 @@
+import { isPollingLoop, watchBackgroundCompletion } from "./wait_loop.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync, copyFileSync } from "node:fs";
@@ -391,7 +392,11 @@ export const execShellTool = defineTool({
     // 不依赖模型记不记得先备份;备份本身不阻塞、不影响命令是否执行,只是多一份磁盘拷贝。
     const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
     ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行(即便报错/中断)——不判定是否针对某个具体文件,任何一次执行都算已有反馈
-    const r = await runForeground(args.command, (ctx.cwd ?? ctx.workspaceRoot), ctx.signal, args.dangerouslyDisableSandbox, ctx.headless, ctx.foregroundRegistry);
+    // 主代理在前台写"循环 + sleep"等后台任务:任一后台任务完成就提前结束这条轮询(子代理不适用)。
+    const watcher = !ctx.subagentDepth && isPollingLoop(args.command) ? watchBackgroundCompletion(ctx, ctx.signal) : undefined;
+    const r = await runForeground(args.command, (ctx.cwd ?? ctx.workspaceRoot), watcher?.signal ?? ctx.signal, args.dangerouslyDisableSandbox, ctx.headless, ctx.foregroundRegistry);
+    const finishedBy = watcher?.finishedBy();
+    watcher?.dispose();
     if (r.converted) return r.stdout; // Ctrl+B 转后台:干净返回,不走下面 exit code/运行时长的拼接
     if (ctx.headless && ctx.todoWriteRequired && matchesCrashSignature(r.stdout + r.stderr, r.code)) {
       ctx.todoWriteRequired.done = false; // 崩溃是会改变计划的新信息,重新武装"下一步先过TodoWrite"这道 gate
@@ -400,7 +405,9 @@ export const execShellTool = defineTool({
     if (dbBackupNotice) parts.push(dbBackupNotice);
     if (r.stdout.trim()) parts.push(r.stdout.trimEnd());
     if (r.stderr.trim()) parts.push(`[stderr]\n${r.stderr.trimEnd()}`);
-    parts.push(r.aborted ? `[已中断,运行 ${Math.round(r.elapsedMs / 1000)}s]` : `[exit ${r.code},运行 ${Math.round(r.elapsedMs / 1000)}s]`);
+    parts.push(finishedBy
+      ? `[轮询已提前结束,运行 ${Math.round(r.elapsedMs / 1000)}s] 后台任务「${finishedBy}」已完成,结果会作为新消息送达。不要用循环等待后台任务,结束回合即可。`
+      : r.aborted ? `[已中断,运行 ${Math.round(r.elapsedMs / 1000)}s]` : `[exit ${r.code},运行 ${Math.round(r.elapsedMs / 1000)}s]`);
     if (isPythonInline && pythonInlineStreak >= 3 && !pythonInlineNudged) {
       pythonInlineNudged = true;
       parts.push(
