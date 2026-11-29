@@ -135,11 +135,15 @@ class ProcessManager {
     for (const cb of this.listeners) cb(type === "message" ? { type, snapshot, message, requiresAttention: true } : { type, snapshot });
     this.notify();
   }
-  /** 以本进程的名义推送一条需要模型处理的消息(Monitor 的输出批次)。进程已结束则忽略。 */
-  message(id: string, text: string): void {
+  /** 以本进程的名义推送一条需要模型处理的消息(Monitor 的输出批次)。不在当前会话或已结束时返回 false。 */
+  message(id: string, text: string): boolean {
     const p = this.own(id);
-    if (p && p.status === "running") this.publish(p, "message", text);
+    if (!p || p.status !== "running") return false;
+    this.publish(p, "message", text);
+    return true;
   }
+  /** 进程是否还在登记中(不论属于哪个会话);reset 后为 false。 */
+  exists(id: string): boolean { return this.procs.has(id); }
   /** 登记进程退出、发布终态之前要同步执行的收尾(每个进程一个)。 */
   beforeSettle(id: string, fn: () => void): void {
     const p = this.own(id);

@@ -83,10 +83,17 @@ export function decideRecovery(store: DurableStore, runtime: BackgroundRuntime, 
     if (!snapshot || (snapshot.status !== "unknown" && snapshot.status !== "interrupted") || !["completed", "failed", "canceled"].includes(status) || !evidence.trim())
         return RECOVERY_DECIDE_USAGE;
     const final = status as "completed" | "failed" | "canceled";
-    store.atomic(() => {
-        store.setLaunch(snapshot.runId, { resolvedByUser: true });
-        runtime.publish({ type: final, snapshot: { ...snapshot, status: final, result: `[用户核实] ${evidence.trim()}` }, eventId: `${snapshot.runId}:user-decision` });
-        inTransaction?.();
-    });
+    const before = runtime.fault;
+    try {
+        store.atomic(() => {
+            store.setLaunch(snapshot.runId, { resolvedByUser: true });
+            runtime.publish({ type: final, snapshot: { ...snapshot, status: final, result: `[用户核实] ${evidence.trim()}` }, eventId: `${snapshot.runId}:user-decision` });
+            // publish 吞掉存储错误只记 fault;这里抛出让整个决定回滚,不留下"已记录"却未生效的状态。
+            if (runtime.fault && runtime.fault !== before) throw runtime.fault;
+            inTransaction?.();
+        });
+    } catch (error) {
+        return `核实决定未保存：${error instanceof Error ? error.message : String(error)}`;
+    }
     return undefined;
 }

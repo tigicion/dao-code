@@ -78,6 +78,21 @@ describe("Monitor", () => {
     o.off(); o.runtime.dispose();
   });
 
+  it("切到别的会话再切回来,Monitor 继续推送,最后几行也在终态之前送达", async () => {
+    const o = observe();
+    processManager.setSession("session-a");
+    const id = idOf(await monitorTool.handler({ command: "for i in $(seq 1 12); do echo row$i; sleep 0.1; done", description: "切会话", persistent: false, timeout_ms: 10000 }, ctx));
+    await waitUntil(() => o.messages(id).length > 0);
+    processManager.setSession("session-b");
+    await new Promise((r) => setTimeout(r, 300));
+    processManager.setSession("session-a");
+    await waitUntil(() => o.terminal(id).length > 0);
+    const pushed = o.messages(id).map((e) => e.message).join("\n");
+    for (let i = 1; i <= 12; i++) expect(pushed).toContain(`row${i}`);
+    processManager.setSession(undefined);
+    o.off(); o.runtime.dispose();
+  });
+
   it("隐藏 Unicode 的命令走 checkPermissions 强制确认(ask);灾难命令由权限引擎的硬黑名单统一判定", () => {
     expect(monitorTool.checkPermissions!(JSON.stringify({ command: "ls\u200b -la", description: "x" }))).toBe("ask");
     expect(monitorTool.checkPermissions!(JSON.stringify({ command: "rm -rf /", description: "危险" }))).toBeNull();

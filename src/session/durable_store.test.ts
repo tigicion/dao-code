@@ -72,6 +72,18 @@ describe("durable recovery transactions", () => {
         const again = make(restored, next); again.recover(); again.submit("再来"); await again.finished();
         expect(calls).toBe(2); expect(again.status().state).toBe("idle"); again.close();
     });
+    it("核实决定写入失败时整体回滚,不提示已记录、任务仍需核实", () => {
+        const s = open(); const r = new BackgroundRuntime(); r.bind(s);
+        r.publish({ type: "started", snapshot: run });
+        r.publish({ type: "interrupted", snapshot: { ...run, status: "interrupted" }, requiresAttention: true, eventId: "run-1:interrupted" });
+        let recorded = false;
+        s.event = () => { throw new Error("disk full"); };
+        expect(decideRecovery(s, r, "shell-1", "failed", "已确认退出", () => { recorded = true; })).toMatch(/未保存.*disk full/);
+        expect(recorded).toBe(false);
+        expect(s.launch<{ resolvedByUser?: boolean }>("run-1")?.resolvedByUser).toBeUndefined();
+        expect(s.runs().find((x) => x.runId === "run-1")?.status).toBe("interrupted"); // 持久化状态未被改写
+        expect(r.fault?.message).toBe("disk full"); // 运行时记下故障,调度器会暂停会话
+    });
     it("durable result attachments detect loss instead of silently truncating",()=>{
         const store=open(),runtime=new BackgroundRuntime();runtime.bind(store);const text="result ".repeat(5000);
         expect(runtime.renderResult(text)).toContain("完整输出已持久保存");expect(store.missingAttachments()).toEqual([]);

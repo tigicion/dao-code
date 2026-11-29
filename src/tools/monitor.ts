@@ -56,8 +56,8 @@ export const monitorTool = defineTool({
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       flushTimer = undefined;
-      if (pending.length) processManager.message(id, pending.join("\n"));
-      pending = [];
+      // 不在当前会话时发不出去:保留这一批,下一拍重试。
+      if (pending.length && processManager.message(id, pending.join("\n"))) pending = [];
     };
     const stop = () => {
       clearInterval(poller);
@@ -77,14 +77,15 @@ export const monitorTool = defineTool({
       for (const line of parts) if (line.length > 0) pending.push(line);
     };
     const poller = setInterval(() => {
-      try { take(); } catch { stop(); return; } // reset/切换会话后进程已不可见
+      // 切到别的会话时进程暂时不可见:跳过这一拍,切回来继续推送;进程被 reset 清掉才停止。
+      try { take(); } catch { if (!processManager.exists(id)) stop(); else if (pending.length && !flushTimer) flushTimer = setTimeout(flush, BATCH_WINDOW_MS); return; }
       // 节流而非防抖:持续有输出时也每个窗口送达一次。
       if (pending.length && !flushTimer) flushTimer = setTimeout(flush, BATCH_WINDOW_MS);
     }, POLL_INTERVAL_MS);
     // 进程退出时,在终态通知之前同步送出剩余输出。
     processManager.beforeSettle(id, () => {
       stop();
-      take();
+      try { take(); } catch { /* 不在当前会话:剩余输出留在日志里 */ }
       if (lineBuffer.trim()) pending.push(lineBuffer);
       flush();
     });

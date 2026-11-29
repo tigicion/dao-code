@@ -6,6 +6,8 @@
 const PAUSING_COMMANDS = new Set([
   "clear", "compact", "rewind", "restore", "branch", "btw", "goal", "coordinator",
   "model", "account", "accounts", "task",
+  // 退出前先停下当前回合,工具批次不会写进已关闭的存储,等待状态也按暂停保存。
+  "exit", "quit",
 ]);
 /** 无参数时只是列表/查看,带参数才会切换或写入。 */
 const PAUSING_WITH_ARGS = new Set(["resume", "recovery"]);

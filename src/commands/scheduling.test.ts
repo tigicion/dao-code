@@ -7,7 +7,7 @@ describe("commandNeedsPause", () => {
       expect(commandNeedsPause(c), c).toBe(false);
   });
   it("改历史、换会话、换模型/账户的命令先暂停", () => {
-    for (const c of ["/clear", "/compact", "/resume abc", "/rewind 2", "/restore", "/branch", "/btw 记一下", "/goal 做完", "/coordinator", "/model", "/model x", "/account", "/recovery decide t failed 证据"])
+    for (const c of ["/clear", "/compact", "/resume abc", "/rewind 2", "/restore", "/branch", "/btw 记一下", "/goal 做完", "/coordinator", "/model", "/model x", "/account", "/recovery decide t failed 证据", "/exit", "/quit", "/quit --keep-background"])
       expect(commandNeedsPause(c), c).toBe(true);
   });
   it("普通文本不是命令", () => { expect(commandNeedsPause("修一下 /tmp 下的文件")).toBe(false); });

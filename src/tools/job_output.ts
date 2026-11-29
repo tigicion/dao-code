@@ -6,6 +6,7 @@ import { processManager } from "./process_manager.js";
 import { msg } from "./lang.js";
 import type { ChatMessage } from "../client/types.js";
 import type { TaskManager } from "../agent/tasks.js";
+import { isTerminal } from "../agent/background_types.js";
 import { QUEUED_SUMMARY } from "./agent.js";
 
 function trunc(s: string, n = 500): string {
@@ -67,7 +68,7 @@ function shellOutput(id: string): string {
 
 /** 本会话后台任务一行一项(JobOutput 与 /tasks 共用);排队中的子代理标为 queued。onlyActive 只列未结束的。 */
 export function jobRows(tm: TaskManager | undefined, onlyActive = false): string[] {
-  const agents = (tm?.all() ?? []).filter((t) => !onlyActive || t.status === "running");
+  const agents = (tm?.all() ?? []).filter((t) => !onlyActive || !isTerminal(t.status));
   const shells = processManager.list().filter((p) => !onlyActive || p.status === "running");
   return [
     ...agents.map((t) => `${t.status === "running" && t.summary === QUEUED_SUMMARY ? "queued" : t.status}  ${t.id}  ${t.kind === "agent" ? "subagent" : "task"}  ${t.description}`),

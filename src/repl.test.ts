@@ -129,7 +129,7 @@ describe('REPL shared scheduler', () => {
     } finally { eof.resolve(null); scheduler.close(); }
   });
 
-  it.each(['/clear', '/compact', '/resume other', '/recovery resolve root tool verified'])('%s still stops execution before mutating history', async (command) => {
+  it.each(['/clear', '/compact', '/resume other', '/recovery resolve root tool verified', '/quit', '/exit'])('%s still stops execution before mutating history', async (command) => {
     const { BackgroundRuntime } = await import('./agent/background_runtime.js');
     const { SessionScheduler } = await import('./agent/session_scheduler.js');
     const { deferred, tick } = await import('./agent/background_test_helpers.js');
