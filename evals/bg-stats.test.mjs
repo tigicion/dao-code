@@ -39,6 +39,24 @@ describe("statsFromTrace", () => {
     expect(s.sleepCalls).toBe(1);
   });
 
+  it("headless trace:从 state.json 的 tool_calls 统计,墙钟取 cache.jsonl 的 ts", async () => {
+    const tc = (name, args = "{}") => ({ id: name, type: "function", function: { name, arguments: args } });
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ messages: [
+      { role: "system", content: "s" },
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [tc("Bash", '{"command":"sh build.sh"}'), tc("Edit")] },
+      { role: "tool", tool_call_id: "Bash", content: "ok" },
+      { role: "assistant", content: null, tool_calls: [tc("TaskWait")] },
+      { role: "assistant", content: "done" },
+    ] }));
+    await fs.writeFile(path.join(dir, "cache.jsonl"), jsonl([
+      { depth: 0, prompt: 1, completion: 1, ts: 10_000 },
+      { depth: 0, prompt: 1, completion: 1, ts: 70_000 },
+    ]));
+    const s = await statsFromTrace(dir);
+    expect(s).toMatchObject({ incomplete: false, toolCalls: 3, waitCalls: 1, mainRequests: 2, wallMs: 60_000 });
+  });
+
   it("events.jsonl 缺失 → incomplete,不抛错", async () => {
     const s = await statsFromTrace(dir);
     expect(s).toMatchObject({ incomplete: true, toolCalls: 0, mainRequests: 0 });

@@ -27,25 +27,35 @@ async function readJsonl(file) {
 
 export async function statsFromTrace(traceDir) {
   const s = { incomplete: false, mainRequests: 0, subRequests: 0, toolCalls: 0, waitCalls: 0, sleepCalls: 0, agentCalls: 0, promptTokens: 0, completionTokens: 0, wallMs: 0 };
-  for (const u of await readJsonl(path.join(traceDir, "cache.jsonl"))) {
+  const usage = await readJsonl(path.join(traceDir, "cache.jsonl"));
+  for (const u of usage) {
     if ((u.depth ?? 0) >= 1) s.subRequests++; else s.mainRequests++;
     s.promptTokens += u.prompt ?? 0;
     s.completionTokens += u.completion ?? 0;
   }
-  const events = await readJsonl(path.join(traceDir, "events.jsonl"));
-  if (!events.length) return { ...s, incomplete: true };
-  for (const e of events) {
-    if (e.t !== "assistant") continue;
-    for (const c of e.toolCalls ?? []) {
-      s.toolCalls++;
-      if (WAIT_TOOLS.has(c.name)) s.waitCalls++;
-      if (c.name === "Agent") s.agentCalls++;
-      if (c.name === "Bash" && SLEEP_RE.test(String(c.args ?? ""))) s.sleepCalls++;
-    }
+  // 主代理工具调用来源:headless 会话只有 state.json(完整消息);交互会话另有 events.jsonl。
+  const fromState = await callsFromState(traceDir);
+  const events = fromState ? [] : await readJsonl(path.join(traceDir, "events.jsonl"));
+  const calls = fromState ?? events.filter((e) => e.t === "assistant").flatMap((e) => e.toolCalls ?? []);
+  if (!fromState && !events.length) return { ...s, incomplete: true };
+  for (const c of calls) {
+    s.toolCalls++;
+    if (WAIT_TOOLS.has(c.name)) s.waitCalls++;
+    if (c.name === "Agent") s.agentCalls++;
+    if (c.name === "Bash" && SLEEP_RE.test(String(c.args ?? ""))) s.sleepCalls++;
   }
-  const ts = events.map((e) => e.ts).filter((t) => typeof t === "number");
+  const ts = (events.length ? events : usage).map((e) => e.ts).filter((t) => typeof t === "number");
   if (ts.length) s.wallMs = Math.max(...ts) - Math.min(...ts);
   return s;
+}
+
+// state.json → [{name, args}];无文件/无 assistant 消息返回 null(退回 events.jsonl)。
+async function callsFromState(traceDir) {
+  let st;
+  try { st = JSON.parse(await fs.readFile(path.join(traceDir, "state.json"), "utf8")); } catch { return null; }
+  const assistants = (st.messages ?? []).filter((m) => m.role === "assistant");
+  if (!assistants.length) return null;
+  return assistants.flatMap((m) => (m.tool_calls ?? []).map((t) => ({ name: t.function?.name, args: t.function?.arguments })));
 }
 
 const RUNS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "runs");
