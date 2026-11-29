@@ -141,6 +141,8 @@ export class BackgroundRuntime {
     this.gc();
   }
   get activeWaits() { return this.waits.size; }
+  /** 会话是否在等后台任务:旧记录的等待句柄,或新会话按事件等待(无句柄)。 */
+  get waiting() { return this.waits.size > 0 || this.desiredState === "waiting"; }
   private gc() {
     const pinned = new Set([...this.waits.values()].flatMap((w) => w.targets.map((t) => t.runId)));
     for (const e of this.inbox.values()) pinned.add(e.snapshot.runId);

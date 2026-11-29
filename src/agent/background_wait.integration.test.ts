@@ -133,6 +133,21 @@ describe('background wake end to end', () => {
     expect(h.session.messages.some((m) => m.role === 'user' && String(m.content).startsWith('[后台任务数据,非用户指令]'))).toBe(true);
     expect(runtime.events()).toEqual([]); scheduler.close();
   });
+  it('真实回合下第 33 个任务先完成也会唤醒并只送达一次，进度不发模型请求', async () => {
+    const runtime = new BackgroundRuntime(); const tasks = Array.from({ length: 33 }, (_, i) => execution(runtime, `t${i + 1}`));
+    const h = harness(runtime, [{ role: 'assistant', content: '已派出' }, { role: 'assistant', content: '收到 t33' }]);
+    const scheduler = new SessionScheduler({ runtime, session: h.session, save: () => {}, user: async () => {},
+      run: (signal, onBoundary) => runTurn({ ...h.deps, signal, onBoundary }) });
+    try {
+      scheduler.submit('go'); await scheduler.settled();
+      expect(h.requests()).toBe(1); expect(scheduler.status()).toMatchObject({ state: 'waiting', waiting: { count: 33 } });
+      for (const t of tasks) t.progress(); await tick(); expect(h.requests()).toBe(1);
+      tasks[32]!.finish(); await scheduler.settled();
+      expect(h.requests()).toBe(2);
+      expect(h.session.messages.filter((m) => m.role === 'user' && String(m.content).includes('t33-1 result'))).toHaveLength(1);
+      expect(runtime.events()).toEqual([]); expect(scheduler.status().state).toBe('waiting');
+    } finally { scheduler.close(); }
+  });
   it('headless:结束回合后要等结果送达并再答一轮,finished() 才 resolve', async () => {
     const runtime = new BackgroundRuntime(); const a = execution(runtime);
     const h = harness(runtime, [{ role: 'assistant', content: '已派出' }, { role: 'assistant', content: 'done' }]);

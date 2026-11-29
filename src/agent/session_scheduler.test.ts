@@ -18,9 +18,9 @@ describe('SessionScheduler', () => {
   });
   it('implicit wait saves before activation and save failure pauses without a leaked handle', async () => {
     const runtime = new BackgroundRuntime(); execution(runtime); const session = new Session('', 'm');
-    const scheduler = new SessionScheduler({ runtime, session, user: async () => {}, run: async () => ({ kind: 'completed' }), save: () => { if (runtime.activeWaits) throw new Error('disk full'); } });
+    const scheduler = new SessionScheduler({ runtime, session, user: async () => {}, run: async () => ({ kind: 'completed' }), save: () => { if (runtime.checkpoint().state === 'waiting') throw new Error('disk full'); } });
     scheduler.submit('start'); await scheduler.finished();
-    expect(scheduler.status().state).toBe('paused'); expect(runtime.activeWaits).toBe(0); scheduler.close();
+    expect(scheduler.status().state).toBe('paused'); expect(runtime.checkpoint().state).toBe('paused'); expect(runtime.activeWaits).toBe(0); scheduler.close();
   });
   it('turn ends with running work: waits, progress never calls the model, completion wakes once and delivers without user hook', async () => {
     const run = vi.fn<SchedulerDeps['run']>(); const { runtime, session, scheduler, user } = setup(run);
@@ -110,5 +110,54 @@ describe('SessionScheduler', () => {
     scheduler.submit('start'); await scheduler.settled(); expect(scheduler.status().state).toBe('waiting');
     let done = false; const finished = scheduler.finished().then(() => { done = true; }); await tick(); expect(done).toBe(false);
     a.finish(); await finished; expect(run).toHaveBeenCalledTimes(2); scheduler.close();
+  });
+  it('超过 32 个运行中任务时，第 33 个先完成也送达且只送达一次；普通进度不唤醒', async () => {
+    const run = vi.fn<SchedulerDeps['run']>().mockResolvedValue({ kind: 'completed' }); const { runtime, session, scheduler } = setup(run);
+    const tasks = Array.from({ length: 40 }, (_, i) => execution(runtime, `t${i + 1}`));
+    scheduler.submit('start'); await scheduler.settled();
+    expect(scheduler.status()).toMatchObject({ state: 'waiting', waiting: { count: 40 } });
+    for (const t of tasks) t.progress(); await tick(); expect(run).toHaveBeenCalledTimes(1);
+    tasks[32]!.finish(); await scheduler.settled();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(session.messages.filter(m => String(m.content).includes('t33-1 result'))).toHaveLength(1);
+    expect(runtime.events()).toEqual([]);
+    expect(scheduler.status()).toMatchObject({ state: 'waiting', waiting: { count: 39 } });
+    await tick(); expect(run).toHaveBeenCalledTimes(2); scheduler.close();
+  });
+  it('A 在最后一次回答期间完成、B 仍在跑：A 送达一次，之后继续等 B', async () => {
+    const gate = deferred<void>();
+    const run = vi.fn<SchedulerDeps['run']>().mockImplementationOnce(async () => { await gate.promise; return { kind: 'completed' }; })
+      .mockResolvedValue({ kind: 'completed' });
+    const { runtime, session, scheduler } = setup(run);
+    const a = execution(runtime, 'a'); const b = execution(runtime, 'b');
+    scheduler.submit('开始'); await tick();
+    a.finish(); gate.resolve(); await scheduler.settled();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(session.messages.filter(m => String(m.content).includes('a-1 result'))).toHaveLength(1);
+    expect(scheduler.status()).toMatchObject({ state: 'waiting', waiting: { count: 1 } });
+    b.finish(); await scheduler.finished();
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(session.messages.filter(m => String(m.content).includes('a-1 result'))).toHaveLength(1);
+    expect(session.messages.filter(m => String(m.content).includes('b-1 result'))).toHaveLength(1);
+    expect(scheduler.status().state).toBe('idle'); scheduler.close();
+  });
+  it('新会话等待不建等待句柄，持久化的等待记录不含句柄、mode 与目标列表', async () => {
+    const saved: ReturnType<BackgroundRuntime['checkpoint']>[] = [];
+    const run = vi.fn<SchedulerDeps['run']>().mockResolvedValue({ kind: 'completed' });
+    const runtime = new BackgroundRuntime(); const session = new Session('', 'm'); execution(runtime);
+    const scheduler = new SessionScheduler({ runtime, session, user: async () => {}, run, save: () => { saved.push(runtime.checkpoint()); } });
+    scheduler.submit('start'); await scheduler.settled();
+    expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(0); expect(runtime.waiting).toBe(true);
+    const last = saved.at(-1)!;
+    expect(last.state).toBe('waiting'); expect(last.wait).toBeUndefined();
+    expect(JSON.stringify(last)).not.toMatch(/"mode"|"targets"/);
+    expect(scheduler.status().waiting).toEqual({ count: 1 }); scheduler.close();
+  });
+  it('等待中任务被重置且没有事件时回到 idle，不会卡在 waiting', async () => {
+    const run = vi.fn<SchedulerDeps['run']>().mockResolvedValue({ kind: 'completed' }); const { runtime, scheduler } = setup(run);
+    execution(runtime);
+    scheduler.submit('start'); await scheduler.settled(); expect(scheduler.status().state).toBe('waiting');
+    runtime.reset(); await scheduler.finished();
+    expect(scheduler.status().state).toBe('idle'); expect(runtime.waiting).toBe(false); expect(run).toHaveBeenCalledTimes(1); scheduler.close();
   });
 });

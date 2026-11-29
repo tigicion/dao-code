@@ -1424,7 +1424,7 @@ async function main() {
       session.messages.push({ role: "system", content: "[headless 提醒] 当前为无人值守模式,不会有用户在终端输入。所有命令必须是非交互式的——用参数或管道传入所需输入(如 7z -p<密码>、echo <密码> | 7z x),不要让命令等待 stdin。交互式命令会永久卡住。" });
       if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
       const argvCheckpoint = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
       connectDeck(activeScheduler);
@@ -1437,7 +1437,7 @@ async function main() {
       await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       store.saveState({
         cwd: workspaceRoot, model: session.model, mode: session.mode,
-        messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage },
+        messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
       });
       store.markDone();
       if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
@@ -1525,7 +1525,7 @@ async function main() {
           title: sessionTitle,
           taskTitle,
           messages: session.messages,
-          backgroundWait: backgroundRuntime.activeWaits > 0,
+          backgroundWait: backgroundRuntime.waiting,
           usage: { ...session.usage },
         });
       let uiEvents: TurnEvents = plainEvents(() => {});
@@ -1876,7 +1876,7 @@ async function main() {
           if (name === "branch") {
             const label = line.trim().split(/\s+/).slice(1).join(" ");
             const b = createSessionStore(sessionsDir); // 新会话 id
-            b.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
+            b.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
             return { handled: true, output: `已把当前会话快照分支为 ${b.id}${label ? `(${label})` : ""}。\n切到该分支上下文:/resume ${b.id}(当前会话不受影响)` };
           }
           if (name === "rename") {
@@ -2227,7 +2227,7 @@ async function main() {
       // 盲区)不一样,这里连一次完整快照都没有,/resume 也找不到东西续。补上:每个工具轮
       // 落一次盘(同交互态/一次性路径的 onCheckpoint 机制),干净退出前再存一次兜底。
       const persistRepl = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.activeWaits > 0, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       await injectSessionStart(); // SessionStart 注入(首回合前)
       const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl, notice: write,
         user: async (text) => {

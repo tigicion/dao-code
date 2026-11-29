@@ -4,7 +4,7 @@ import { BackgroundDelivery } from "./background_delivery.js";
 import type { BackgroundRuntime } from "./background_runtime.js";
 import type { SessionState, TurnOutcome, WaitHandle } from "./background_types.js";
 
-export interface SchedulerStatus { state: SessionState; waiting?: { count: number; mode: "any" | "all" }; runningTasks: number }
+export interface SchedulerStatus { state: SessionState; waiting?: { count: number }; runningTasks: number }
 export interface SchedulerDeps {
   runtime: BackgroundRuntime;
   session: Session;
@@ -16,6 +16,7 @@ export interface SchedulerDeps {
 
 export class SessionScheduler {
   private state: SessionState = "idle";
+  /** 仅旧记录恢复出的等待句柄;新会话按事件等待,不再登记句柄。 */
   private wait?: WaitHandle;
   private inputs: (string | ContentPart[])[] = [];
   private listeners = new Set<(status: SchedulerStatus) => void>();
@@ -32,7 +33,7 @@ export class SessionScheduler {
     this.delivery = new BackgroundDelivery(deps.session, deps.runtime, deps.save);
     this.unsubscribe = deps.runtime.subscribe(() => {
       if(deps.runtime.fault){this.pause();this.lastError=deps.runtime.fault;deps.notice?.(`[持久化失败，已暂停] ${this.lastError.message}`);}
-      this.notify(); this.schedule();
+      this.leaveEmptyWait(); this.notify(); this.schedule();
     });
   }
   recover() {
@@ -44,14 +45,25 @@ export class SessionScheduler {
       this.wait=b.wait;
       try {this.deps.runtime.ready(b.wait);this.state="waiting";this.deps.runtime.activate(b.wait);}
       catch(error){this.state="paused";this.deps.notice?.(`[等待恢复失败] ${String(error)}`);}
-    } else this.state=b.state==="paused"||b.state==="running"||unsafe||this.deps.runtime.events().length?"paused":"idle";
+    } else if(b.state==="waiting" && !b.wait && !unsafe && this.deps.runtime.running().length) this.state="waiting";
+    else this.state=b.state==="paused"||b.state==="running"||unsafe||this.deps.runtime.events().length?"paused":"idle";
     if(this.state==="paused") {this.wait??=b.wait;this.release();this.deps.runtime.setState("paused",true);this.deps.notice?.("[恢复已暂停] 请查看任务和未决操作后明确继续。\n");}
     this.notify();this.schedule();
   }
-  status(): SchedulerStatus { return { state: this.state, waiting: this.wait ? { count: this.wait.targets.length, mode: this.wait.mode } : undefined, runningTasks: this.deps.runtime.running().length }; }
+  status(): SchedulerStatus {
+    const runningTasks = this.deps.runtime.running().length;
+    return { state: this.state, waiting: this.state === "waiting" ? { count: runningTasks } : undefined, runningTasks };
+  }
   subscribe(cb: (status: SchedulerStatus) => void) { this.listeners.add(cb); cb(this.status()); return () => { this.listeners.delete(cb); }; }
   private notify() { for (const cb of this.listeners) cb(this.status()); }
   private release() { if (this.wait) this.deps.runtime.release(this.wait); this.wait = undefined; }
+  /** 按事件等待时,任务没了又没有待投递事件(如被重置),回到 idle,不能一直挂在 waiting。 */
+  private leaveEmptyWait() {
+    if (this.active || this.state !== "waiting" || this.wait) return;
+    if (this.deps.runtime.running().length || this.deps.runtime.events().length) return;
+    this.state = "idle";
+    try { this.deps.runtime.setState("idle", true); } catch (error) { this.lastError = error as Error; }
+  }
   hasQueued(text: string) { return this.inputs.includes(text); }
   submit(text: string | ContentPart[]) {
     if (this.state === "closed") return;
@@ -84,7 +96,7 @@ export class SessionScheduler {
     if (this.active || this.scheduled || !this.canRun()) return;
     this.scheduled = true;
     this.deps.runtime.counters.wakesScheduled++;
-    this.deps.runtime.record("wake_scheduled", { reason: this.inputs.length ? "user" : this.wait ? "wait_ready" : "event", count: this.deps.runtime.events().length });
+    this.deps.runtime.record("wake_scheduled", { reason: this.inputs.length ? "user" : this.state === "waiting" ? "wait_ready" : "event", count: this.deps.runtime.events().length });
     queueMicrotask(() => { this.scheduled = false; void this.pump(); this.notify(); });
   }
   private async boundary(mode?: "peek"): Promise<boolean> {
@@ -127,13 +139,13 @@ export class SessionScheduler {
       else {
         this.state = "idle";this.deps.runtime.setState("idle",true);
         const running = this.deps.runtime.running();
-        // 回合结束仍有后台任务在跑:进入等待,任一完成即唤醒(交互与 headless 一致;用户输入/Esc 会释放)。
+        // 回合结束仍有后台任务在跑:按事件等待,不列举目标;任一任务进入终态(收件箱有事件)即唤醒。
+        // 交互与 headless 一致;用户输入/Esc 会释放。
         if (running.length && !this.inputs.length && !this.deps.runtime.events().length) {
-          this.wait = this.deps.runtime.prepare({ ids: running.slice(0, 32).map((s) => s.taskId), mode: "any" }).handle;
+          this.deps.runtime.setState("waiting", true);
           await this.deps.save();
-          if (!this.wait || epoch !== this.epoch || this.status().state === "paused" || this.status().state === "closed") return;
+          if (epoch !== this.epoch || this.status().state === "paused" || this.status().state === "closed") return;
           this.state = "waiting";
-          this.deps.runtime.activate(this.wait);
         }
       }
     } catch (error) {
@@ -142,7 +154,7 @@ export class SessionScheduler {
       this.release(); this.lastError = error instanceof Error ? error : new Error(String(error));
       if (this.status().state !== "closed") { this.state = "paused"; try {this.deps.runtime.setState("paused",true);}catch{} this.deps.notice?.(`[会话已暂停] ${this.lastError.message}`); }
     } finally {
-      this.active = false; this.controller = undefined; this.schedule(); this.notify();
+      this.active = false; this.controller = undefined; this.leaveEmptyWait(); this.schedule(); this.notify();
       if (this.status().state === "closed") this.listeners.clear();
     }
   }
@@ -161,7 +173,7 @@ export class SessionScheduler {
     await new Promise<void>((resolve) => {
       const cb = () => {
         if (this.active || this.scheduled) return;
-        if (this.state === "closed" || this.state === "paused" || (!this.wait && !this.inputs.length && !this.deps.runtime.events().length)) {
+        if (this.state === "closed" || this.state === "paused" || (this.state !== "waiting" && !this.inputs.length && !this.deps.runtime.events().length)) {
           this.listeners.delete(cb); resolve();
         }
       };

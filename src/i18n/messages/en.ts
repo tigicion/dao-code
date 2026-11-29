@@ -58,7 +58,7 @@ export const en: Record<string, string> = {
   "ui.hint.running": "Press Enter to add a message to the next model request",
   "ui.hint.ctrlcExit": "Press Ctrl+C again to exit",
   "ui.modeHint": "permission mode →",
-  "ui.waitingTasks": "⏳ Waiting for {0} background task(s) ({1}); Esc pauses auto-resume",
+  "ui.waitingTasks": "⏳ Waiting for {0} background task(s); Esc pauses auto-resume",
   "ui.backgroundRecovering": "Verifying recovered tasks…",
   "ui.backgroundStillRunning": "Background tasks are still running",
   "ui.bgRunning": "∞ {0} background task(s) running…",

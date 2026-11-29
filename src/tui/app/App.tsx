@@ -1701,7 +1701,7 @@ export function App(deps: AppDeps) {
       {modeHint && !approval && !ask && !choice && !resumePick && !accountPick && !skillPick && !modelPick && !providerPick && !gwModelPick ? (
         <Text color={c("jade")}>{"  "}{t("ui.modeHint")} {modeHint}</Text>
       ) : null}
-      {schedulerStatus?.state === "waiting" ? <Text color={c("gold")}>{t("ui.waitingTasks", schedulerStatus.waiting?.count ?? 0, schedulerStatus.waiting?.mode ?? "any")}</Text> : null}
+      {schedulerStatus?.state === "waiting" ? <Text color={c("gold")}>{t("ui.waitingTasks", schedulerStatus.waiting?.count ?? 0)}</Text> : null}
       {schedulerStatus?.state === "recovering" ? <Text color={c("gold")}>{t("ui.backgroundRecovering")}</Text> : null}
       {schedulerStatus?.state === "paused" && (schedulerStatus.runningTasks > 0 || bgRunning > 0 || bgShells > 0) ? (
         <Text color={c("gold")}>{t("ui.backgroundStillRunning")}</Text>

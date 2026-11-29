@@ -58,7 +58,7 @@ export const zh: Record<string, string> = {
   "ui.hint.running": "运行中可按回车追加消息，模型会在下一次请求时读取",
   "ui.hint.ctrlcExit": "再按一次 Ctrl+C 退出",
   "ui.modeHint": "权限模式 →",
-  "ui.waitingTasks": "⏳ 等待 {0} 个后台任务 ({1}),完成后自动继续;Esc 暂停自动续跑",
+  "ui.waitingTasks": "⏳ 等待 {0} 个后台任务,完成后自动继续;Esc 暂停自动续跑",
   "ui.backgroundRecovering": "恢复核实中，请稍候",
   "ui.backgroundStillRunning": "后台任务仍在运行",
   "ui.bgRunning": "∞ {0} 个后台任务运行中…",

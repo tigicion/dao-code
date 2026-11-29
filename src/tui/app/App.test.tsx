@@ -1743,7 +1743,7 @@ describe('App shared scheduler', () => {
     try {
       scheduler.submit('start'); await scheduler.settled(); await delay();
       ui.stdin.write(command); await delay(); ui.stdin.write('\r'); await delay();
-      expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(1);
+      expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(0); expect(runtime.waiting).toBe(true);
       if (command !== '/theme') expect(runCommand).toHaveBeenCalledWith(command);
       task.finish(); await scheduler.finished(); expect(runs).toBe(2); expect(runtime.events()).toEqual([]);
     } finally { ui.unmount(); scheduler.close(); }

@@ -250,7 +250,7 @@ describe('REPL shared scheduler', () => {
       scheduler.submit('start'); await scheduler.settled();
       const repl = runRepl({ scheduler, session, readLine: async () => ++reads === 1 ? command : eof.promise,
         command: async () => ({ handled: true, output: 'status' }), write: () => {}, compact: async () => {}, runTurn: async () => {} });
-      await tick(); expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(1);
+      await tick(); expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(0); expect(runtime.waiting).toBe(true);
       task.finish(); await scheduler.finished(); expect(runs).toBe(2); expect(runtime.events()).toEqual([]);
       eof.resolve(null); await repl;
     } finally { eof.resolve(null); scheduler.close(); }
