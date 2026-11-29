@@ -9,7 +9,7 @@ import type { Tool } from "../tools/types.js";
 export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   "Agent",
   "AskUserQuestion",
-  "TaskStop",
+  "JobOutput", "JobStop", // 子代理不管理后台任务;结果只回给派发它的主代理
 ]);
 
 export const CUSTOM_AGENT_DISALLOWED_TOOLS = new Set([
@@ -18,13 +18,12 @@ export const CUSTOM_AGENT_DISALLOWED_TOOLS = new Set([
 
 export const ASYNC_AGENT_ALLOWED_TOOLS = new Set([
   "Read", "ListDir", "Grep", "Glob",
-  "Bash", "BashOutput", "KillShell",
+  "Bash",
   "Write", "Edit", "NotebookEdit",
   "WebSearch", "WebFetch",
   "TodoWrite",
   "Skill",
   "NotifyUser",
-  "MessageParent", // 后台子代理给父发 mid-run 消息的唯一出口(DAO 特有,不在 spec 原清单内)
 ]);
 
 // 一次性 agent(不支持 resume)

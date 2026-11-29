@@ -42,8 +42,8 @@ import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentD
 import { loadProjectInstructions } from "./project_doc.js";
 import { gatherEnvSnapshotData, formatEnvSnapshot, probeTopLevelDir, probeMemory, formatFastEnvFields, wrapDelayedEnvNotice } from "./env_snapshot.js";
 import { execShellTool, cleanupDbBackups } from "./tools/exec_shell.js";
-import { execShellPollTool } from "./tools/exec_shell_poll.js";
-import { execShellKillTool } from "./tools/exec_shell_kill.js";
+import { jobOutputTool } from "./tools/job_output.js";
+import { jobStopTool } from "./tools/job_stop.js";
 import { grepFilesTool } from "./tools/grep_files.js";
 import { fileSearchTool } from "./tools/file_search.js";
 import { askUserTool } from "./tools/ask_user.js";
@@ -71,17 +71,9 @@ import { BUNDLED_SKILLS, toggleBundled } from "./skills/bundled.js";
 import { loadUsage, saveUsage, recordUsage } from "./skills/usage.js";
 import { makeSkillAdapter } from "./skills/convert.js";
 import { skillTool } from "./tools/skill.js";
-import { taskSendTool } from "./tools/task_send.js";
-import { messageParentTool } from "./tools/message_parent.js";
 import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
-import { taskCreateTool } from "./tools/task_create.js";
-import { taskListTool } from "./tools/task_list.js";
-import { taskGetTool } from "./tools/task_get.js";
-import { taskOutputTool } from "./tools/task_output.js";
 import { monitorTool } from "./tools/monitor.js";
-import { taskUpdateTool } from "./tools/task_update.js";
-import { taskStopTool } from "./tools/task_stop.js";
 import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
 import { enterWorktreeTool } from "./tools/enter_worktree.js";
 import { exitWorktreeTool } from "./tools/exit_worktree.js";
@@ -578,13 +570,13 @@ async function main() {
   const registry = new ToolRegistry();
   for (const t of [
     readFileTool, listDirTool, writeFileTool, editFileTool, notebookEditTool,
-    execShellTool, execShellPollTool, execShellKillTool,
+    execShellTool, jobOutputTool, jobStopTool,
     grepFilesTool, fileSearchTool, askUserTool,
     // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
-    todoWriteTool, skillTool, skillInstallTool, taskSendTool, messageParentTool, agentTool, scheduleTool,
-    taskCreateTool, taskListTool, taskGetTool, taskOutputTool, taskUpdateTool, taskStopTool, notifyUserTool,
+    todoWriteTool, skillTool, skillInstallTool, agentTool, scheduleTool,
+    notifyUserTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
     monitorTool,
@@ -1092,7 +1084,7 @@ async function main() {
 
   // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
   const taskManager = createTaskManager();
-  ctx.taskManager = taskManager; // TaskCreate/get/list/update/stop 用;同一个实例,不是第二套系统
+  ctx.taskManager = taskManager; // Agent/Monitor/JobOutput/JobStop 共用同一个实例
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;
@@ -1153,7 +1145,6 @@ async function main() {
   const preserveStop=()=>{try{backgroundRuntime.setState("paused",true);}catch{}};
   process.once("SIGTERM",preserveStop);process.once("SIGINT",preserveStop);
 
-  ctx.sendToTask = (id: string, message: string) => taskManager.send(id, message);
   // ---- 子代理引擎装配(对齐 CC:runAgent 统一入口)----
   ctx.runAgent = (params) => runAgent({
     ...params,
@@ -1166,9 +1157,6 @@ async function main() {
     gate,
     runTurn,
     write: subagentWrite,
-    // 不再按 isAsync 门控:TaskSend 对前台子代理(转后台前/后)一样要能送达,taskManager.drainPending
-    // 对未注册的 id 只是无害地返回 [],不区分 isAsync 也没有额外代价。
-    drainPending: () => taskManager.drainPending(params.override?.agentId ?? ""),
     auditSink: cacheSink,
     subagentsDir: path.join(workspaceRoot, ".dao", "subagents"),
     mcpConfig,
@@ -1183,7 +1171,6 @@ async function main() {
       agentDefs,
       runAgent: ctx.runAgent!,
       registerAsyncAgent: (o) => taskManager.registerAsyncAgent(o),
-      messageParent: (id, text, kind, runId) => { taskManager.emitFromTask(id, text, kind, runId); },
       taskManager: {
         appendMessage: (id, m, runId) => taskManager.appendMessage(id, m, runId),
         updateSummary: (id, s, runId) => taskManager.updateSummary(id, s, runId),

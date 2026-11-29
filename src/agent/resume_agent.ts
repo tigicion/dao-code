@@ -74,11 +74,9 @@ export async function resumeAgentBackground(opts: {
     override?: { abortController?: AbortController; agentId?: string };
     worktreePath?: string;
     onCacheSafeParams?: (params: CacheSafeParams) => void;
-    messageParent?: (text: string, kind?: import("./background_types.js").MessageKind) => void;
   }) => AsyncGenerator<ChatMessage, void>;
   registerAsyncAgent: (opts: { agentId: string; description: string }) => { agentId: string; runId?: string; abortController: AbortController };
   taskManager: AsyncAgentTaskManager;
-  messageParent?: (agentId: string, text: string, kind: import("./background_types.js").MessageKind | undefined, runId: string | undefined) => void;
 }): Promise<{ agentId: string; description: string; outputFile: string }> {
   const { agentId, prompt, subagentsDir, agentDefs, taskManager } = opts;
   const saved=opts.durableStore?.agents().filter(a=>a.taskId===agentId).at(-1);
@@ -118,7 +116,6 @@ export async function resumeAgentBackground(opts: {
       override: { abortController: bgTask.abortController, agentId },
       worktreePath: meta?.worktreePath,
       onCacheSafeParams,
-      messageParent: (text, kind) => opts.messageParent?.(agentId, text, kind, bgTask.runId),
     }),
     taskManager,
   });

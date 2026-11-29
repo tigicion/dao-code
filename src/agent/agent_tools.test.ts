@@ -45,16 +45,14 @@ const customAgent: AgentDef = {
 };
 
 describe("ALL_AGENT_DISALLOWED_TOOLS", () => {
-  it("包含 agent/AskUserQuestion/TaskStop", () => {
-    expect(ALL_AGENT_DISALLOWED_TOOLS.has("Agent")).toBe(true);
-    expect(ALL_AGENT_DISALLOWED_TOOLS.has("AskUserQuestion")).toBe(true);
-    expect(ALL_AGENT_DISALLOWED_TOOLS.has("TaskStop")).toBe(true);
+  it("包含 Agent/AskUserQuestion/JobOutput/JobStop(子代理不派子代理、不管理后台任务)", () => {
+    for (const name of ["Agent", "AskUserQuestion", "JobOutput", "JobStop"]) expect(ALL_AGENT_DISALLOWED_TOOLS.has(name)).toBe(true);
   });
 });
 
 describe("ASYNC_AGENT_ALLOWED_TOOLS", () => {
-  it("含 MessageParent(后台子代理给父发 mid-run 消息的唯一出口,DAO 特有,漏掉等于后台子代理哑掉)", () => {
-    expect(ASYNC_AGENT_ALLOWED_TOOLS.has("MessageParent")).toBe(true);
+  it("不含已删除的 MessageParent/BashOutput/KillShell", () => {
+    for (const name of ["MessageParent", "BashOutput", "KillShell"]) expect(ASYNC_AGENT_ALLOWED_TOOLS.has(name)).toBe(false);
   });
 });
 

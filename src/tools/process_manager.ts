@@ -12,12 +12,12 @@ import { PKG_MGR_TIMEOUT_RE } from "./pkg_mgr_pattern.js";
 
 const execAsync = promisify(exec);
 
-// 包管理器命令(apt-get/apt/dpkg/aptitude)被后台 KillShell 打断,和 exec_shell.ts 里前台
+// 包管理器命令(apt-get/apt/dpkg/aptitude)被后台 JobStop 打断,和 exec_shell.ts 里前台
 // abort 打断是同一个根因:dpkg 事务被留在半途(interrupted 态),不自动恢复的话这个损坏会
 // 悄悄传染到本次会话之后所有包管理操作,甚至连累到 verifier 自己要装的东西(真实撞见:
-// pytorch-model-cli,模型后台起了两次 apt-get install gcc、KillShell 杀掉其中一个,dpkg
+// pytorch-model-cli,模型后台起了两次 apt-get install gcc、JobStop 杀掉其中一个,dpkg
 // 锁没释放,验收阶段自己装 curl/uv 全部失败)。exec_shell.ts 的前台 abort 分支已经有这段
-// 恢复逻辑,但 KillShell 走的是完全独立的代码路径,原来没覆盖到。
+// 恢复逻辑,但 JobStop 走的是完全独立的代码路径,原来没覆盖到。
 async function attemptDpkgRecovery(): Promise<{ ok: boolean; stderr: string }> {
   const tryOnce = async (): Promise<{ ok: boolean; stderr: string }> => {
     try {
@@ -61,7 +61,7 @@ interface BgProc {
   status: "running" | "exited";
   exitCode: number | null;
   signal: string | null;
-  notified: boolean; // 进程退出时已入队通知(防 poll/KillShell 重复入队)
+  notified: boolean; // 进程退出时已入队通知(防 poll/JobStop 重复入队)
 }
 
 export interface PollResult {
@@ -82,7 +82,7 @@ function shellNotificationXml(id: string, command: string, exitCode: number | nu
     `<task-id>${id}</task-id>`,
     `<description>${esc(command)}</description>`,
     `<status>${status}</status>`,
-    `<result>后台命令 "${esc(command)}" 已结束(${detail})。用 BashOutput 查看完整输出。</result>`,
+    `<result>后台命令 "${esc(command)}" 已结束(${detail})。用 JobOutput 查看完整输出。</result>`,
     `</task-notification>`,
   ].join("\n");
 }
@@ -145,7 +145,7 @@ class ProcessManager {
     this.notify();
   }
 
-  // 已退出进程保留供 BashOutput 查最终状态,但无限累积会泄漏内存。
+  // 已退出进程保留供 JobOutput 查最终状态,但无限累积会泄漏内存。
   // 超过上限时删掉最老的已退出进程条目。
   private static readonly MAX_FINISHED_PROCS = 200;
   private gcFinished() {
@@ -240,7 +240,7 @@ class ProcessManager {
     const proc: BgProc = {
       id, runId, command, child, stdoutPath, stderrPath,
       // offset 从 0 开始,不是引导内容的字节长度:接管前的输出只存在于调用方内存里,没人通过
-      // BashOutput 读过它——第一次 poll() 就该把引导内容 + 后续新增内容一起读到,不能让它凭空消失。
+      // JobOutput 读过它——第一次 poll() 就该把引导内容 + 后续新增内容一起读到,不能让它凭空消失。
       stdoutOffset: 0,
       stderrOffset: 0,
       status: "running",
@@ -303,7 +303,7 @@ class ProcessManager {
   }
 
   // 返回值:非包管理器命令时 resolve undefined;包管理器命令时 resolve 一段恢复结果说明
-  // (成功/失败都有文案,供 KillShell 工具的返回值里附带告知模型)。未知 id 仍然是同步抛错——
+  // (成功/失败都有文案,供 JobStop 工具的返回值里附带告知模型)。未知 id 仍然是同步抛错——
   // 不是 async function,throw 发生在返回 Promise 之前,调用方 expect(() => kill(...)).toThrow()
   // 这类同步断言不受影响。
   kill(id: string): Promise<string | undefined> {
@@ -320,6 +320,14 @@ class ProcessManager {
         ? "[自动恢复] 检测到后台包管理器命令被终止,已跑 `dpkg --configure -a` 修复 dpkg 状态,可以重试。"
         : `[自动恢复失败] 检测到后台包管理器命令被终止,尝试 \`dpkg --configure -a\` 修复但仍失败(已重试1次)——继续前建议手动确认 dpkg 状态。${fix.stderr.trim() ? `\n[恢复命令输出]\n${fix.stderr.trim()}` : ""}`,
     );
+  }
+
+  // 全部后台进程的一行概览(JobOutput 列表用);exited 的进程在被回收前也会列出。
+  list(): { id: string; status: "running" | "exited"; command: string }[] {
+    const rows: { id: string; status: "running" | "exited"; command: string }[] = [];
+    for (const [id, m] of this.managed) rows.push({ id, status: ["running", "canceling"].includes(m.snapshot.status) ? "running" : "exited", command: m.snapshot.description });
+    for (const p of this.procs.values()) rows.push({ id: p.id, status: p.status, command: p.command });
+    return rows;
   }
 
   runningCount(): number {

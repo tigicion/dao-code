@@ -10,7 +10,8 @@ import { ToolRegistry } from '../tools/registry.js';
 import { executeToolCalls } from '../tools/execute.js';
 import { processManager } from '../tools/process_manager.js';
 import { createTaskManager } from './tasks.js';
-import { taskUpdateTool } from '../tools/task_update.js';
+import { defineTool } from '../tools/types.js';
+import { z } from 'zod';
 import { deferred, execution, tick } from './background_test_helpers.js';
 import type { AssistantMessage, StreamDelta, ToolCall } from '../client/types.js';
 import type { ToolContext } from '../tools/types.js';
@@ -55,10 +56,11 @@ describe('background wake end to end', () => {
   });
   it('TaskWait 已删除:与其他工具同批调用时按未知工具报错,其余照常执行', async () => {
     const runtime = new BackgroundRuntime(); execution(runtime);
-    const h = harness(runtime, []); const tm = createTaskManager(); const id = tm.create('todo'); h.ctx.taskManager = tm; h.deps.registry.register(taskUpdateTool);
-    const results = await executeToolCalls([call('TaskWait', { ids: ['a'] }, 'w1'), call('TaskUpdate', { id, status: 'completed' })], h.deps.registry, h.ctx, gate);
+    const h = harness(runtime, []); let ran = 0;
+    h.deps.registry.register(defineTool({ name: 'Ping', description: 'ping', capability: 'read', approval: 'auto', schema: z.object({}), handler: async () => { ran++; return 'pong'; } }));
+    const results = await executeToolCalls([call('TaskWait', { ids: ['a'] }, 'w1'), call('Ping', {}, 'p1')], h.deps.registry, h.ctx, gate);
     expect(results[0]?.content).toContain('unknown tool'); expect(results[0]?.content).not.toContain('必须单独调用');
-    expect(tm.get(id)?.status).toBe('completed'); runtime.dispose();
+    expect(results[1]?.content).toBe('pong'); expect(ran).toBe(1); runtime.dispose();
   });
   it('real shell close wakes once, logs are complete and event delivery does not consume output cursor', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'dao-wait-shell-')); const runtime = new BackgroundRuntime([processManager], root);
@@ -87,10 +89,9 @@ describe('background wake end to end', () => {
       expect(runtime.snapshot(fresh)?.status).toBe('completed'); expect(runtime.result(oldWait)[0]?.status).toBe('canceled');
     } finally { runtime.dispose(); processManager.reset(); rmSync(root, { recursive: true, force: true }); }
   });
-  it('canceling is not terminal until executor acknowledges; manual update cannot forge completion', async () => {
+  it('canceling is not terminal until executor acknowledges', async () => {
     const tm = createTaskManager(); const runtime = new BackgroundRuntime([tm]); const done = deferred<string>(); const id = tm.launch('work', () => done.promise);
     const w = runtime.prepare({ ids: [id], mode: 'all' }).handle;
-    expect(await taskUpdateTool.handler({ id, status: 'completed' }, { workspaceRoot: tmpdir(), taskManager: tm })).toContain('运行时');
     expect(tm.cancel(id)).toBe(true); expect(runtime.snapshot(id)?.status).toBe('canceling'); expect(runtime.ready(w)).toBe(false);
     done.resolve('partial'); await tick(); expect(runtime.snapshot(id)?.status).toBe('canceled'); expect(runtime.ready(w)).toBe(true); expect(runtime.events()).toHaveLength(1); runtime.dispose();
   });

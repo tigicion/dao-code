@@ -967,7 +967,7 @@ describe("runTurn", () => {
     s.addUser("go");
     const pollTurn = (name: string) => () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "p", type: "function", function: { name, arguments: "{}" } }] })();
     const turns = [
-      pollTurn("BashOutput"), pollTurn("TaskOutput"), pollTurn("TaskGet"), pollTurn("BashOutput"), pollTurn("BashOutput"),
+      pollTurn("JobOutput"), pollTurn("JobOutput"), pollTurn("JobOutput"), pollTurn("JobOutput"), pollTurn("JobOutput"),
       () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
     ];
     let i = 0;

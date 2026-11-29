@@ -34,8 +34,8 @@ const AGENT_TOOL_PROMPT_ZH =
   "别重复子代理正在做的工作:如果你把一项调查派给了子代理,就不要自己也去跑同样的搜索。\n" +
   "何时不该用:要读某个具体文件路径,直接 Read;要搜某个类/函数定义,直接 Grep/Glob;" +
   "只需在 2-3 个文件里搜代码,直接 Read。这些简单搜索不值得派子代理。\n" +
-  "后台子任务完成后会自动通知:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询,不要连续调用 TaskOutput/TaskGet/TaskList。" +
-  "仅在用户询问进度或有具体排查需要时用 TaskOutput 查看中间消息,发现偏离任务目标时可用 TaskStop 终止。\n" +
+  "后台子任务完成后会自动通知:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。" +
+  "仅在用户询问进度或有具体排查需要时用 JobOutput 查看中间消息,发现偏离任务目标时可用 JobStop 终止。\n" +
   "写 prompt 的指引:像给刚进门的聪明同事 brief--子代理没看过当前对话,不知道你试过什么、为什么这个任务重要。" +
   "说清目标与背景、已排除的方向、需要判断而非窄指令的上下文。需要短回复就说『200 字以内回报』。" +
   "查/定位:给确切命令;调查:给问题而非规定步骤。别写『基于你的发现修复 bug』--那是把综合判断推给子代理;" +
@@ -62,7 +62,7 @@ const AGENT_TOOL_PROMPT_EN =
   "When NOT to use: to read a specific file path, use Read directly; to search for a class/function definition, use Grep/Glob directly; " +
   "to search within 2-3 specific files, use Read directly. These simple searches don't warrant a subagent.\n" +
   "Background tasks notify you automatically on completion. Finish whatever does not depend on the result, give a one-line status, then end your turn; results arrive as a new message. Do not wait or poll. " +
-  "Do not repeatedly call TaskOutput/TaskGet/TaskList. Check intermediate progress only for a user request or a concrete investigation; use TaskStop if needed.\n" +
+  "Check intermediate progress with JobOutput only for a user request or a concrete investigation; use JobStop if a subagent goes off track.\n" +
   "Writing the prompt: brief the agent like a smart colleague who just walked into the room - it hasn't seen this conversation. " +
   "Explain what you're trying to accomplish and why. Describe what you've already learned or ruled out. " +
   "Give enough context for judgment calls. If you need a short response, say so. Lookups: hand over the exact command. " +
@@ -245,7 +245,6 @@ export const agentTool = defineTool({
             agentDef, promptMessages, forkContextMessages, useExactTools: fork,
             isAsync: true, override: { abortController: bg.abortController, agentId },
             worktreePath: worktree?.root, model: reqModel, mode: reqMode, onCacheSafeParams,
-            messageParent: (m, kind) => { ctx.taskManager!.emitFromTask(bg.agentId, m, kind, bg.runId); },
           }),
           taskManager: taskManagerAdapter,
           abortSignal: bg.abortController.signal,
@@ -258,7 +257,7 @@ export const agentTool = defineTool({
       // 需要不阻塞就在派发时显式传 background:true;真要中途打断一个跑太久的前台调用,用户自己 ESC。
       if (!isolate && ctx.taskManager && taskManagerAdapter) {
         // abortController 由 registerAgentForeground 建好返回(而非 runAgent 内部私建)——这样它才能
-        // 同时注册进 taskManager,让 cancel()/TaskSend/TaskStop 对这个还在跑的子代理真正生效(不止翻状态位)。
+        // 同时注册进 taskManager,让 cancel()/TaskSend/JobStop 对这个还在跑的子代理真正生效(不止翻状态位)。
         const fg = ctx.taskManager.registerAgentForeground({ agentId, description: t.slice(0, 50) });
         const { abortController } = fg;
         // 父信号链自己管(不让 runAgent 内部兜底链):父 ESC 时要能中止这个还在跑的前台子代理;
@@ -286,7 +285,6 @@ export const agentTool = defineTool({
         const gen = runAgent({
           agentDef, promptMessages, forkContextMessages, useExactTools: fork,
           isAsync: false, override: { agentId, abortController }, worktreePath: worktree?.root, model: reqModel, mode: reqMode,
-          messageParent: (m, kind) => { ctx.taskManager!.emitFromTask(fg.taskId, m, kind); },
         });
         try {
           let converted = false;
@@ -331,7 +329,6 @@ export const agentTool = defineTool({
                 agentDef, promptMessages: [], forkContextMessages: messages, useExactTools: fork,
                 isAsync: true, override: { abortController: bg.abortController, agentId: newAgentId },
                 worktreePath: worktree?.root, model: reqModel, mode: reqMode, onCacheSafeParams,
-                messageParent: (m, kind) => { ctx.taskManager!.emitFromTask(bg.agentId, m, kind, bg.runId); },
               }),
               taskManager: taskManagerAdapter,
               abortSignal: bg.abortController.signal,
@@ -340,7 +337,7 @@ export const agentTool = defineTool({
           }
 
           detachParentAbort?.(); // 正常跑完:摘掉父信号监听器,不留在父 signal 上等永远不会来的 abort
-          ctx.taskManager.settle(fg.taskId); // running -> completed,别让 cancelAll()/TaskStop 把跑完的任务当成还在跑
+          ctx.taskManager.settle(fg.taskId); // running -> completed,别让 cancelAll()/JobStop 把跑完的任务当成还在跑
           const result = finalizeAgentTool(messages, agentId, {
             prompt: t, model: resolvedModelForDisplay, agentType: agentDef.agentType, startTime: Date.now(), isAsync: false, isBuiltInAgent,
           });

@@ -204,7 +204,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   // 但那发生在撞上限、触发强制重试之前,不是对强制约束本身的观测规避)。
   const PROGRESS_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
   // 单次后台进度检查允许;连续纯查询则交还控制给通知驱动的 UI/REPL,避免模型空转。
-  const POLL_TOOLS = new Set(["JobOutput", "BashOutput", "TaskOutput", "TaskGet", "TaskList"]);
+  const POLL_TOOLS = new Set(["JobOutput"]);
 
   // 预算耗尽后那一次强制重试里,允许模型选的工具。此刻的状态按定义就是"整个输出预算烧在推理上
   // 却没动手",缺的不是信息是动作;Bash 在功能上已经涵盖读文件/搜索(cat/grep/ls),所以排除

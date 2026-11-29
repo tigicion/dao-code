@@ -32,7 +32,7 @@ export const todoWriteTool = defineTool({
     "同一时刻最多一个 in_progress(可以是 0 个,不强制必须有一个在跑),多于一个会报错。用于拆解多步任务、边做边更新。" +
     "3 步以上的任务主动用它,别憋到最后一次性罗列;每完成一步就立刻把它标 completed、下一步标 in_progress 再传完整列表," +
     "不要攒到最后一起改。传空数组 = 清空整个清单。这是给你自己和用户看的轻量进度清单,不是任务对象系统——" +
-    "要追踪真正在后台跑的子任务(有 id、能查状态和结果)用 TaskCreate/TaskList 那一套。同一时刻两个都" +
+    "真正在后台跑的子代理和命令有自己的 id,用 JobOutput 查看。同一时刻两个都" +
     "标 in_progress 会直接报错、整表都不会生效,发现报错就检查是不是漏改了上一步的状态。\n" +
     "拆分粒度要具体到能用一次工具调用验证完成与否(比如'实现X函数并用样例数据跑一次',而不是笼统的" +
     "'设计并实现X');撞见推翻原计划的新信息(报错崩溃、格式对不上、发现隐藏复杂度)时,更新清单内容反映" +
@@ -43,8 +43,8 @@ export const todoWriteTool = defineTool({
     "Status: pending/in_progress/completed; at most one in_progress at a time (zero is fine too, not required to always have one running), more than one errors. " +
     "Use to decompose multi-step tasks and update as you go. Use proactively for tasks with 3+ steps rather than listing everything at the end; as soon as a step " +
     "completes, mark it completed and the next one in_progress, then pass the full updated list — don't batch changes until the end. Passing an empty array clears " +
-    "the whole list. This is a lightweight progress checklist for you and the user to see, not a task-object system — for tracking actual background subtasks " +
-    "(with an id, queryable status/result), use the TaskCreate/TaskList family instead. Having two items in_progress at once errors outright and the whole list " +
+    "the whole list. This is a lightweight progress checklist for you and the user to see, not a task-object system — actual background subagents and commands " +
+    "have their own ids; inspect them with JobOutput. Having two items in_progress at once errors outright and the whole list " +
     "is rejected — if you hit that error, check whether you forgot to update the previous step's status.\n" +
     "Break steps down to a granularity you can verify with a single tool call (e.g. 'implement X and run it against sample input', not a broad 'design and " +
     "implement X'); when you hit information that invalidates the plan (a crash, a spec mismatch, hidden complexity), update the list content to reflect what " +

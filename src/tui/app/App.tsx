@@ -30,7 +30,7 @@ const MAX_LIVE_LINES = 12; // 流式动态区尾部行数的【上限】;实际�
 const TOOL_OUT_CAP = 8; // 工具结果 ⎿ 子块默认最多显示几行(ctrl+o / --verbose 全显)
 const REASONING_CAP = 6; // 思考块默认最多显示几行(ctrl+o / --verbose 全显)
 // 这些工具的结果正文值得在 ⎿ 子块里展示(参考:Bash/Grep 显输出,Read 只显计数)。
-const ECHO_OUTPUT = new Set(["Bash", "BashOutput", "Grep", "WebSearch", "WebFetch"]);
+const ECHO_OUTPUT = new Set(["Bash", "JobOutput", "Grep", "WebSearch", "WebFetch"]);
 
 // 斜杠命令清单(补全菜单 + Tab 补全共用,单一真相源):命令名 + 顺序即菜单展示顺序。
 // 每条描述走 i18n 键 cmd.<name>(精炼一行,参考 命令面板),渲染处用 t("cmd."+name) 取值。
@@ -99,7 +99,7 @@ const toLines = (s: string): string[] => s.replace(/\n$/, "").split("\n");
 // 工具动作词(toolStart 时参数尚在流式中,只有名字)——用于 live 进度行。
 const VERB: Record<string, string> = {
   Read: "ui.verb.readFile", ListDir: "ui.verb.listDir", Grep: "ui.verb.grepFiles", Glob: "ui.verb.fileSearch",
-  Bash: "ui.verb.execShell", BashOutput: "ui.verb.execPoll", KillShell: "ui.verb.execKill",
+  Bash: "ui.verb.execShell", JobOutput: "ui.verb.execPoll", JobStop: "ui.verb.execKill",
   Write: "ui.verb.writeFile", Edit: "ui.verb.editFile", MultiEdit: "ui.verb.multiEdit", NotebookEdit: "ui.verb.notebookEdit", WebSearch: "ui.verb.webSearch",
   WebFetch: "ui.verb.fetchUrl", TodoWrite: "ui.verb.todoWrite", AskUserQuestion: "ui.verb.askUser", agent: "ui.verb.agent",
 };
@@ -117,8 +117,8 @@ function activityLabel(name: string, argsJson: string): string {
     case "Grep": return `${toolVerb(name)} ${q(a.pattern)}${a.glob ? ` (${s(a.glob)})` : ""}`;
     case "Glob": return `${toolVerb(name)} ${s(a.glob)}`;
     case "Bash": return `$ ${s(a.command).split("\n")[0]!.slice(0, 80)}`;
-    case "BashOutput": return t("ui.tool.execPoll");
-    case "KillShell": return t("ui.tool.execKill");
+    case "JobOutput": return t("ui.tool.execPoll");
+    case "JobStop": return t("ui.tool.execKill");
     case "Write": return `${toolVerb(name)} ${s(a.path)}`;
     case "Edit": return `${toolVerb(name)} ${s(a.path)}`;
     case "MultiEdit": return `${toolVerb(name)} ${s(a.path)}${Array.isArray(a.edits) ? t("ui.tool.editGroups", a.edits.length) : ""}`;

@@ -188,21 +188,6 @@ describe("agent tool", () => {
     expect(calls[0].isAsync).toBe(true);
   });
 
-  it("background 子代理调用 messageParent → 进父的任务通知队列(MessageParent 工具的唯一出口)", async () => {
-    const fn = (params: any): AsyncGenerator<ChatMessage, void> => {
-      async function* gen(): AsyncGenerator<ChatMessage, void> {
-        params.messageParent?.("跑到一半了");
-        yield { role: "assistant", content: "done" };
-      }
-      return gen();
-    };
-    const taskManager = createTaskManager();
-    const ctx = mkCtx({ runAgent: fn, taskManager });
-    const out = await agentTool.handler({ task: "耗时调查", background: true } as any, ctx);
-    expect(out).toContain("已后台启动");
-    expect(taskManager.drainNotifications().join("\n")).toContain("跑到一半了");
-  });
-
   it("后台调用保留显式网关模型及只读模式，并正常结算任务", async () => {
     const { fn, calls } = fakeRunAgent("后台完成");
     const taskManager = createTaskManager();

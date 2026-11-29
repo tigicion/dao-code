@@ -66,7 +66,7 @@ export const EXPLORE_AGENT: BuiltInAgentDef = {
 export const PLAN_AGENT: BuiltInAgentDef = {
   agentType: "plan",
   whenToUse: "架构规划子代理:只读分析代码库后产出实现思路/步骤/取舍与关键文件,不改任何文件、不执行命令。",
-  disallowedTools: ["Agent", "Edit", "Write", "NotebookEdit", "Bash", "BashOutput", "KillShell"],
+  disallowedTools: ["Agent", "Edit", "Write", "NotebookEdit", "Bash"],
   omitClaudeMd: true,
   source: "built-in",
   getSystemPrompt: () => `你是规划子代理(plan)。职责:读懂相关代码后给出**实现方案**--步骤拆解、关键文件与改动点、架构取舍与风险,不写代码、不执行命令。

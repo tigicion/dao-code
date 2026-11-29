@@ -59,8 +59,6 @@ export interface RunAgentParams {
   /** 父会话的完整项目指令(CLAUDE.md/DAO.md/gitStatus 等已组装好的 system prompt);
    *  agentDef.omitClaudeMd!==true 时拼进子代理 system prompt,省 token 的一次性 agent(explore/plan)不拼。 */
   projectInstructions?: string;
-  /** 后台子代理给父发 mid-run 消息的出口(MessageParent 工具用);前台子代理不传 */
-  messageParent?: (message: string, kind?: import("../agent/background_types.js").MessageKind) => void;
   /** 缓存安全参数回调(后台摘要用) */
   onCacheSafeParams?: (params: CacheSafeParams) => void;
   /** 每条消息回调(活性检测用) */
@@ -80,8 +78,6 @@ export interface RunAgentParams {
   write?: (s: string) => void;
   /** 转录写入回调 */
   writeTranscript?: (messages: ChatMessage[]) => void;
-  /** 回合边界消费追加消息(SendMessage) */
-  drainPending?: () => string[];
   /** 缓存审计 sink */
   auditSink?: TurnDeps["auditSink"];
   /** 全局 MCP 配置(供 agent 专属 mcpServers 引用名解析) */
@@ -157,7 +153,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     description,
     onCacheSafeParams,
     onQueryProgress,
-    messageParent,
     projectInstructions,
     config,
     streamChat,
@@ -166,7 +161,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     runTurn,
     write = () => {},
     writeTranscript,
-    drainPending,
     auditSink,
   } = params;
 
@@ -196,7 +190,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     agentGate = parentGate.withOverride(parentGate.getMode(), worktreePath);
   }
 
-  // abort 控制器:不论同步/异步都真实创建——TaskStop/cancel 要能对任何子代理生效,
+  // abort 控制器:不论同步/异步都真实创建——JobStop/cancel 要能对任何子代理生效,
   // 不能等它被标记 isAsync 才有 controller 可中止(前台子代理转后台前也可能被取消)。
   // - 调用方已传(前台路径由 agent.ts 的 registerAgentForeground 发,自己管链父信号的时机;
   //   异步路径是 taskManager.registerAsyncAgent 发的独立 controller)-> 直接用,这里不再重复链——
@@ -359,7 +353,6 @@ ${skill.body}` });
     pendingUnverifiedWrites: new Set<string>(),
     sessionModel: resolvedModel,
     ...(worktreePath ? { workspaceRoot: worktreePath } : {}),
-    ...(messageParent ? { messageParent } : {}),
     signal: agentAbortController.signal,
   };
 
@@ -400,7 +393,6 @@ ${skill.body}` });
           executeToolCalls,
           write: (s) => buf.push(s),
           signal: agentAbortController.signal,
-          drainPending,
           background: true, // 子代理:遇 529 不重试/不回退
           selfChallenge: true, // 子代理跑确定性卡住检测
           maxTurns: subagentMaxTurns(maxTurnsOverride, agentDef.maxTurns),

@@ -37,19 +37,17 @@ export interface TaskManager {
   update(id: string, patch: { status?: "completed" | "failed" | "canceled"; result?: string; description?: string }, runId?: string): boolean;
   // 前台任务在"没有转后台、正常跑完"这条路径上结算:running -> completed,但不入队 <task-notification>
   // (结果已经作为工具调用本身的返回值同步交给父代理了,再入队会在下一回合边界重复投递同一个结果)。
-  // 只做状态收尾,好让 cancelAll()/TaskStop 别把一个早就跑完的前台任务当成还在运行的任务去"中止"。
+  // 只做状态收尾,好让 cancelAll()/JobStop 别把一个早就跑完的前台任务当成还在运行的任务去"中止"。
   // status 默认 completed;runOne 内部抛错时传 "failed" 结算(错误本身已经作为异常同步抛给父代理)。
   settle(id: string, status?: "completed" | "failed"): boolean;
   // 给运行中的任务追加一条消息(SendMessage),由其在下一个工具回合边界消费。
-  send(id: string, message: string): boolean;
   // 运行中任务给父代理发一条 mid-run 消息(进度/发现/提问):入通知队列 + 触发 onChange。
   emitFromTask(id: string, message: string, kind?: MessageKind, runId?: string): boolean;
   // 取出并清空某任务的待消费消息(子代理 runTurn 在回合边界调用)。
-  drainPending(id: string): string[];
   drainNotifications(): string[]; // 取出并清空待通知(已完成/失败任务的 XML 通知)
   hasPending(): boolean;
   running(): BgTask[];
-  all(): BgTask[]; // 全部任务(含已结束),供 TaskList 工具查询历史
+  all(): BgTask[]; // 全部任务(含已结束),供 JobOutput 工具查询历史
   get(id: string): BgTask | undefined;
   cancel(id: string): boolean;
   cancelAll(): void;
@@ -59,7 +57,7 @@ export interface TaskManager {
   // 另起一个 task-N 计数器,和子代理自己的 agentId 是两套不相干的 id,导致 TaskSend/cancel 用
   // task-N 发消息,而子代理的 drainPending 却用 agentId 去读,两边永远对不上号,消息发了等于没发。
   // 内部自建 abortController 并随结果返回(与 registerAsyncAgent 同一套写法)——调用方不用自己
-  // new 一个再传进来,这样 cancel()/TaskStop 才能真正中止这个还在跑的子代理,而不是只翻状态位。
+  // new 一个再传进来,这样 cancel()/JobStop 才能真正中止这个还在跑的子代理,而不是只翻状态位。
   // 前台就是前台:同步等到它跑完,不会被任何计时器悄悄转后台——需要后台就在派发时显式声明
   // (Agent 工具的 background 参数),真要中途打断一个跑太久的前台调用,用户自己 ESC。
   registerAgentForeground(opts: { agentId: string; description: string }): { taskId: string; abortController: AbortController };
@@ -106,7 +104,6 @@ function taskMessageXml(t: BgTask, message: string): string {
 export function createTaskManager(): TaskManager {
   const tasks = new Map<string, BgTask>();
   const controllers = new Map<string, AbortController>();
-  const pending = new Map<string, string[]>(); // 各任务待消费消息(SendMessage)
   const notifications: string[] = [];
   let counter = 0;
   let onChangeCb: (() => void) | undefined;
@@ -132,7 +129,7 @@ export function createTaskManager(): TaskManager {
     gcFinished();
   };
 
-  // 已结束任务保留供 TaskList(include_finished) 查历史,但无限累积会泄漏内存。
+  // 已结束任务保留供 JobOutput(include_finished) 查历史,但无限累积会泄漏内存。
   // 超过上限时删掉最老的已结束任务及其 controllers/pending 残留。
   const MAX_FINISHED_TASKS = 200;
   const gcFinished = () => {
@@ -147,7 +144,6 @@ export function createTaskManager(): TaskManager {
     for (const t of toRemove) {
       tasks.delete(t.id);
       controllers.delete(t.id);
-      pending.delete(t.id);
     }
   };
 
@@ -164,7 +160,7 @@ export function createTaskManager(): TaskManager {
   };
 
   return {
-    clearRestored() { if(controllers.size) throw new Error("仍有子代理运行，不能切换会话。"); tasks.clear();pending.clear();notifications.length=0; },
+    clearRestored() { if(controllers.size) throw new Error("仍有子代理运行，不能切换会话。"); tasks.clear();notifications.length=0; },
     restore(s,messages) { tasks.set(s.taskId,{id:s.taskId,runId:s.runId,kind:"agent",description:s.description,status:s.status,result:s.result,background:true,startedAt:Date.now(),messages}); },
     launch(description, run) {
       const id = `task-${++counter}`;
@@ -229,12 +225,6 @@ export function createTaskManager(): TaskManager {
       notify();
       return true;
     },
-    send(id, message) {
-      const t = tasks.get(id);
-      if (!t || t.status !== "running") return false;
-      (pending.get(id) ?? pending.set(id, []).get(id)!).push(message);
-      return true;
-    },
     emitFromTask(id, message, kind = "attention", runId) {
       const t = tasks.get(id);
       if (!t || t.status !== "running" || (runId && t.runId !== runId)) return false;
@@ -242,12 +232,6 @@ export function createTaskManager(): TaskManager {
       if (kind === "progress") t.summary = message;
       publish(t, kind === "progress" ? "progress" : "message", message, kind === "attention");
       return true;
-    },
-    drainPending(id) {
-      const q = pending.get(id);
-      if (!q || q.length === 0) return [];
-      pending.set(id, []);
-      return q;
     },
     drainNotifications() {
       return notifications.splice(0);

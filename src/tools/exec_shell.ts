@@ -245,14 +245,14 @@ function runForeground(
     registry?.register(regId, () => {
       if (done) return; // 命令恰好在这一瞬间自然结束了,done 标志位保证只 settle 一次
       done = true;
-      // 解绑原来的 abort 监听器:过继之后,终止这个进程的唯一入口应该是 KillShell(processManager
+      // 解绑原来的 abort 监听器:过继之后,终止这个进程的唯一入口应该是 JobStop(processManager
       // 生命周期管),不能让这条 ctx.signal 上的旧 onAbort 继续认领"我负责杀它"。
       if (signal) signal.removeEventListener("abort", onAbort);
       child.stdout?.off("data", onStdout);
       child.stderr?.off("data", onStderr);
       const id = processManager.adopt(child, command, cwd, { stdout, stderr });
       resolve({
-        stdout: `已转后台(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。BashOutput 仅用于具体进度查询。`,
+        stdout: `已转后台(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`,
         stderr: "", code: 0, aborted: false, elapsedMs: Date.now() - startTime, converted: true,
       });
     });
@@ -265,23 +265,23 @@ export const execShellTool = defineTool({
     "在工作区目录执行 shell 命令(git、跑测试、npm/pip 等构建工具都走它)。前台执行等到命令结束,返回 stdout/stderr" +
     "和退出码/中断状态;background=true 立即返回进程 id 不阻塞(适合起个服务、跑个长任务)," +
     "进程完成后会自动通知你--不需要轮询,可以去做别的事,结果到了下一个回合自动回灌。" +
-    "用 BashOutput 读取中间输出(看进度/查报错),KillShell 结束它--别对同一命令又前台等又后台起。background=true 启动的" +
+    "用 JobOutput 读取中间输出(看进度/查报错),JobStop 结束它--别对同一命令又前台等又后台起。background=true 启动的" +
     "是真正独立于 DAO 自身进程存活的后台进程,不会随这次调用结束而自动消失——只在确实需要它持续跑着(起服务、" +
-    "长时间任务)时才用,命令本身很快就能跑完就别用后台;不再需要时记得 KillShell 收尾,除非任务本身就要求" +
+    "长时间任务)时才用,命令本身很快就能跑完就别用后台;不再需要时记得 JobStop 收尾,除非任务本身就要求" +
     "这个服务保持运行(比如要求'启动并保持在后台运行'的服务类任务,这种就应该让它继续跑,不用主动杀)。" +
     "前台没有超时机制,命令跑到自己退出为止——判断要不要用这个工具等一个命令,责任在你自己:预计会久的" +
     "命令优先走 background(完成后自动通知,不占着前台);真放到前台跑,就是打算等到它自然结束,没有谁会替你" +
     "强行掐断。中断(ESC,仅交互式会话可用)会杀掉整个进程组(不只是 shell 本身,命令里再拉起的子进程也一起" +
-    "终止)——但 KillShell 只能停掉已经在后台(background=true 或 Ctrl+B 转后台)的进程,救不了正在前台等待" +
-    "中的这次调用本身,所以别指望'等太久了再 KillShell'这种事后补救,前台判断错了就是要等到底。" +
+    "终止)——但 JobStop 只能停掉已经在后台(background=true 或 Ctrl+B 转后台)的进程,救不了正在前台等待" +
+    "中的这次调用本身,所以别指望'等太久了再 JobStop'这种事后补救,前台判断错了就是要等到底。" +
     "输出在内存里最多攒 10MB,超了会截断并提示改用更精确的命令或重定向到文件后再查——命令本身别指望它能把一个几十MB" +
     "的输出原样倒给你。\n" +
     "长耗时命令策略:执行前自判命令是否可能耗时超过 180 秒(npm install、build、test suite、大数据处理等)。" +
-    "如果是,优先 background 执行--不只是\"起后台\",而是:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询;需排查时用 BashOutput," +
-    "看输出趋势判断是否正常推进;发现异常(连续报错、长时间无输出、偏离预期)用 KillShell 终止。" +
+    "如果是,优先 background 执行--不只是\"起后台\",而是:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询;需排查时用 JobOutput," +
+    "看输出趋势判断是否正常推进;发现异常(连续报错、长时间无输出、偏离预期)用 JobStop 终止。" +
     "无进度输出但可拆解的命令,拆成小步骤分步跑。都不行再前台跑,让它自然结束——这个分支意味着你已经确认" +
     "它会自己退出,不是在赌一个数字。" +
-    "持续关注型场景(如等某条 ERROR 出现)可考虑 Monitor 工具,它主动推送输出;具体排查用 BashOutput,不需要专门等待。\n" +
+    "持续关注型场景(如等某条 ERROR 出现)可考虑 Monitor 工具,它主动推送输出;具体排查用 JobOutput,不需要专门等待。\n" +
     "查文件内容用 Grep、查文件名/路径用 Glob、读文件用 Read——不要用本工具拼 grep/rg/find/cat/head/tail," +
     "专用工具有护栏(大小限制、二进制探测)且不占审批。同理,简单文本/日志搜索也别现写 python3 -c 内联脚本模拟" +
     "grep——Grep 工具一次就到位;真需要 JSON/结构化解析等 Grep 做不到的逻辑,优先 Write 成 .py 文件执行,而不是" +
@@ -297,26 +297,26 @@ export const execShellTool = defineTool({
     "Executes a shell command in the workspace directory (git, running tests, build tools like npm/pip). Foreground execution waits for completion and returns stdout/stderr " +
     "plus exit code / abort status; background=true returns a process id immediately without blocking (good for starting a service or a long task) - " +
     "you'll be automatically notified when it finishes, so don't poll; go do something else and the result arrives at the next turn boundary. " +
-    "Use BashOutput to check intermediate output (progress/errors), KillShell to stop it. Don't both wait in foreground and also start the same command in background. " +
+    "Use JobOutput to check intermediate output (progress/errors), JobStop to stop it. Don't both wait in foreground and also start the same command in background. " +
     "A background=true process is genuinely independent of DAO's own process lifetime — it does NOT vanish just because this call returns. Only reach for it when " +
-    "something actually needs to keep running (a service, a long task) — not for commands that will finish quickly anyway. Remember to KillShell it once it's " +
+    "something actually needs to keep running (a service, a long task) — not for commands that will finish quickly anyway. Remember to JobStop it once it's " +
     "no longer needed, unless the task itself requires the service to keep running (e.g. a task asking you to 'start and keep it running in the background' — leave " +
     "that one up, don't kill it). " +
     "Foreground has no timeout mechanism at all - the command runs until it exits. Whether this tool is the right way to wait for something is your call: " +
     "a command you expect to be long should go to background (auto-notifies on completion) rather than tying up the foreground on the assumption something " +
     "will cut it off. Abort (ESC, interactive sessions only) kills the entire process group (not just the shell — child processes spawned by the command too) " +
-    "— but KillShell only stops processes already in the background (background=true or converted via Ctrl+B); it can't rescue a call that's currently " +
-    "blocking in the foreground, so don't count on \"KillShell it if it's taking too long\" as a fallback — a wrong foreground call runs to completion, full stop. " +
+    "— but JobStop only stops processes already in the background (background=true or converted via Ctrl+B); it can't rescue a call that's currently " +
+    "blocking in the foreground, so don't count on \"JobStop it if it's taking too long\" as a fallback — a wrong foreground call runs to completion, full stop. " +
     "Output is capped at 10MB in memory; past that it's truncated with a hint to use a more precise " +
     "command or redirect to a file and inspect that instead — don't expect a raw multi-MB output to come back intact.\n" +
     "Long-running command strategy: before executing, judge whether the command may take over 180 seconds (npm install, build, test suite, " +
     "large data processing, etc.). If so, prefer background execution - not just \"start it in background\", but: finish whatever does not depend on the result, give a one-line status, then end your turn; " +
-    "results arrive as a new message. Use BashOutput for specific investigations; if you spot " +
-    "anomalies (repeated errors, long silence, diverging from expectation) use KillShell to terminate. For commands " +
+    "results arrive as a new message. Use JobOutput for specific investigations; if you spot " +
+    "anomalies (repeated errors, long silence, diverging from expectation) use JobStop to terminate. For commands " +
     "with no progress output but decomposable, break into smaller steps. If neither works, run foreground and let it finish naturally — reaching this " +
     "branch means you've already concluded it will exit on its own, not that you're betting on a number. " +
     "For continuous-attention scenarios (like waiting for an ERROR line to appear) consider the Monitor tool, which pushes output to you " +
-    "proactively; use BashOutput for concrete investigations; no explicit waiting is needed.\n" +
+    "proactively; use JobOutput for concrete investigations; no explicit waiting is needed.\n" +
     "Use Grep for content search, Glob for filename/path search, Read for reading files — do not shell out to grep/rg/find/cat/head/tail; the dedicated " +
     "tools have guardrails (size limits, binary detection) and skip approval. Likewise, don't write inline python3 -c scripts to reimplement grep for " +
     "simple text/log search — the Grep tool gets there in one shot. For logic Grep genuinely can't do (JSON/structured parsing), prefer Write-ing a helper " +
@@ -372,7 +372,7 @@ export const execShellTool = defineTool({
       const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
       ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行——不判定是否针对某个具体文件,任何一次执行都算已有反馈
       const id = await processManager.startManaged(args.command, (ctx.cwd ?? ctx.workspaceRoot));
-      const started = `已在后台启动(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。BashOutput 仅用于具体进度查询。`;
+      const started = `已在后台启动(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`;
       return dbBackupNotice ? `${dbBackupNotice}\n${started}` : started;
     }
     const isPythonInline = PYTHON_INLINE_RE.test(args.command);

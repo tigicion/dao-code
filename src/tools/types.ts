@@ -83,7 +83,6 @@ export interface ToolContext {
     worktreePath?: string;
     description?: string;
     onCacheSafeParams?: (params: { systemPrompt: string; forkContextMessages: import("../client/types.js").ChatMessage[] }) => void;
-    messageParent?: (message: string, kind?: import("../agent/background_types.js").MessageKind) => void;
   }) => AsyncGenerator<import("../client/types.js").ChatMessage, void>;
   // Agent 恢复
   resumeAgent?: (agentId: string, prompt: string) => Promise<string>;
@@ -93,11 +92,7 @@ export interface ToolContext {
   forkMessages?: import("../client/types.js").ChatMessage[];
   /** Live parent history; survives resume, compaction and recovery replacing the array. */
   getForkMessages?: () => import("../client/types.js").ChatMessage[];
-  // 给运行中的后台子代理追加指令(SendMessage);返回是否送达(任务在跑)。
-  sendToTask?: (id: string, message: string) => boolean;
-  // (后台子代理用)给父代理发 mid-run 消息;由 runAgent 的 messageParent 参数绑定到本任务 id。前台子代理为 undefined。
-  messageParent?: (message: string, kind?: import("../agent/background_types.js").MessageKind) => void;
-  // 直达人类桌面的即时通知(NotifyUser 用);与 messageParent 不同——不经任何代理层排队,当下就弹。
+  // 直达人类桌面的即时通知(NotifyUser 用):不经任何代理层排队,当下就弹。
   notifyUser?: (message: string) => void;
   // 按关键词搜 MCP 工具并激活命中项(ToolSearch 用);激活后从下一次工具调用起才会出现在发给模型的
   // 工具列表里——MCP 工具默认不发,避免连了很多 server 时内置工具集合以外的部分拖累前缀缓存。
@@ -106,7 +101,7 @@ export interface ToolContext {
   lsp?: LspManager;
   // 为隔离子代理创建 git worktree(改文件并行不冲突);非 git 仓库返回 null。
   createWorktree?: (id: string) => { root: string; branch: string; cleanup: () => void; hasChanges: () => boolean; hasUnpushedCommits: () => boolean } | null;
-  // 完整任务管理器引用(TaskCreate/get/list/update/stop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent/
+  // 完整任务管理器引用(Agent/Monitor/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent/
   // registerAgentForeground,不是并行的第二套系统——agent 工具的后台/前台切换也走它。
   taskManager?: TaskManager;
   // 前台调用(Bash/Agent)注册表:Ctrl+B 转后台用。同一回合内的工具 handler 共享同一个实例
