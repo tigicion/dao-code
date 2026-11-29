@@ -1,36 +1,41 @@
 import { describe, it, expect } from "vitest";
-import { createTaskManager } from "./tasks.js";
+import { createTaskManager, type TaskManager } from "./tasks.js";
+import type { ExecutionEvent } from "./background_types.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+// 通过正式的事件订阅观察任务:终态与需要处理的中途消息。
+function observe(tm: TaskManager) {
+  const events: ExecutionEvent[] = [];
+  tm.subscribe((e) => events.push(e));
+  return {
+    terminal: () => events.filter((e) => ["completed", "failed", "canceled"].includes(e.type)),
+    messages: () => events.filter((e) => e.type === "message" && e.requiresAttention),
+  };
+}
 
 describe("TaskManager", () => {
   it("后台启动→完成→入队通知(含结果)", async () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     const id = tm.launch("调查 X", async () => "调查结论");
     expect(id).toMatch(/^task-/);
     expect(tm.running()).toHaveLength(1);
     await tick();
     expect(tm.running()).toHaveLength(0);
-    expect(tm.hasPending()).toBe(true);
-    const notes = tm.drainNotifications();
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain("调查结论");
-    expect(notes[0]).toContain("completed");
-    expect(notes[0]).toContain(id);
-    expect(tm.hasPending()).toBe(false); // drain 后清空
+    expect(o.terminal()).toHaveLength(1);
+    expect(o.terminal()[0]!.type).toBe("completed");
+    expect(o.terminal()[0]!.snapshot).toMatchObject({ taskId: id, result: "调查结论" });
   });
 
   it("失败→入队 failed 通知", async () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     tm.launch("会炸的", async () => { throw new Error("炸了"); });
     await tick();
-    const notes = tm.drainNotifications();
-    expect(notes[0]).toContain("failed");
-    expect(notes[0]).toContain("炸了");
+    expect(o.terminal().map((e) => e.type)).toEqual(["failed"]);
+    expect(o.terminal()[0]!.snapshot.result).toContain("炸了");
   });
 
   it("cancel 请求后等待执行器确认,只入队 canceled", async () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     const id = tm.launch("长任务", (signal) => new Promise((_res, rej) => {
       signal.addEventListener("abort", () => rej(new Error("aborted")));
     }));
@@ -38,18 +43,17 @@ describe("TaskManager", () => {
     expect(tm.get(id)?.status).toBe("canceling");
     await tick();
     expect(tm.get(id)?.status).toBe("canceled");
-    expect(tm.drainNotifications()).toEqual([expect.stringContaining("canceled")]);
+    expect(o.terminal().map((e) => e.type)).toEqual(["canceled"]);
   });
 
   it("adopt 接管已运行 promise → 完成入队通知", async () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     let resolve!: (s: string) => void;
     tm.adopt("接管的任务", new Promise<string>((r) => { resolve = r; }));
     expect(tm.running()).toHaveLength(1);
     resolve("后台结果X");
     await tick();
-    const notes = tm.drainNotifications();
-    expect(notes[0]).toContain("后台结果X");
+    expect(o.terminal()[0]!.snapshot.result).toBe("后台结果X");
   });
 
   it("onChange 在启动与完成时触发", async () => {
@@ -64,8 +68,8 @@ describe("TaskManager", () => {
 });
 
 describe("emitFromTask (mid-run 子→父)", () => {
-  it("运行中任务发消息 → 进 notifications + 触发 onChange", async () => {
-    const tm = createTaskManager();
+  it("运行中任务发消息 → 发布需处理的消息事件 + 触发 onChange", async () => {
+    const tm = createTaskManager(); const o = observe(tm);
     let changes = 0;
     tm.onChange(() => { changes++; });
     let release!: (v: string) => void;
@@ -74,21 +78,19 @@ describe("emitFromTask (mid-run 子→父)", () => {
     const ok = tm.emitFromTask(id, "进度:第 1/3 步完成");
     expect(ok).toBe(true);
     expect(changes).toBe(before + 1); // 触发了 onChange
-    const notes = tm.drainNotifications();
-    expect(notes.join("\n")).toContain("进度:第 1/3 步完成");
-    expect(notes.join("\n")).toContain(id);
+    expect(o.messages().map((e) => [e.snapshot.taskId, e.message])).toEqual([[id, "进度:第 1/3 步完成"]]);
     release("done"); // 收尾,避免悬挂
   });
   it("非运行任务(不存在)→ 返回 false,不入队", () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     expect(tm.emitFromTask("task-999", "x")).toBe(false);
-    expect(tm.drainNotifications()).toEqual([]);
+    expect(o.messages()).toEqual([]);
   });
 });
 
 describe("集成:后台子代理 mid-run 消息流回父", () => {
-  it("launch 的 run 内通过 emitFromTask(绑定 id)发消息 → 父 drainNotifications 能取到", async () => {
-    const tm = createTaskManager();
+  it("launch 的 run 内通过 emitFromTask(绑定 id)发消息 → 父能收到消息事件", async () => {
+    const tm = createTaskManager(); const o = observe(tm);
     let release!: (v: string) => void;
     const id = tm.launch("调查任务", (_signal, taskId) => {
       // 模拟子代理中途用 MessageParent → runBackgroundAgent 绑定的 messageParent = emitFromTask(taskId, .)
@@ -97,9 +99,7 @@ describe("集成:后台子代理 mid-run 消息流回父", () => {
     });
     // 让 microtask 跑完
     await Promise.resolve();
-    const notes = tm.drainNotifications();
-    expect(notes.join("\n")).toContain("中间发现:配置在 config.ts");
-    expect(notes.join("\n")).toContain(id);
+    expect(o.messages().map((e) => [e.snapshot.taskId, e.message])).toEqual([[id, "中间发现:配置在 config.ts"]]);
     release("最终结论");
   });
 });
@@ -122,12 +122,11 @@ describe("create/update:手动任务(不背靠 promise)", () => {
   });
 
   it("手动待办完成仅改状态,不产生后台完成通知", () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     const id = tm.create("手动任务");
     expect(tm.update(id, { status: "completed", result: "手动填的结论" })).toBe(true);
     expect(tm.get(id)?.status).toBe("completed");
-    const notes = tm.drainNotifications();
-    expect(notes).toEqual([]);
+    expect(o.terminal()).toEqual([]);
     expect(tm.get(id)?.result).toBe("手动填的结论");
   });
 
@@ -175,7 +174,7 @@ describe("create/update:手动任务(不背靠 promise)", () => {
 
 describe("adopt 的手动结束防御(补齐与 launch 一致的竞态保护)", () => {
   it("adopt 任务被手动 update 为 failed 后,底层 promise 才 resolve → 不覆盖、不重复通知", async () => {
-    const tm = createTaskManager();
+    const tm = createTaskManager(); const o = observe(tm);
     let resolve!: (s: string) => void;
     const id = tm.adopt("接管的", new Promise<string>((r) => { resolve = r; }));
     expect(tm.update(id, { status: "failed", result: "手动判定失败" })).toBe(true);
@@ -183,21 +182,7 @@ describe("adopt 的手动结束防御(补齐与 launch 一致的竞态保护)", 
     await tick();
     expect(tm.get(id)?.status).toBe("failed"); // 未被真实结果覆盖
     expect(tm.get(id)?.error).toBe("手动判定失败");
-    const notes = tm.drainNotifications();
-    expect(notes).toHaveLength(1); // 只有手动那次的通知,promise 结算没有重复入队
+    expect(o.terminal()).toHaveLength(1); // 只有手动那次的终态,promise 结算没有重复发布
   });
 });
 
-describe("通知 XML 转义(防破坏父代理解析)", () => {
-  it("mid-run 消息与 description 里的 < > & 及字面 </message> 被转义", async () => {
-    const tm = createTaskManager();
-    let release!: (v: string) => void;
-    const id = tm.launch("调查 <x> & </desc>", () => new Promise<string>((res) => { release = res; }));
-    tm.emitFromTask(id, "发现 a<b && c </message> 注入");
-    const out = tm.drainNotifications().join("\n");
-    expect(out).not.toContain("</message> 注入"); // 字面闭合标签不得原样泄漏
-    expect(out).toContain("&lt;b &amp;&amp; c &lt;/message&gt;");
-    expect(out).toContain("调查 &lt;x&gt; &amp; &lt;/desc&gt;"); // description 也转义
-    release("done");
-  });
-});
