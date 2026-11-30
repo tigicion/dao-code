@@ -50,6 +50,7 @@ import { webSearchTool } from "./tools/web_search.js";
 import { todoWriteTool } from "./tools/todo_write.js";
 import { runAgent } from "./agent/runAgent.js";
 import { resolveLang, setLang, getLang, t, readUserLang, writeUserLang } from "./i18n/i18n.js";
+import { helpText, isHelpRequest, findUnknownFlag } from "./cli_help.js";
 import { createTaskManager } from "./agent/tasks.js";
 import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
@@ -168,7 +169,11 @@ async function main() {
   // wrapToolExec 的 ToolExecFn 刻意用 unknown 解耦 obs↔core;strictFunctionTypes 下
   // 具体入参函数无法逆变赋给 unknown 入参签名,故在组合根用 cast 桥接(仅入参类型,返回值仍为 ToolMessage[])。
   const executeToolCalls = wrapToolExec(executeToolCallsRaw as unknown as Parameters<typeof wrapToolExec>[0]);
-  // --version/-v 必须在任何初始化(读配置/连 API)之前拦下,否则整句会被当 prompt 发给模型。
+  // --help/--version 必须在任何初始化(读配置/连 API)之前拦下,否则整句会被当 prompt 发给模型。
+  if (isHelpRequest(rawArgs)) {
+    process.stdout.write(helpText(resolveLang(process.env, await readUserLang()), VERSION));
+    return;
+  }
   if (rawArgs.includes("--version") || rawArgs.includes("-v")) {
     process.stdout.write(`dao-code v${VERSION}\n`);
     return;
@@ -181,7 +186,7 @@ async function main() {
     return;
   }
   // 操作员命令:dao schedule add|list|remove —— 本地 OS crontab 定时跑 headless dao。不连 API。
-  if (rawArgs[0] === "Schedule") {
+  if (rawArgs[0] === "schedule" || rawArgs[0] === "Schedule") {
     const sub = rawArgs[1];
     const w = (s: string) => process.stdout.write(s);
     try {
@@ -228,6 +233,12 @@ async function main() {
       process.exit(1);
     }
     return;
+  }
+  // 不认识的 --xxx 直接报错:否则会被拼进提示词,触发一次真实运行(如拼错的 --hlep)。
+  const unknownFlag = findUnknownFlag(rawArgs);
+  if (unknownFlag) {
+    process.stderr.write(`未知参数:${unknownFlag}(运行 dao --help 查看可用参数)\n`);
+    process.exit(2);
   }
   const yoloFlag = rawArgs.includes("--yolo");
   const continueFlag = rawArgs.includes("--continue") || rawArgs.includes("-c");
