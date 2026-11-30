@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createDeckBridge } from "./agent/deck_bridge.js";
 import { decideRecovery, recoverBackground, repairToolPairs } from "./session/recovery.js";
 import type { SessionStore } from "./session/log.js";
 import { runShellRunner } from "./tools/shell_runner.js";
@@ -10,7 +9,6 @@ import type { TurnOutcome } from "./agent/background_types.js";
 import { plainEvents, type TurnEvents } from "./tui/render.js";
 import { createInterface, type Interface } from "node:readline/promises";
 import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
-import { promises as fs } from "node:fs";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
@@ -802,7 +800,7 @@ async function main() {
 
   // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
   // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
-  const interactiveSession = (process.stdin.isTTY === true || process.env.DAO_DECK_MANAGED === "1") && !argvPrompt;
+  const interactiveSession = process.stdin.isTTY === true && !argvPrompt;
   // 快字段(顶层目录/内存)同步瞬时,直接拼进不可变 system prompt。慢字段(工具链/git/网络)
   // 不再同步 await——见下方 envNoticeQueue,避免网络探测拖慢 Ink 挂载(index.ts 里的 runInkApp)。
   const envSnapshot = formatFastEnvFields(probeTopLevelDir(workspaceRoot), probeMemory(), lang === "en");
@@ -903,10 +901,7 @@ async function main() {
   const gate: ApprovalGate = new PermissionGate({
     getMode,
     getRules,
-    prompt: async (reqs) => {
-      const clear = deck?.attention("approval", reqs.map(r => r.summary).join("\n"));
-      try { return await (process.env.DAO_DECK_MANAGED === "1" && deck ? deck.approve(reqs) : (inkApprovalPrompt ?? readlinePrompt)(reqs)); } finally { clear?.(); }
-    }, // Ink 态用模态,否则 readline
+    prompt: (reqs) => (inkApprovalPrompt ?? readlinePrompt)(reqs), // Ink 态用模态,否则 readline
     getWorkspaceRoot: () => workspaceRoot,
     getMemoryDir: () => (noMemory ? undefined : memoryDir), // 记忆目录在边界内,编辑免审批
     persistRule: (rule) => { appendPermissionSync(localSettingsFile, "allow", rule); ruleSources.set(`allow:${rule}`, localSettingsFile); },
@@ -973,13 +968,13 @@ async function main() {
     readMeta: new Map<string, { mtime: number; size: number }>(),
     pendingUnverifiedWrites: new Set<string>(),
     todoWriteRequired: argvPrompt ? { done: false } : undefined,
-    ask: (q: string) => (process.env.DAO_DECK_MANAGED === "1" && deck ? deck.question(q) : inkAsk ? inkAsk(q) : ask(`\n${q}\n> `)),
+    ask: (q: string) => (inkAsk ? inkAsk(q) : ask(`\n${q}\n> `)),
     // 结构化选择:Ink 用 数字/↑↓+Enter 选择器(多选 checkbox);非交互(stdin/eval)退回"编号 + 自由作答"。
     // 只在真正交互式会话里提供——非交互场景不给这个函数,让 AskUserQuestion 工具退回 ctx.ask()(已有
     // 优雅降级:读到空就回"(用户未回答)"),loop.ts 的异常恢复逻辑也据此正确落到 headless 分支。
     ...(interactiveSession ? {
       askChoice: async (q: string, opts: string[], multi?: boolean) => {
-        if (process.env.DAO_DECK_MANAGED !== "1" && inkAskChoice) return inkAskChoice(q, opts, multi);
+        if (inkAskChoice) return inkAskChoice(q, opts, multi);
         const hint = multi ? "(回逗号分隔的多个序号,或直接作答)" : "(回序号选择,或直接作答)";
         const question = `${q}\n${opts.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}\n${hint}`;
         const raw = (await ctx.ask!(question)).trim();
@@ -1112,23 +1107,6 @@ async function main() {
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;
-  // Agent Deck:观察与输入复用本地调度器,不依赖面板进程。
-  let deck: ReturnType<typeof createDeckBridge>;
-  const connectDeck = (scheduler: SessionScheduler) => {
-    deck?.close();
-    deck = createDeckBridge({ scheduler, session, runtime: backgroundRuntime, cwd: workspaceRoot,
-      version: VERSION, writable: !argvPrompt,
-      tasks: () => taskManager.all().map(t => ({ taskId: t.id, runId: t.runId, kind: t.kind,
-        description: t.description, status: t.status, progress: t.summary, result: (t.result ?? t.error)?.slice(0, 8000) })),
-      todos: () => todoStore.get(),
-      // 面板权限切换与原生 PermissionGate 使用同一份运行状态。
-      getPermissionMode: () => displayMode(),
-      setPermissionMode: (mode) => {
-        session.mode = mode === "plan" ? "plan" : "normal";
-        yolo = mode === "bypassPermissions";
-      },
-    });
-  };
   let keepBackgroundOnExit = false;
   const bindStore = async (store: SessionStore) => {
     activeStore=store;ctx.durableStore=store.durable;ctx.toolScope="root";
@@ -1298,7 +1276,6 @@ async function main() {
       streamChat,
       executeToolCalls,
       write,
-      events: deck?.events(plainEvents(write)),
       compact: runCompaction, // L2.2 反应式压缩
       shouldCompact: () => contextTokens() >= CONTEXT_WINDOW * 0.85, // §4 轮内主动压缩
       diagnose: makeDiagnose(), // P2-11 编辑后诊断
@@ -1361,7 +1338,6 @@ async function main() {
         store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
-      connectDeck(activeScheduler);
       activeScheduler.recover();
       activeScheduler.submit(argvPrompt);
       await activeScheduler.finished();
@@ -1378,7 +1354,7 @@ async function main() {
       return;
     }
     // caps / gitBranch / welcomeInfo / welcome 束已在首启分支之前构造(与 onboarding 共用);此处直接复用。
-    if (process.stdout.isTTY && process.env.DAO_DECK_MANAGED !== "1") {
+    if (process.stdout.isTTY) {
       // 交互态:Ink REPL(inline)。常见路径下从未创建 readline(stdin 干净),Ink 的 useInput 直接接管;
       // 仅当首次运行做过 key 引导才存在 rl,此时关掉让出 stdin。
       subagentWrite = () => {}; // Ink 态静默子代理直接输出
@@ -1462,7 +1438,6 @@ async function main() {
           const textStr = typeof text === "string" ? text : text.filter(p => p.type === "text").map(p => (p as { text: string }).text).join(" ");
           // UserPromptSubmit 钩子:可阻断本次提交、或把命令输出注入为上下文。
           const up = await gateUserPrompt(textStr);
-          if (deck?.input(textStr, !up.blocked) && !up.blocked) uiEvents.userMessage?.(textStr);
           if (up.blocked) { uiEvents.notice(`[提交被 hook 阻止] ${up.reason || ""}`); return false; }
           store.append({ t: "user", text: textStr });
           session.addUser(text);
@@ -1492,7 +1467,7 @@ async function main() {
             backgroundRuntime, onBoundary: boundary,
             listOtherAccounts: () => listAccounts().filter((a) => !a.active).map((a) => ({ name: a.name })), // 限流菜单用
             switchAccountAndWait,
-            events: deck?.events(logEvents(uiEvents, store)) ?? logEvents(uiEvents, store), // 渲染的同时写日志
+            events: logEvents(uiEvents, store), // 渲染的同时写日志
             // 主会话不限轮数:靠 token 预算触发自动 compact;DAO_MAX_TURNS 可设硬上限(eval 用)。
             signal,
             onCheckpoint: persist, // 每个工具轮落一次盘,回合中途异常上抛也不连带丢掉此前已成功的步骤
@@ -1510,7 +1485,6 @@ async function main() {
         },
       });
       activeScheduler = scheduler;
-      connectDeck(scheduler);
       scheduler.recover();
       await runInkApp({
         welcome,
@@ -2036,14 +2010,8 @@ async function main() {
         },
         register: ({ approvalPrompt, askUser, askChoice }) => {
           inkApprovalPrompt = approvalPrompt;
-          inkAsk = async (q) => {
-            const clear = deck?.attention("question", q);
-            try { return await askUser(q); } finally { clear?.(); }
-          };
-          inkAskChoice = async (q, options, multi) => {
-            const clear = deck?.attention("question", q + "\n" + options.join(" / "));
-            try { return await askChoice(q, options, multi); } finally { clear?.(); }
-          };
+          inkAsk = askUser;
+          inkAskChoice = askChoice;
         },
         completeFiles: (prefix) =>
           (prefix ? fileCache.filter((f) => f.includes(prefix)) : fileCache).slice(0, 8),
@@ -2115,11 +2083,6 @@ async function main() {
       permAudit = createPermAuditSink(store.dir, getMode);
       ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
       const readLine = async (): Promise<string | null> => {
-        // 托管模式由桥接接收输入,面板重启不会结束当前 Agent。
-        if (process.env.DAO_DECK_MANAGED === "1") return await new Promise<null>((resolve) => {
-          const stop = () => { activeScheduler?.pause(); process.removeListener("SIGTERM", stop); process.removeListener("SIGINT", stop); resolve(null); };
-          process.once("SIGTERM", stop); process.once("SIGINT", stop);
-        });
         write("\n> ");
         return nextLine();
       };
@@ -2134,7 +2097,6 @@ async function main() {
         user: async (text) => {
           const input = typeof text === "string" ? text : JSON.stringify(text);
           const up = await gateUserPrompt(input);
-          deck?.input(input, !up.blocked);
           if (up.blocked) { write(`[提交被 hook 阻止] ${up.reason || ""}\n`); return false; }
           session.addUser(text);
           if (up.additionalContext) session.messages.push({ role: "system", content: up.additionalContext });
@@ -2143,7 +2105,6 @@ async function main() {
         run: (signal, boundary) => runOneTurn(persistRepl, signal, boundary),
       });
       activeScheduler = scheduler;
-      connectDeck(scheduler);
       scheduler.recover();
       await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: runCompaction, getProvider: () => cfg.provider,
         command: async(line)=>{
@@ -2177,7 +2138,6 @@ async function main() {
     if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
     if (exitSessionId) write(`会话 ${exitSessionId} · 续写:dao -c ${exitSessionId}(或省略 id 续写最近一个)或启动后 /resume ${exitSessionId}\n`);
   } finally {
-    deck?.close();
     activeScheduler?.close();
     taskManager.cancelAll();
     backgroundRuntime.dispose();
