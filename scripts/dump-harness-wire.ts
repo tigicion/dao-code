@@ -42,7 +42,6 @@ import { loadAgentDefs } from "../src/agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "../src/agent/bundled_agents.js";
 import { loadSkills, skillCatalogLines, type Skill } from "../src/skills/skills.js";
 import { BUNDLED_SKILLS } from "../src/skills/bundled.js";
-import { CHALLENGER_PROMPT, REFOCUSER_PROMPT, SELF_CHALLENGE_NUDGE } from "../src/agent/reflect_prompts.js";
 
 const workspaceRoot = process.cwd();
 const outDir = path.join(workspaceRoot, "docs", "harness", "wire");
@@ -152,52 +151,10 @@ async function main() {
 <lint/tsc 等诊断工具的真实输出>
 \`\`\`
 
-## 进度提醒(\`src/agent/loop.ts\`,连续 N 轮无实质推进)
-
-\`\`\`text
-[进度提醒] 已连续 <N> 轮没有改动文件或推进任务清单。回看 todo 确认方向;若已完成请调用 verify_done 收尾;若卡住请换思路或用 ask_user 向用户求助,不要空转。
-\`\`\`
-
 ## 轮数提醒(\`src/agent/loop.ts\`,进入最后 5 轮时触发一次)
 
 \`\`\`text
 [轮数提醒] 接近最大轮数(<t+1>/<maxTurns>),请尽快收敛并收尾(必要时 verify_done 验收或向用户汇报现状)。
-\`\`\`
-
-## 审视者 / 纠偏者 advisory(\`src/agent/loop.ts\` 消费 \`deps.reflect()\` 返回值)
-
-多条 advisory 会用空格 join 成【一条】system 消息追加进对话:
-
-\`\`\`text
-[审视者]
-<challenger fork 独立视角复核后的结论文本,由下面的 CHALLENGER_PROMPT 驱动产出>
-\`\`\`
-
-或
-
-\`\`\`text
-[纠偏者]
-<refocuser fork 独立视角复核后的结论文本,由下面的 REFOCUSER_PROMPT 驱动产出>
-\`\`\`
-
-驱动这两个 fork 的真实 prompt 原文(\`src/agent/reflect_prompts.ts\`):
-
-### CHALLENGER_PROMPT
-
-\`\`\`text
-${CHALLENGER_PROMPT}
-\`\`\`
-
-### REFOCUSER_PROMPT
-
-\`\`\`text
-${REFOCUSER_PROMPT}
-\`\`\`
-
-## 子代理自省 nudge(仅子代理,连续失败/同错复发时注入自己的上下文,不 fork)
-
-\`\`\`text
-${SELF_CHALLENGE_NUDGE}
 \`\`\`
 
 ## 压缩产出的摘要消息(\`src/agent/compact.ts\`,替换旧对话)

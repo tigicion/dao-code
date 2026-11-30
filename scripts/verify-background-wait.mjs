@@ -52,7 +52,7 @@ globalThis.fetch = async (_url, options) => {
     const entryArgs = binary ? [] : ['--import', path.join(repo, 'node_modules/tsx/dist/loader.mjs'), '--import', preload, path.join(repo, 'src/index.ts')];
     const child = spawn(binary || process.execPath, [...entryArgs,
       '--api-key', 'test-only-no-credentials', '--provider', 'deepseek', '--eval', '--no-skills', '--no-hooks', '--yolo', ...(replMode ? [] : ['verify background wait'])],
-      { cwd: fixture, env: { ...process.env, DAO_NO_CHECKPOINT: '1', DAO_REFLECT: '0',
+      { cwd: fixture, env: { ...process.env, DAO_NO_CHECKPOINT: '1',
         ...(process.env.DAO_WAIT_TEST_TMPDIR ? { TMPDIR: process.env.DAO_WAIT_TEST_TMPDIR } : {}),
         ...(binary ? { BUN_OPTIONS: `--preload ${preload}` } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdin.end(replMode ? 'verify background wait\n' : '');

@@ -26,22 +26,11 @@ describe("buildSystemPrompt (zh)", () => {
   });
 
 
-  it("reflectChallengerEnabled 默认关闭 → 整段审视/反思提醒都不出现", () => {
+  it("系统提示里没有审视/反思提醒段", () => {
     expect(prompt).not.toContain("[审视者]");
     expect(prompt).not.toContain("[纠偏者]");
     expect(prompt).not.toContain("[反思]");
     expect(prompt).not.toContain("审视与反思提醒"); // 两个开关都关时,整段标题+正文都被去掉
-  });
-
-  it("reflectChallengerEnabled:true(单开)→ 只提审视者/纠偏者,不提 [反思]", () => {
-    const p = buildSystemPrompt({
-      modelId: "deepseek-v4-pro",
-      toolSummaries: "- Read:读文件",
-      reflectChallengerEnabled: true,
-    });
-    expect(p).toContain("[审视者]");
-    expect(p).toContain("[纠偏者]");
-    expect(p).not.toContain("[反思]");
   });
 
   it("项目指令注入到独立段落", () => {
@@ -171,23 +160,11 @@ describe("buildSystemPrompt (en)", () => {
   });
 
 
-  it("两个开关默认都关闭 → 整段 advisory/reflection reminders 都不出现", () => {
+  it("system prompt has no advisory/reflection reminders section", () => {
     expect(prompt).not.toContain("[审视者]");
     expect(prompt).not.toContain("[纠偏者]");
     expect(prompt).not.toContain("[反思]");
     expect(prompt).not.toContain("Advisory & Reflection Reminders");
-  });
-
-  it("reflectChallengerEnabled:true(单开)→ 提示词里补上审视者/纠偏者,不提 [反思]", () => {
-    const p = buildSystemPrompt({
-      modelId: "deepseek-v4-pro",
-      toolSummaries: "- Read:Reads a text file",
-      lang: "en",
-      reflectChallengerEnabled: true,
-    });
-    expect(p).toContain("[审视者]");
-    expect(p).toContain("[纠偏者]");
-    expect(p).not.toContain("[反思]");
   });
 
   it("authority hierarchy item 4 has no parenthetical reference", () => {

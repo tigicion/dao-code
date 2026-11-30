@@ -9,7 +9,7 @@
 
 ## 目录结构(`src/`)
 - `index.ts` — 启动/装配总入口(加载配置/记忆/技能/插件/MCP,建工具注册表、权限门、会话,跑 Ink 或 repl)。
-- `agent/` — 回合循环(`loop.ts`)、压缩(`compact.ts`,含 microcompact)、回合健康监控(`turn_health.ts`,决定何时叫挑战者/纠偏者)、子代理(`subagent.ts`)+ 异步后台任务队列(`tasks.ts`)、worktree 隔离(`worktree.ts`)、反思层(`reflect_*.ts`)。
+- `agent/` — 回合循环(`loop.ts`)、压缩(`compact.ts`,含 microcompact)、子代理(`subagent.ts`)+ 异步后台任务队列(`tasks.ts`)、worktree 隔离(`worktree.ts`)。
 - `tools/` — 所有工具(`defineTool({name,description,capability,approval,schema,handler})`);执行器 `execute.ts`(按 capability 并发/串行 + 审批)。还有 `sandbox.ts`(安全沙箱)、`ssrf.ts`(SSRF 防护)、`safe_env.ts`。
 - `permissions/` — CC 1:1 权限引擎(`engine.ts` 决策、`rules.ts` `Tool(specifier)` 匹配、`identity.ts` 工具名映射、`settings.ts` 规则来源合并)。
 - `prompt/system_prompt.ts` — 系统 prompt(含项目指令插槽 `{project_instruction_files}`)。
@@ -49,7 +49,6 @@ npm run typecheck && npm run lint && npm test
 | `DAO_MAX_TURNS` | 每轮最大工具回合 | `50` |
 | `DAO_THEME` | 终端主题 `light`/`dark` | 自动检测 |
 | `DAO_AUTO_APPROVE` | 跳过审批(仅沙箱/评估) | off |
-| `DAO_REFLECT` | `0` 全局关闭反思层 | on |
 | `DAO_REPO_MAP_TOKENS` | 代码库地图 token 预算;`0` 禁用 | `2048` |
 
 ## 坑(踩过的)
