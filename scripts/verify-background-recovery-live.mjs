@@ -55,7 +55,7 @@ else {
         resolve(found);
         return;
     } const entry = { predicate, resolve: e => { clearTimeout(timer); resolve(e); } }; const timer = setTimeout(() => { waiters = waiters.filter(w => w !== entry); reject(Error('event timeout')); }, ms); waiters.push(entry); });
-    const launch = (stage, args) => { const c = spawn(process.execPath, ['--import', path.join(repo, 'node_modules/tsx/dist/loader.mjs'), '--import', script, path.join(repo, 'src/index.ts'), '--eval', '--no-skills', '--no-hooks', '--yolo', ...args], { cwd: workspace, env: { ...process.env, DAO_RECOVERY_CHILD: root, DAO_RECOVERY_STAGE: stage, DAO_NO_CHECKPOINT: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], detached: true }); children.push(c); for (const s of [c.stdout, c.stderr])
+    const launch = (stage, args) => { const c = spawn(process.execPath, ['--import', path.join(repo, 'node_modules/tsx/dist/loader.mjs'), '--import', script, path.join(repo, 'src/index.ts'), '--eval', '--no-skills', '--no-hooks', '--yolo', ...args], { cwd: workspace, env: { ...process.env, DAO_RECOVERY_CHILD: root, DAO_RECOVERY_STAGE: stage }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], detached: true }); children.push(c); for (const s of [c.stdout, c.stderr])
         s.on('data', d => { output += `[${stage}] ${d}`; }); c.on('message', e => { events.push(e); for (const w of [...waiters])
         if (w.predicate(e)) {
             waiters = waiters.filter(x => x !== w);

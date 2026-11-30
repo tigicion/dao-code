@@ -103,7 +103,6 @@ import { auditEnabled } from "./session/audit_switch.js";
 import { createToolAuditSink, type ToolAuditSink, summarizeToolTrace, formatToolReport } from "./tools/tool_audit.js";
 import { createPermAuditSink, type PermAuditSink, summarizePermTrace, formatPermReport } from "./permissions/perm_audit.js";
 import { createSkillAuditSink, type SkillAuditSink, readAllSkillTraces, summarizeSkillTrace, formatSkillReport } from "./skills/skill_audit.js";
-import { createCheckpointer } from "./session/checkpoint.js";
 import { runRepl } from "./repl.js";
 import { dispatchCommand, type CommandResult } from "./commands/commands.js";
 import { runBuiltinCommand } from "./commands/builtin.js";
@@ -133,20 +132,6 @@ function transcriptFromMessages(messages: ChatMessage[]): TranscriptItem[] {
       out.push({ id: id++, kind: "assistant", text: m.content });
   }
   return out;
-}
-
-// 读 settings.json 的 checkpoint.enabled:项目级 > 用户级;缺失/损坏 → false(默认关闭)。
-async function readCheckpointEnabled(userFile: string, projectFile: string | null): Promise<boolean> {
-  const readVal = async (file: string): Promise<boolean | undefined> => {
-    try {
-      const raw = await fs.readFile(file, "utf8");
-      const v = (JSON.parse(raw) as { checkpoint?: { enabled?: unknown } }).checkpoint?.enabled;
-      return typeof v === "boolean" ? v : undefined;
-    } catch { return undefined; }
-  };
-  const projectVal = projectFile ? await readVal(projectFile) : undefined;
-  const userVal = await readVal(userFile);
-  return projectVal ?? userVal ?? false;
 }
 
 async function main() {
@@ -1454,14 +1439,6 @@ async function main() {
         }
       } catch { /* 快照失败不影响 */ }
       skillSink = createSkillAuditSink(store.dir);
-      // 影子 git 默认关闭;读 settings.json 的 checkpoint.enabled(项目级 > 用户级)决定是否开启。
-      // DAO_NO_CHECKPOINT / DAO_CHECKPOINT 环境变量在 createCheckpointer 内部处理,优先级更高。
-      const checkpointEnabled = await readCheckpointEnabled(
-        path.join(os.homedir(), ".dao", "settings.json"),
-        trustProject ? path.join(workspaceRoot, ".dao", "settings.json") : null,
-      );
-      const ckpt = createCheckpointer(workspaceRoot, { enabled: checkpointEnabled });
-      const turnCheckpoints: (string | null)[] = []; // 第 k 项 = 第 k 条用户消息【之前】的影子 git 快照 sha,供 /rewind 联动回滚文件
       let sessionTitle = store.durable?.state()?.title ?? initialSessionTitle; // /rename 设置
       let taskTitle = store.durable?.state()?.taskTitle ?? initialTaskTitle ?? firstUserExcerpt(session.messages);
       if (longTask && !continueFlag) session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
@@ -1487,7 +1464,6 @@ async function main() {
           const up = await gateUserPrompt(textStr);
           if (deck?.input(textStr, !up.blocked) && !up.blocked) uiEvents.userMessage?.(textStr);
           if (up.blocked) { uiEvents.notice(`[提交被 hook 阻止] ${up.reason || ""}`); return false; }
-          turnCheckpoints.push(ckpt.snapshot(`回合前: ${textStr.slice(0, 60)}`)); // 回合前快照(供 /restore 与 /rewind code 回退)
           store.append({ t: "user", text: textStr });
           session.addUser(text);
           taskTitle ??= firstUserExcerpt([{ role: "user", content: textStr }]);
@@ -1841,24 +1817,12 @@ async function main() {
                 const c = session.messages[idx]!.content;
                 return `  ${n + 1}. ${(typeof c === "string" ? c : "").replace(/\n/g, " ").slice(0, 60)}`;
               });
-              return { handled: true, output: `回退节点(到第几条用户消息【之前】):\n${list.join("\n")}\n用 /rewind <序号> 截断对话;/rewind <序号> code 同时回滚文件(影子 git,不动你的真实提交)` };
+              return { handled: true, output: `回退节点(到第几条用户消息【之前】):\n${list.join("\n")}\n用 /rewind <序号> 截断对话` };
             }
-            const rest = line.trim().split(/\s+/).slice(1);
-            const n = Number(rest[0]);
-            const withCode = rest.includes("code");
+            const n = Number(arg);
             if (!Number.isInteger(n) || n < 1 || n > userIdx.length) return { handled: true, output: `序号越界(1–${userIdx.length})` };
             session.messages = session.messages.slice(0, userIdx[n - 1]); // 丢弃该用户消息及其后
-            let codeMsg = "";
-            if (withCode) {
-              const sha = turnCheckpoints[n - 1];
-              if (!ckpt.enabled) codeMsg = " 文件未回滚(影子 git 未开启,可在 settings.json 设 checkpoint.enabled = true)。";
-              else if (!sha) codeMsg = " 文件未回滚(该节点无快照)。";
-              else {
-                ckpt.snapshot("回退前自动快照"); // 先存当前状态,回退可逆
-                codeMsg = ckpt.restore(sha) ? " 文件已回滚到该节点(真实 git 提交未动;回退前状态已存为\"回退前自动快照\")。" : " 文件回滚失败。";
-              }
-            }
-            return { handled: true, output: `已回退到第 ${n} 条用户消息之前(现 ${session.messages.length} 条消息)。${codeMsg || "(对话回退;加 code 可同时回滚文件)"}`, clearTranscript: true };
+            return { handled: true, output: `已回退到第 ${n} 条用户消息之前(现 ${session.messages.length} 条消息)。只回退对话,不改文件。`, clearTranscript: true };
           }
           if (name === "export") {
             const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -2034,15 +1998,6 @@ async function main() {
           if (name && customCommands.has(name)) {
             const args = line.trim().slice(1).split(/\s+/).slice(1).join(" ");
             return { handled: true, prompt: expandCommand(customCommands.get(name)!.body, args) };
-          }
-          if (name === "restore") {
-            if (!ckpt.enabled) return { handled: true, output: "检查点不可用(影子 git 未开启)。可在 settings.json 设置 checkpoint.enabled = true 开启。" };
-            const snaps = ckpt.list();
-            const target = snaps[1] ?? snaps[0]; // 回退到上一个回合前的快照
-            if (!target) return { handled: true, output: "暂无可回退的检查点" };
-            ckpt.snapshot("回退前自动快照"); // 先存当前状态,使回退本身可逆(防丢未快照的手动改动)
-            const ok = ckpt.restore(target.ref);
-            return { handled: true, output: ok ? `已回退工作区到检查点:${target.label}(回退前状态已存为"回退前自动快照",可再 /restore 找回)` : "回退失败" };
           }
           // 通用技能手动调用(对齐 CC 的 /skill-name):/<slug> → 把 user-invocable 技能正文当 prompt 跑一回合。
           // 放在最后(已知命令之后);排除保留命令名,避免遮蔽。

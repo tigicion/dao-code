@@ -41,7 +41,7 @@ const COMMAND_META: ReadonlyArray<string> = [
   "review", "security-review", "hooks", "agents", "files", "memory", "permissions", "resume",
   "rewind", "branch", "rename", "export", "copy", "btw", "Config", "effort", "status", "plugin",
   "account", "simplify", "remember", "debug-session", "skillify", "batch",
-  "loop", "theme", "lang", "bypass", "goal", "dod", "restore", "clear", "compact", "cost", "session",
+  "loop", "theme", "lang", "bypass", "goal", "clear", "compact", "cost", "session",
   "audit", "help", "exit",
 ];
 const SLASH_COMMANDS = COMMAND_META;
