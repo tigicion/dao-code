@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { streamChat, isContextLengthError, isCredentialError, isRateLimitError } from "./client.js";
+import { streamChat, isContextLengthError, isCredentialError, isRateLimitError, isTransientError } from "./client.js";
 import type { StreamDelta, AssistantMessage } from "./types.js";
 
 function sseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -690,5 +690,20 @@ describe("isCredentialError", () => {
 
   it("no status → false", () => {
     expect(isCredentialError(new Error("something"))).toBe(false);
+  });
+});
+
+describe("isTransientError", () => {
+  it("有状态码只看状态码:5xx/529 算瞬时,400 正文里带 5xx 样数字不算", () => {
+    expect(isTransientError(Object.assign(new Error("boom"), { status: 503 }))).toBe(true);
+    expect(isTransientError(Object.assign(new Error("API error 529: overloaded"), { status: 529 }))).toBe(true);
+    expect(isTransientError(Object.assign(new Error("API error 400: max_tokens must be <= 512"), { status: 400 }))).toBe(false);
+  });
+  it("无状态码按消息识别网络/超时/过载,限流不算", () => {
+    expect(isTransientError(new Error("模型流空闲超时(120s 未收到数据),已停止本回合"))).toBe(true);
+    expect(isTransientError(new Error("DeepSeek API error 529: overloaded"))).toBe(true);
+    expect(isTransientError(new Error("fetch failed"))).toBe(true);
+    expect(isTransientError(new Error("bad request: file has 512 lines"))).toBe(false);
+    expect(isTransientError(Object.assign(new Error("rate limited"), { status: 429 }))).toBe(false);
   });
 });

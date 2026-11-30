@@ -30,6 +30,17 @@ export function isRateLimitError(e: unknown): boolean {
   return /\b429\b|rate[_ -]?limit|quota_exceeded|限流|请求频率/i.test(m);
 }
 
+// 过载/5xx/超时/网络类瞬时故障(client 内部重试与非流式兜底已耗尽后上抛的那一类)。
+// 有 HTTP 状态码就只看状态码——避免错误正文里碰巧出现 "512 tokens" 之类数字被误判;
+// 没有状态码(网络异常/空闲超时/兜底失败)才看消息。限流单独处理,不算在内。
+export function isTransientError(e: unknown): boolean {
+  if (isRateLimitError(e)) return false;
+  const status = (e as { status?: number }).status;
+  if (typeof status === "number") return status >= 500 || RETRYABLE_STATUS.has(status);
+  const m = e instanceof Error ? e.message : String(e);
+  return /(?:API error|HTTP|status)\s*5\d\d\b|overload|timeout|timed out|超时|连接.*失败|网络|非流式|ECONN|ETIMEDOUT|fetch failed|socket hang up/i.test(m);
+}
+
 // 判断是否为凭证/认证类错误(401/403 + 含订阅关键词的 400)——这类错误换模型没用,需换凭证。
 // 导出给 loop.ts 的 credential 降级逻辑使用。
 export function isCredentialError(e: unknown): boolean {
