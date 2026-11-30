@@ -64,9 +64,9 @@ import { maybeCheckUpdate } from "./config/update_check.js";
 import { notify } from "./tui/notifier.js";
 import { acquireWakeLock } from "./tui/wakelock.js";
 import { loadCustomCommands, expandCommand, type CustomCommand } from "./commands/custom.js";
-import { loadSkills, findSkill, callName, skillCatalogLines, userSkillPrompt } from "./skills/skills.js";
+import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, userSkillPrompt } from "./skills/skills.js";
 import { BUNDLED_SKILLS } from "./skills/bundled.js";
-import { createSkillSwitches } from "./skills/registry.js";
+import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
 import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
@@ -716,28 +716,24 @@ async function main() {
   });
   // 本会话可用技能(启动时定;SkillInstall 装完会追加)。
   const skills = skillSwitches.active();
+  // 开关即时生效:把 skills(ctx.skills 同引用)同步到开关状态,增删各追加一条尾部 system 消息告诉模型
+  // (系统提示里的常驻目录不动,保住缓存前缀)。返回新增的技能名。
+  const applySkillChanges = (): string[] => {
+    const { added, removed } = syncSkills(skills, skillSwitches.active());
+    const gone = removed.filter((r) => !added.some((a) => a.name === r.name)).map((r) => r.name);
+    const lines = skillCatalogLines(added);
+    if (lines) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills now available (from this point on; load the body with the Skill tool when one matches the task)\n${lines}` : `\n# 新可用 skill(从现在起生效,匹配任务时先用 Skill 工具加载正文)\n${lines}` });
+    if (gone.length) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills disabled (do not load these anymore): ${gone.join(", ")}` : `\n# 已停用 skill(不要再加载):${gone.join("、")}` });
+    return added.map((a) => a.name);
+  };
   // TUI /skills 选择器与斜杠补全用。
   const listSkills = () => skillSwitches.rows();
-  const setSkillEnabled = skillSwitches.set;
-  const batchSkills = (scope: "bundled" | "installed" | "all", on: boolean) => { skillSwitches.batch(scope, on); };
+  const setSkillEnabled = (name: string, on: boolean) => { skillSwitches.set(name, on); applySkillChanges(); };
+  const batchSkills = (scope: "bundled" | "installed" | "all", on: boolean) => { skillSwitches.batch(scope, on); applySkillChanges(); };
   const listInvocableSkills = () =>
     skills.filter((s) => s.userInvocable !== false).map((s) => ({ slug: callName(s), description: s.description }));
-  const skillsHeader = lang === "en"
-    ? `\n\n# Available Skills — scan this table before starting any task\n` +
-      `[MANDATORY] If a skill could possibly be relevant to the current task (even 1% chance, especially those whose "when to use" says "before…" or "must use" — ` +
-      `such [trigger-tagged] skills must be loaded first), you [MUST use the skill tool to load and follow it, before taking any other action or response] — ` +
-      `including before asking clarifying questions. Don't skip it by "just doing it directly" or only mention the skill name without loading it.\n` +
-      `After loading, the skill body is a [mandatory workflow to follow] (including steps like "present user with options / get confirmation / phase work"), not a reference — its priority is higher than your default habits, only yielding to the user's current explicit instruction and safety/evidence.\n`
-    : `\n\n# 可用 skill —— 开始任何任务前先扫这张表\n` +
-      `【强制要求】只要某个 skill 可能与当前任务相关(哪怕只有一点可能,尤其其"何时用"写明"在…之前/必须用"的——` +
-      `这类标了【触发时机】的,匹配上就该先加载),就【必须先用 skill 工具加载它、照它做,再做其它任何回应或动作】——` +
-      `包括在澄清提问之前。别凭感觉直接上手而跳过它,也别只提技能名却不调用。\n` +
-      `加载后,skill 正文是【必须照做的流程】(含其中"给用户选项/确认/分阶段"的步骤),不是参考——优先级高于你的默认习惯,仅让位于用户当前明确指令与安全/证据。\n`;
-  const skillsSection =
-    skills.length > 0
-      ? // 只列【可被模型自动触发】的(modelInvokable !== false);disable-model-invocation 的不进此表,仅用户 /手动调。
-        skillsHeader + skillCatalogLines(skills)
-      : "";
+  // 只列可被模型自动触发的(modelInvokable !== false);disable-model-invocation 的仅用户 /手动调。
+  const skillsSectionText = skillsSection(skills, lang === "en" ? "en" : "zh");
 
   // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
   // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
@@ -761,7 +757,7 @@ async function main() {
       projectInstructions: projectInstructionsText,
       lang,
       interactive: interactiveSession,
-    }) + agentTypesSection + skillsSection;
+    }) + agentTypesSection + skillsSectionText;
 
   // 慢字段(工具链/git/网络):envSnapshotPromise 在 index.ts:297 就已经发起、和 onboarding 等
   // 慢启动流程并发跑;这里只是等它就绪后格式化打 tag、推进队列。loop.ts 的 drainEnvNotices 在
@@ -949,17 +945,11 @@ async function main() {
   ctx.skills = skills;
   // skill 工具加载某技能后回调:记加载审计。
   ctx.recordSkillUse = (name: string) => { skillSink.loaded(skillRound, name); };
-  // SkillInstall 装完 → 把新技能加载进【当前会话】(无需重启):load 目标 scope 目录 → 未知的 push 进活列表(ctx.skills 同引用)
-  // → 追加一条 catalog system 消息(同框法;append-only,只此一条一次性 miss,不动已缓存前缀)。返回新加载技能名。
+  // SkillInstall 装完 → 新技能纳入开关并即时加进当前会话(无需重启)。返回新加载的技能名。
   ctx.loadInstalledSkills = async (scope) => {
     const dir = scope === "project" ? path.join(workspaceRoot, ".dao", "skills") : path.join(os.homedir(), ".dao", "skills");
-    const known = new Set(skills.map((s) => s.name.toLowerCase()));
-    const fresh = (await loadSkills(dir)).filter((s) => !known.has(s.name.toLowerCase()) && !skillSwitches.isDisabled(s.name));
-    if (!fresh.length) return [];
-    skills.push(...fresh);
-    const lines = skillCatalogLines(fresh);
-    if (lines) session.messages.push({ role: "system", content: lang === "en" ? `\n# New skills loaded (active this session; use the skill tool to load their full body before acting when they match the task)\n${lines}` : `\n# 新装 skill(本次会话已加载,匹配任务时先用 skill 工具加载其正文再动手)\n${lines}` });
-    return fresh.map((s) => s.name);
+    skillSwitches.addDisk(await loadSkills(dir));
+    return applySkillChanges();
   };
   const apiTools = registry.toApiTools(undefined, lang);
 
@@ -1411,13 +1401,15 @@ async function main() {
             // 批量:/skills <bundled|installed|all> off|on
             if ((sub === "bundled" || sub === "installed" || sub === "all") && (arg === "off" || arg === "on")) {
               const n = skillSwitches.batch(sub, arg === "on");
+              applySkillChanges();
               const label = sub === "bundled" ? "内置" : sub === "installed" ? "第三方" : "全部";
-              return { handled: true, output: `已${arg === "on" ? "开启" : "关闭"}${label}技能(${n} 个,重启 dao 生效)` };
+              return { handled: true, output: `已${arg === "on" ? "开启" : "关闭"}${label}技能(${n} 个,已生效)` };
             }
             if (sub === "off" || sub === "on") {
               if (!arg || !skillSwitches.isKnown(arg)) return { handled: true, output: `未知技能:${arg ?? "(空)"}。/skills 看列表;批量用 /skills <bundled|installed|all> off|on` };
               skillSwitches.set(arg, sub === "on");
-              return { handled: true, output: `已${sub === "off" ? "禁用" : "启用"}技能 ${arg}(重启 dao 生效)` };
+              applySkillChanges();
+              return { handled: true, output: `已${sub === "off" ? "禁用" : "启用"}技能 ${arg}(已生效)` };
             }
             return { handled: true, output: skillSwitches.formatList() };
           }

@@ -40,7 +40,8 @@ import { buildSystemPrompt } from "../src/prompt/system_prompt.js";
 import { loadProjectInstructions } from "../src/project_doc.js";
 import { loadAgentDefs } from "../src/agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "../src/agent/bundled_agents.js";
-import { loadSkills, skillCatalogLines, type Skill } from "../src/skills/skills.js";
+import { loadSkills, skillsSection as skillsSectionOf } from "../src/skills/skills.js";
+import { createSkillSwitches } from "../src/skills/registry.js";
 import { BUNDLED_SKILLS } from "../src/skills/bundled.js";
 
 const workspaceRoot = process.cwd();
@@ -96,21 +97,14 @@ async function main() {
       agentDefs.map((d) => `### ${d.agentType}\n\n\`\`\`text\n${d.getSystemPrompt()}\n\`\`\`\n`).join("\n"),
   );
 
-  // ---- 技能(真实内置 8 个 + 本仓库/用户磁盘技能,若有) ----
-  const diskSkills = [
-    ...(await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills"))),
-  ];
-  const coreBundled: Skill[] = BUNDLED_SKILLS
-    .filter((b) => b.core)
-    .map((b) => ({ name: b.name, description: b.description, body: b.body, dir: "", slug: b.name }));
-  const skills = [...coreBundled, ...diskSkills];
-  const skillsHeader =
-    `\n\n# 可用 skill —— 开始任何任务前先扫这张表\n` +
-    `【强制要求】只要某个 skill 可能与当前任务相关(哪怕只有一点可能,尤其其"何时用"写明"在…之前/必须用"的——` +
-    `这类标了【触发时机】的,匹配上就该先加载),就【必须先用 skill 工具加载它、照它做,再做其它任何回应或动作】——` +
-    `包括在澄清提问之前。别凭感觉直接上手而跳过它,也别只提技能名却不调用。\n` +
-    `加载后,skill 正文是【必须照做的流程】(含其中"给用户选项/确认/分阶段"的步骤),不是参考——优先级高于你的默认习惯,仅让位于用户当前明确指令与安全/证据。\n`;
-  const skillsSection = skills.length > 0 ? skillsHeader + skillCatalogLines(skills) : "";
+  // ---- 技能(内置 + 本仓库/用户磁盘技能,按真实禁用集) ----
+  const skills = createSkillSwitches({
+    bundled: BUNDLED_SKILLS,
+    disk: await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills")),
+    disabledPath: path.join(os.homedir(), ".dao", "skills-disabled.json"),
+    sourceOf: () => "",
+  }).active();
+  const skillsSection = skillsSectionOf(skills);
   writeFileSync(
     path.join(outDir, "skills.wire.md"),
     "<!-- 这段文本被直接拼在 systemPrompt 末尾(见 system-prompt.wire.md 的对应小节)。这是 L1 目录层;\n" +

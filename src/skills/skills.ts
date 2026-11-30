@@ -156,6 +156,16 @@ export function skillCatalogLines(
     .join("\n");
 }
 
+// 系统提示里的"可用 skill"小节:一句说明 + 目录行。没有可自动触发的技能时为空串。
+export function skillsSection(skills: Parameters<typeof skillCatalogLines>[0], lang: "zh" | "en" = "zh"): string {
+  const lines = skillCatalogLines(skills);
+  if (!lines) return "";
+  const header = lang === "en"
+    ? `\n\n# Available skills\nWhen the task matches a skill's description below, load its body with the Skill tool first, then follow it. Don't load skills that don't match.\n`
+    : `\n\n# 可用 skill\n任务匹配下面某个 skill 的描述时,先用 Skill 工具加载正文再照着做;不匹配就别加载。\n`;
+  return header + lines;
+}
+
 // 从若干目录加载技能;同名时【后传入的目录覆盖先传入的】(按优先级低→高传)。
 // realpath 去重(统一):同一物理文件经多路径/符号链接被加载多次时,只保留最高优先级那次。
 export async function loadSkills(...dirs: string[]): Promise<Skill[]> {

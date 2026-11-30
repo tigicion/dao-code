@@ -103,7 +103,7 @@ export interface AppDeps {
   listAccountModels?: () => Promise<AccountModels | null>; // null 表示目录不可用
   // 技能(skill)交互:/skills 无参弹选择器(逐个开关 + 批量内置/第三方)。省略则退回文本命令。
   listSkills?: () => { name: string; on: boolean; source: string; detail: string }[];
-  setSkillEnabled?: (name: string, on: boolean) => void; // 开/关单个技能(写禁用集,重启生效)
+  setSkillEnabled?: (name: string, on: boolean) => void; // 开/关单个技能(写禁用集,即时生效)
   batchSkills?: (scope: "bundled" | "installed" | "all", on: boolean) => void; // 批量开关(内置/第三方/全部)
   // 可 /调用的 skill 列表(斜杠命令面板 + Tab 补全用):返回 slug(含 namespace:前缀) + 简述。
   // 仅含 userInvocable !== false 且未被禁用的技能。省略则斜杠面板不列 skill。

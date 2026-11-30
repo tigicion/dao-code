@@ -27,15 +27,19 @@
 
 ## 开关
 
-禁用集按名字记,同名的内置与磁盘技能共用一个开关。想恢复被覆盖的内置技能,删掉装的那个目录。`/skills off|on <名>`、`/skills <bundled|installed|all> off|on`,重启生效。
+禁用集按名字记,同名的内置与磁盘技能共用一个开关。想恢复被覆盖的内置技能,删掉装的那个目录。`/skills off|on <名>`、`/skills <bundled|installed|all> off|on` 即时生效:`syncSkills` 就地更新会话技能列表,并追加一条尾部 system 消息告诉模型新增/停用了哪些(系统提示里的常驻目录不动,保住缓存前缀)。
 
 ## 内置技能
 
-`simplify`、`debug`、`make-plan`、`verify`、`code-review`、`deep-research`、`fewer-permission-prompts`、`run-skill-generator`。默认开启、可自动触发;`--eval` 不关内置,只有 `--no-skills` 才关。
+`simplify`、`debug`、`make-plan`、`verify`(含原 code-review 的自审清单)、`deep-research` 默认开启、可自动触发;`fewer-permission-prompts`、`run-skill-generator` 只在用户明确要求时用,`modelInvokable: false`,不进常驻目录,用 `/名字` 手动调。`--eval` 不关内置,只有 `--no-skills` 才关。
+
+## 提示词
+
+只在两处说明怎么用:系统提示"可用 skill"小节一句(`skillsSection`),`Skill` 工具描述一段;加载后正文末尾附一句约束(照做、确认步骤用 AskUserQuestion 真问、不因技能换模型或事事派子代理)。
 
 ## 会话中途新增
 
-只有一条路:`SkillInstall` 装完后把新技能追加进当前会话(尾部 system 消息,不动已缓存前缀)。其余新增技能需重启。
+`SkillInstall` 装完后经 `addDisk` 纳入开关,再走同一个 `syncSkills` 追加进当前会话。手动往目录里放的技能需重开会话。
 
 ## 审计
 

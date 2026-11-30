@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createSkillSwitches } from "./registry.js";
+import { createSkillSwitches, syncSkills } from "./registry.js";
 import type { Skill } from "./skills.js";
 
 const bundled = [
@@ -63,5 +63,38 @@ describe("createSkillSwitches", () => {
   it("禁用文件损坏时当空集", () => {
     writeFileSync(file, "{坏");
     expect(mk().active().length).toBe(2);
+  });
+});
+
+describe("addDisk(会话中途装的技能纳入开关)", () => {
+  it("新装技能进 active 与 rows,可开关", () => {
+    const sw = mk();
+    sw.addDisk([disk("pdf")]);
+    expect(sw.active().map((s) => s.name)).toContain("pdf");
+    expect(sw.isKnown("pdf")).toBe(true);
+    sw.set("pdf", false);
+    expect(sw.active().map((s) => s.name)).not.toContain("pdf");
+  });
+  it("同名已存在则不重复加", () => {
+    const sw = mk([disk("pdf")]);
+    sw.addDisk([disk("pdf")]);
+    expect(sw.rows().filter((r) => r.name === "pdf").length).toBe(1);
+  });
+});
+
+describe("syncSkills(开关即时生效)", () => {
+  it("就地增删,返回增删列表;按 name+dir 识别,覆盖内置时换成磁盘版", () => {
+    const cur: Skill[] = [disk("a"), { ...disk("debug"), dir: "" }];
+    const want: Skill[] = [disk("debug"), disk("b")];
+    const ref = cur;
+    const { added, removed } = syncSkills(cur, want);
+    expect(ref).toBe(cur); // 同引用(ctx.skills 指向它)
+    expect(cur.map((s) => `${s.name}@${s.dir}`).sort()).toEqual(["b@/u", "debug@/u"]);
+    expect(added.map((s) => s.name).sort()).toEqual(["b", "debug"]);
+    expect(removed.map((s) => s.name).sort()).toEqual(["a", "debug"]);
+  });
+  it("无变化时返回空", () => {
+    const cur = [disk("a")];
+    expect(syncSkills(cur, [disk("a")])).toEqual({ added: [], removed: [] });
   });
 });

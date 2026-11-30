@@ -224,7 +224,7 @@ export const en: Record<string, string> = {
   "ui.skill.showThird": "third-party only",
   "ui.skill.empty": "  (no {0}skills — press t to show built-in)",
   "ui.skill.thirdWord": "third-party ",
-  "ui.skill.help1": "↑↓ move · ⏎ toggle selected · t show/hide built-in · Esc exit (changes apply on restart)",
+  "ui.skill.help1": "↑↓ move · ⏎ toggle selected · t show/hide built-in · Esc exit (changes apply immediately)",
   "ui.skill.help2": "Batch: letter=on, Shift+letter=off — a all · b built-in · i installed",
   "ui.model.none": "No selectable models for the current provider.",
   "ui.model.loading": "Fetching models…",

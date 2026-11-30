@@ -69,5 +69,5 @@ export async function installSkills(
     // 同名共用一个开关(/skills off 会连内置一起关),想恢复内置只能删掉装的目录。
     write(`提示:${shadowed.map((n) => `'${n}'`).join("、")} 覆盖了内置同名技能(你的版本生效)。想恢复内置版本,删掉 ${shadowed.map((n) => path.join(dest, n)).join("、")} 即可。\n`);
   }
-  write("(重启 dao 生效;启动只列 name+description,模型按需用 Skill 工具加载正文)\n");
+  write("(新开的 dao 会话生效;启动只列 name+description,模型按需用 Skill 工具加载正文)\n");
 }

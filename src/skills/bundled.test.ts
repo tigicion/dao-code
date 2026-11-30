@@ -3,9 +3,9 @@ import { BUNDLED_SKILLS } from "./bundled.js";
 import { BUNDLED_AGENTS } from "../agent/bundled_agents.js";
 
 describe("BUNDLED_SKILLS", () => {
-  it("内置技能齐全:simplify/debug/plan/code-review/deep-research/fewer-permission-prompts(tdd 已移除)", () => {
+  it("内置技能齐全(code-review 已并入 verify)", () => {
     const names = BUNDLED_SKILLS.map((b) => b.name).sort();
-    expect(names).toEqual(["code-review", "debug", "deep-research", "fewer-permission-prompts", "make-plan", "run-skill-generator", "simplify", "verify"]);
+    expect(names).toEqual(["debug", "deep-research", "fewer-permission-prompts", "make-plan", "run-skill-generator", "simplify", "verify"]);
   });
 
   it("每个内置技能都有非空描述与正文", () => {
@@ -42,6 +42,14 @@ describe("BUNDLED_SKILLS", () => {
         expect(real.has(m[1]!), `${b.name} 引用了不存在的子代理 ${m[1]}`).toBe(true);
       }
       expect(b.body, `${b.name} 引用了已删除的 tasks[] 参数`).not.toMatch(/tasks\[\]/);
+    }
+  });
+
+  it("只在用户明确要求时用的技能不进模型常驻目录,但可 / 手动调", () => {
+    for (const n of ["fewer-permission-prompts", "run-skill-generator"]) {
+      const b = BUNDLED_SKILLS.find((x) => x.name === n)!;
+      expect(b.modelInvokable, n).toBe(false);
+      expect(b.userInvocable, n).not.toBe(false);
     }
   });
 });
