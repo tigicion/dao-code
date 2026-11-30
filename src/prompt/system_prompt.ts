@@ -617,7 +617,7 @@ when a memory conflicts with what you observe now, trust the observation and upd
 
 export interface SystemPromptOptions {
   modelId: string;
-  toolSummaries: string; // 多行 "- name:描述"
+  toolSummaries: string; // 工具名列表,如 "Read, Write, Bash"
   projectInstructions?: string;
   memoryDir?: string; // 文件记忆目录;不传(--no-memory/--eval)则整个记忆段为空
   memoryIndex?: string; // MEMORY.md 内容(会话开始快照);空则注入 (暂无)

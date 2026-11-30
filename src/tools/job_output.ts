@@ -79,11 +79,9 @@ export function jobRows(tm: TaskManager | undefined, onlyActive = false): string
 export const jobOutputTool = defineTool({
   name: "JobOutput",
   description:
-    "查看后台任务(Agent 派出的子代理、Bash background=true 的进程)。不传 id 列出全部任务及状态;传 id 看该任务的状态和自上次查看以来的新输出(子代理是中间消息,shell 是新增 stdout/stderr),结束的子代理附最终结果。" +
-    "任务完成会自动作为新消息送达,不需要用它等结果;只在用户询问进度或需要具体排查时调用,不要循环调用。shell 单次输出各截断到 2 万字符,完整日志在 .dao/bg/<id>/ 下。",
+    "查看后台任务(Agent 子代理、Bash background 进程):不传 id 列出全部,传 id 看状态和新输出。任务完成会自动通知,不要用它轮询等结果,只在排查或用户问进度时用。",
   descriptionEn:
-    "Inspect background jobs (subagents from Agent, Bash background=true processes). Without id: list all jobs and their status; with id: that job's status and new output since you last looked (subagent intermediate messages, or new shell stdout/stderr), plus the final result for a finished subagent. " +
-    "Completion arrives automatically as a new message, so never use this to wait; call it only when the user asks about progress or for a concrete investigation, and don't loop it. Shell output is capped at 20K chars each; full logs live under .dao/bg/<id>/.",
+    "Inspect background jobs (Agent subagents, Bash background processes): no id lists all; an id shows its status and new output. Completion is delivered automatically — don't poll; use it only to investigate or when the user asks for progress.",
   capability: "read",
   approval: "auto",
   schema: z.object({

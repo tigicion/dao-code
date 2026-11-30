@@ -8,11 +8,9 @@ import { msg } from "./lang.js";
 export const jobStopTool = defineTool({
   name: "JobStop",
   description:
-    "停止一个后台任务(子代理或 Bash background=true 的进程)。发出的是取消请求,执行器确认退出后状态才变为 canceled;已结束的任务调用无效。" +
-    "只停止它继续运行,不撤销它已做的文件改动。用户说不用跑了、或发现任务跑偏/起错命令时使用,别让它白白占用资源。",
+    "停止一个后台任务(子代理或 Bash background 进程);不撤销它已做的改动。",
   descriptionEn:
-    "Stop a background job (subagent or Bash background=true process). This sends a cancellation request; the status becomes canceled once the executor confirms exit; no-op for finished jobs. " +
-    "It only stops further work and does not undo file changes already made. Use it when the user says to stop, or a job has gone off track or was started with the wrong command.",
+    "Stop a background job (subagent or Bash background process); changes it already made are not undone.",
   capability: "exec",
   approval: "auto",
   schema: z.object({

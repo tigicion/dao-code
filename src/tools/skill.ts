@@ -6,11 +6,9 @@ import { callName, findSkill, readSkillBody } from "../skills/skills.js";
 export const skillTool = defineTool({
   name: "Skill",
   description:
-    "按名加载一个 skill 的完整正文并照着做。系统提示里的 skill 列表只有名字和一句话描述,正文要用本工具取。" +
-    "任务匹配某个 skill 时先加载再动手,别只提名字不加载;已加载过的同一 skill 不要重复加载。可选 args 传参给技能(如 '123')。",
+    "按名加载一个 skill 的正文并照做。任务匹配系统提示里列出的某个 skill 时先加载再动手;同一 skill 已加载过就不要再加载。",
   descriptionEn:
-    "Loads a skill's full body by name and follows it. The skill list in the system prompt only has names and one-line descriptions; " +
-    "fetch the body with this tool. When the task matches a skill, load it before acting, rather than just mentioning it; don't reload a skill already loaded. Optional args are passed to the skill (e.g. '123').",
+    "Load a skill's body by name and follow it. When the task matches a skill listed in the system prompt, load it before acting; don't reload one already loaded.",
   capability: "read",
   approval: "auto",
   schema: z.object({

@@ -263,81 +263,17 @@ function runForeground(
 export const execShellTool = defineTool({
   name: "Bash",
   description:
-    "在工作区目录执行 shell 命令(git、跑测试、npm/pip 等构建工具都走它)。前台执行等到命令结束,返回 stdout/stderr" +
-    "和退出码/中断状态;background=true 立即返回进程 id 不阻塞(适合起个服务、跑个长任务)," +
-    "进程完成后会自动通知你--不需要轮询,可以去做别的事,结果到了下一个回合自动回灌。" +
-    "用 JobOutput 读取中间输出(看进度/查报错),JobStop 结束它--别对同一命令又前台等又后台起。background=true 启动的" +
-    "是真正独立于 DAO 自身进程存活的后台进程,不会随这次调用结束而自动消失——只在确实需要它持续跑着(起服务、" +
-    "长时间任务)时才用,命令本身很快就能跑完就别用后台;不再需要时记得 JobStop 收尾,除非任务本身就要求" +
-    "这个服务保持运行(比如要求'启动并保持在后台运行'的服务类任务,这种就应该让它继续跑,不用主动杀)。" +
-    "前台没有超时机制,命令跑到自己退出为止——判断要不要用这个工具等一个命令,责任在你自己:预计会久的" +
-    "命令优先走 background(完成后自动通知,不占着前台);真放到前台跑,就是打算等到它自然结束,没有谁会替你" +
-    "强行掐断。中断(ESC,仅交互式会话可用)会杀掉整个进程组(不只是 shell 本身,命令里再拉起的子进程也一起" +
-    "终止)——但 JobStop 只能停掉已经在后台(background=true 或 Ctrl+B 转后台)的进程,救不了正在前台等待" +
-    "中的这次调用本身,所以别指望'等太久了再 JobStop'这种事后补救,前台判断错了就是要等到底。" +
-    "输出在内存里最多攒 10MB,超了会截断并提示改用更精确的命令或重定向到文件后再查——命令本身别指望它能把一个几十MB" +
-    "的输出原样倒给你。\n" +
-    "长耗时命令策略:执行前自判命令是否可能耗时超过 180 秒(npm install、build、test suite、大数据处理等)。" +
-    "如果是,优先 background 执行--不只是\"起后台\",而是:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询;需排查时用 JobOutput," +
-    "看输出趋势判断是否正常推进;发现异常(连续报错、长时间无输出、偏离预期)用 JobStop 终止。" +
-    "无进度输出但可拆解的命令,拆成小步骤分步跑。都不行再前台跑,让它自然结束——这个分支意味着你已经确认" +
-    "它会自己退出,不是在赌一个数字。\n" +
-    "查文件内容用 Grep、查文件名/路径用 Glob、读文件用 Read——不要用本工具拼 grep/rg/find/cat/head/tail," +
-    "专用工具有护栏(大小限制、二进制探测)且不占审批。同理,简单文本/日志搜索也别现写 python3 -c 内联脚本模拟" +
-    "grep——Grep 工具一次就到位;真需要 JSON/结构化解析等 Grep 做不到的逻辑,优先 Write 成 .py 文件执行,而不是" +
-    "在 -c 里反复试错。\n" +
-    "高风险命令(rm -rf /、curl|sh 直接执行远程脚本、提权、写裸盘设备等)即便审批规则整体放宽了,也会被强制要求" +
-    "确认一次,绕不过去;命令里混了同形字符/零宽字符伪装成正常样子也会被拦下强制确认。\n" +
-    "选择命令参数时,思考怎么调用更能解决问题,而不是凭感觉传参数。工具的默认行为(不带额外参数)往往是其设计者" +
-    "选择的最优策略;确认掌握了默认行为和参数含义后再决定是否加参数。\n" +
-    "例:john hash.txt 不带参数会依次尝试 single -> wordlist -> incremental(按概率从高到低)," +
-    "覆盖面最广;直接加 --wordlist=password.lst 反而跳过了 single 和 incremental,把搜索空间收窄到字典里的词。\n" +
-    "要求保持运行的常驻服务(开发服务器、数据库等)用 background=true + service=true:会话和一次性运行不等它结束,报告可用前先实际探测就绪;构建、测试这类会结束的任务不要设 service,结果会自动送达。\n" +
-    "可选参数:description(命令语义描述,用于审计日志);dangerouslyDisableSandbox(设为 true 绕过 DAO_SANDBOX 沙箱,仅在确认沙箱导致命令失败时使用,会强制审批)。",
+    "在工作区执行 shell 命令(git、测试、构建等),返回输出和退出码。前台没有超时,会一直等到命令自己结束;预计超过几分钟或不会自己退出的(服务、watch)用 background=true,结果完成后自动送达,不要轮询,先做别的事或结束回合;需要排查用 JobOutput,不要了用 JobStop。要一直跑着的服务加 service=true。查文件内容用 Grep、找文件用 Glob、读文件用 Read、写文件用 Write/Edit,不要用 Bash 代替。加参数前先弄清工具默认行为,默认往往就是最优策略。",
   descriptionEn:
-    "Executes a shell command in the workspace directory (git, running tests, build tools like npm/pip). Foreground execution waits for completion and returns stdout/stderr " +
-    "plus exit code / abort status; background=true returns a process id immediately without blocking (good for starting a service or a long task) - " +
-    "you'll be automatically notified when it finishes, so don't poll; go do something else and the result arrives at the next turn boundary. " +
-    "Use JobOutput to check intermediate output (progress/errors), JobStop to stop it. Don't both wait in foreground and also start the same command in background. " +
-    "A background=true process is genuinely independent of DAO's own process lifetime — it does NOT vanish just because this call returns. Only reach for it when " +
-    "something actually needs to keep running (a service, a long task) — not for commands that will finish quickly anyway. Remember to JobStop it once it's " +
-    "no longer needed, unless the task itself requires the service to keep running (e.g. a task asking you to 'start and keep it running in the background' — leave " +
-    "that one up, don't kill it). " +
-    "Foreground has no timeout mechanism at all - the command runs until it exits. Whether this tool is the right way to wait for something is your call: " +
-    "a command you expect to be long should go to background (auto-notifies on completion) rather than tying up the foreground on the assumption something " +
-    "will cut it off. Abort (ESC, interactive sessions only) kills the entire process group (not just the shell — child processes spawned by the command too) " +
-    "— but JobStop only stops processes already in the background (background=true or converted via Ctrl+B); it can't rescue a call that's currently " +
-    "blocking in the foreground, so don't count on \"JobStop it if it's taking too long\" as a fallback — a wrong foreground call runs to completion, full stop. " +
-    "Output is capped at 10MB in memory; past that it's truncated with a hint to use a more precise " +
-    "command or redirect to a file and inspect that instead — don't expect a raw multi-MB output to come back intact.\n" +
-    "Long-running command strategy: before executing, judge whether the command may take over 180 seconds (npm install, build, test suite, " +
-    "large data processing, etc.). If so, prefer background execution - not just \"start it in background\", but: finish whatever does not depend on the result, give a one-line status, then end your turn; " +
-    "results arrive as a new message. Use JobOutput for specific investigations; if you spot " +
-    "anomalies (repeated errors, long silence, diverging from expectation) use JobStop to terminate. For commands " +
-    "with no progress output but decomposable, break into smaller steps. If neither works, run foreground and let it finish naturally — reaching this " +
-    "branch means you've already concluded it will exit on its own, not that you're betting on a number.\n" +
-    "Use Grep for content search, Glob for filename/path search, Read for reading files — do not shell out to grep/rg/find/cat/head/tail; the dedicated " +
-    "tools have guardrails (size limits, binary detection) and skip approval. Likewise, don't write inline python3 -c scripts to reimplement grep for " +
-    "simple text/log search — the Grep tool gets there in one shot. For logic Grep genuinely can't do (JSON/structured parsing), prefer Write-ing a helper " +
-    "file and running it, rather than trial-and-error inside -c. Use whatever language is actually available in this environment — python is the common " +
-    "default, but if it's missing, fall back to node/perl/awk, or even a compiled helper (e.g. a throwaway .c file built with gcc/cc) if that's what's " +
-    "present; the goal is automating the repetitive part, not a specific language.\n" +
-    "High-risk commands (rm -rf /, piping curl straight into a shell, privilege escalation, writing raw disk devices, etc.) force a confirmation even if approval rules " +
-    "are otherwise relaxed - there's no way around it; commands disguised with homoglyph/zero-width characters are likewise forced to confirm.\n" +
-    "When choosing command parameters, think about how to invoke the tool to best solve the problem, not just pass parameters by intuition. A tool's default behavior " +
-    "(without extra parameters) is often the optimal strategy chosen by its designers; confirm you understand the default behavior and parameter meanings before adding any.\n" +
-    "Example: john hash.txt with no parameters tries single -> wordlist -> incremental (in probability order from high to low), covering the widest space; " +
-    "adding --wordlist=password.lst skips single and incremental, narrowing the search to only dictionary words.\n" +
-    "For a long-running service the task asks you to keep running (dev server, database), use background=true + service=true: the session and one-shot runs won't wait for it to end; probe readiness before reporting it available. Don't set service for builds or tests that finish; their results arrive automatically.\n" +
-    "Optional: description (semantic description of the command, for audit logs); dangerouslyDisableSandbox (set true to bypass DAO_SANDBOX, only when sandbox causes failure, forces approval).",
+    "Run a shell command in the workspace (git, tests, builds…), returning output and exit code. Foreground has no timeout and waits until the command exits; for anything likely to take more than a few minutes or that never exits (servers, watch), use background=true — the result is delivered automatically, so don't poll; do other work or end the turn. Use JobOutput to investigate and JobStop when no longer needed. Add service=true for services that should keep running. Use Grep for content search, Glob to find files, Read to read and Write/Edit to write — not Bash. Understand a tool's default behavior before adding flags; the default is often the best strategy.",
   capability: "exec",
   approval: "required",
   schema: z.object({
     command: z.string().describe("要执行的 shell 命令"),
-    description: z.string().optional().describe("命令的语义描述(用于审计日志,如 'List files in current directory')"),
-    background: z.boolean().optional().describe("是否后台运行(长任务/服务)"),
-    service: z.boolean().optional().describe("仅 background=true 时使用:这是要求保持运行的常驻服务(开发服务器、数据库等),会话不等它结束;有限任务(构建、测试)不要设"),
-    dangerouslyDisableSandbox: z.boolean().optional().describe("设为 true 绕过沙箱(DAO_SANDBOX=1 时生效);仅在确认沙箱导致命令失败时使用,会强制审批"),
+    description: z.string().optional().describe("一句话说明这条命令做什么"),
+    background: z.boolean().optional().describe("后台运行"),
+    service: z.boolean().optional().describe("配合 background:要一直运行的服务(开发服务器、数据库);构建、测试不要设"),
+    dangerouslyDisableSandbox: z.boolean().optional().describe("绕过沙箱(仅 DAO_SANDBOX=1 时有意义,确认是沙箱导致失败才用,会要求审批)"),
   }),
   // 参数级自检(只能收紧):隐藏 Unicode、绕过沙箱 → 强制确认。灾难命令由 permissions/hardline.ts 统一判定。
   checkPermissions: (argsJson) => {

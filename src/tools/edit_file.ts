@@ -11,31 +11,9 @@ import { diagnoseMismatch, findActualString } from "./edit_mismatch.js";
 export const editFileTool = defineTool({
   name: "Edit",
   description:
-    "对工作区内已存在文件做精确字符串替换。old_string 必须在文件中原样(含缩进/空白)唯一出现——不唯一就报错," +
-    "报错信息会告诉你出现了几次,此时要么扩大 old_string 的上下文让它变唯一,要么设 replace_all 全部替换,别瞎猜换个词试。" +
-    "old_string/new_string 按字面文本替换(不是正则,new_string 里的 $、反斜杠等都当普通字符,不用转义)。" +
-    "编辑前需先用 Read 读过它(没读过会直接报错拒绝);复制 old_string 时用 Read 输出里行号后面的原文," +
-    "保留其真实缩进——DAO 已有的既定风格优先于你自己的排版偏好,别顺手改格式。" +
-    "尤其注意标点:全角/半角、直引号/弯引号、连字符和 em dash(- vs — vs –)这些肉眼近似但字节不同," +
-    "凭记忆复述容易写岔;找不到时若是这类差异,报错会指出具体是第几个字符、两边分别是什么,照着改就行,不用瞎猜。\n" +
-    "同一文件要做多处改动,连续多次调用即可——每次调用都基于文件此刻的最新内容做匹配,不需要一次性规划好全部改动," +
-    "也不用担心前一处改动会让后一处的 old_string 变得不唯一(按当时状态判断)。同一文件的并行 Edit 调用会自动排队," +
-    "不会互相覆盖或撞坏,但不是原子操作:调用序列中某一处失败时,前面已成功的改动已经落盘、不会被撤销——" +
-    "按报错提示修正这一处、重新调用即可,不用整体重来。\n" +
-    "成功后返回一个 ```diff 代码块和改动首行行号,可以直接读出来确认改对了地方。",
+    "对已有文件做精确字符串替换。old_string 必须在文件中原样唯一出现(含缩进),不唯一就扩大上下文或设 replace_all;按字面替换,不是正则。改前必须先 Read,从 Read 输出复制原文时去掉行号前缀。同一文件多处改动就多次调用。成功返回 diff。",
   descriptionEn:
-    "Performs exact string replacement in a workspace file. old_string must appear verbatim (including indentation/whitespace) exactly once — otherwise it errors " +
-    "(the error tells you how many times it occurred; broaden old_string's context to make it unique, or set replace_all, rather than guessing a different substring). " +
-    "old_string/new_string are literal text (not regex) — $, backslashes etc. in new_string are treated as plain characters, no escaping needed. " +
-    "Must Read first (errors otherwise); when copying old_string, use the actual content after the line-number prefix in Read's output and preserve its real " +
-    "indentation — match the codebase's existing style rather than your own formatting preference. " +
-    "Watch punctuation especially: full-width vs half-width, straight vs curly quotes, hyphen vs en/em dash (- vs – vs —) look alike but differ byte-for-byte " +
-    "and are easy to get wrong from memory; if a not-found error is due to one of these, it'll point out which character and what's on each side — fix that instead of guessing.\n" +
-    "For multiple changes to one file, just call Edit repeatedly — each call matches against the file's current on-disk content at that moment, so you don't need " +
-    "to plan every change up front, and an earlier edit won't make a later old_string non-unique (it's judged against the state at call time). Concurrent Edit calls " +
-    "on the same file automatically queue, never racing or corrupting each other — but this isn't atomic: if one call in a sequence fails, the earlier successful " +
-    "edits are already on disk and won't be rolled back — fix the failed one per its error message and call again, no need to start over.\n" +
-    "On success returns a ```diff block and the first changed line number, so you can verify the edit landed in the right place.",
+    "Exact string replacement in an existing file. old_string must appear exactly once, verbatim including indentation; if not unique, add surrounding context or set replace_all. Literal, not regex. Read the file first, and copy text from Read output without the line-number prefix. For several changes in one file, call it several times. Returns a diff.",
   capability: "write",
   approval: "required",
   schema: z.object({

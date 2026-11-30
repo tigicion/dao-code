@@ -641,10 +641,8 @@ async function main() {
   if (repoMapTokenBudget() > 0) registry.register(repoMapTool);
 
   const lang = getLang();
-  const toolSummaries = registry
-    .toApiTools(undefined, lang)
-    .map((t) => `- ${t.function.name}:${t.function.description}`)
-    .join("\n");
+  // 系统提示里只列工具名:完整描述和参数已经在每轮的 tools 数组里,再抄一遍是纯重复。
+  const toolSummaries = registry.toApiTools(undefined, lang).map((t) => t.function.name).join(", ");
 
   // ---- 文件记忆(照 Claude Code auto-memory):~/.dao/projects/<git根slug>/memory/ ----
   // 模型在对话里用普通文件工具写记忆与 MEMORY.md 索引;这里只在构建系统提示时读一次索引(会话内字节稳定)。
