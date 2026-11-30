@@ -28,29 +28,10 @@ function completionNudge(todos: { status: TodoStatus }[]): string {
 export const todoWriteTool = defineTool({
   name: "TodoWrite",
   description:
-    "维护单层任务清单——【每次调用传完整列表】,不是增量补丁,少传的项就等于删掉了。状态 pending/in_progress/completed;" +
-    "同一时刻最多一个 in_progress(可以是 0 个,不强制必须有一个在跑),多于一个会报错。用于拆解多步任务、边做边更新。" +
-    "3 步以上的任务主动用它,别憋到最后一次性罗列;每完成一步就立刻把它标 completed、下一步标 in_progress 再传完整列表," +
-    "不要攒到最后一起改。传空数组 = 清空整个清单。这是给你自己和用户看的轻量进度清单,不是任务对象系统——" +
-    "真正在后台跑的子代理和命令有自己的 id,用 JobOutput 查看。同一时刻两个都" +
-    "标 in_progress 会直接报错、整表都不会生效,发现报错就检查是不是漏改了上一步的状态。\n" +
-    "拆分粒度要具体到能用一次工具调用验证完成与否(比如'实现X函数并用样例数据跑一次',而不是笼统的" +
-    "'设计并实现X');撞见推翻原计划的新信息(报错崩溃、格式对不上、发现隐藏复杂度)时,更新清单内容反映" +
-    "新认知——不是只勾掉旧条目状态,原样重发同一份内容等于没更新。\n" +
-    "每个任务可选 activeForm(进行式描述,如 'Running tests'),有则 UI 显示进行式而非祈使式;省略时用 content。",
+    "维护任务清单,每次传完整列表(不是增量,少传的项会被删掉)。三步以上的任务主动用;同一时刻最多一个 in_progress,做完一步立刻标 completed。每项要能一步验证;计划变了就改内容,不只改状态。",
   descriptionEn:
-    "Maintains a flat task checklist — [pass the complete list every call], not an incremental patch; anything you leave out is effectively deleted. " +
-    "Status: pending/in_progress/completed; at most one in_progress at a time (zero is fine too, not required to always have one running), more than one errors. " +
-    "Use to decompose multi-step tasks and update as you go. Use proactively for tasks with 3+ steps rather than listing everything at the end; as soon as a step " +
-    "completes, mark it completed and the next one in_progress, then pass the full updated list — don't batch changes until the end. Passing an empty array clears " +
-    "the whole list. This is a lightweight progress checklist for you and the user to see, not a task-object system — actual background subagents and commands " +
-    "have their own ids; inspect them with JobOutput. Having two items in_progress at once errors outright and the whole list " +
-    "is rejected — if you hit that error, check whether you forgot to update the previous step's status.\n" +
-    "Break steps down to a granularity you can verify with a single tool call (e.g. 'implement X and run it against sample input', not a broad 'design and " +
-    "implement X'); when you hit information that invalidates the plan (a crash, a spec mismatch, hidden complexity), update the list content to reflect what " +
-    "you now know — just checking off the old wording without changing it isn't an update.\n" +
-    "Each task optionally takes activeForm (present continuous, e.g. 'Running tests'); if provided, UI shows it instead of content; falls back to content when omitted.",
-  capability: "plan",
+    "Maintain the task list; send the full list every call (not a patch — omitted items are deleted). Use it for tasks of three or more steps; at most one item in_progress; mark each completed as soon as it's done. Make each item verifiable in one step; when new information changes the plan, rewrite the items, not just their status.",
+  capability: "read",
   approval: "auto",
   schema: z.object({
     todos: z
@@ -58,7 +39,7 @@ export const todoWriteTool = defineTool({
         z.object({
           content: z.string().describe("祈使式描述,如 'Run tests'"),
           status: z.enum(["pending", "in_progress", "completed"]),
-          activeForm: z.string().optional().describe("进行式描述(参考),如 'Running tests';省略时用 content"),
+          activeForm: z.string().optional().describe("进行时描述,如 'Running tests'"),
         }),
       )
       .describe("完整任务列表"),

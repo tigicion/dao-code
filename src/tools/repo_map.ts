@@ -20,7 +20,6 @@ export const repoMapTool = defineTool({
     "over blind Grep to locate where a feature is defined; Read the chosen file for full context.",
   capability: "read",
   approval: "auto",
-  shouldDefer: true,
   schema: z.object({
     refresh: z.boolean().optional().describe("强制重新扫描(默认 false 复用缓存;未变更的文件按 mtime 跳过重解析)"),
     max_tokens: z.number().int().min(256).max(16384).optional().describe("token 预算覆盖(默认 DAO_REPO_MAP_TOKENS)"),

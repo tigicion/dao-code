@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { App } from "./App.js";
 import type { AppDeps } from "./types.js";
+import type { ChoiceMeta } from "../../tools/types.js";
+
+type AskChoiceFn = (q: string, options: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>;
 import type { ContentPart } from "../../client/types.js";
 import type { ApprovalDecision, ApprovalPrompt } from "../../approval/types.js";
 import { setLang } from "../../i18n/i18n.js";
@@ -33,7 +36,7 @@ function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
     runCommand: (line) =>
       line.startsWith("/help") ? { handled: true, output: "命令:/help /exit" } : { handled: true, output: "未知" },
     compact: async () => ({ before: 12000, after: 3000 }),
-    getStatus: () => ({ model: "deepseek-v4-pro", mode: "normal", promptTokens: 12, completionTokens: 3, cacheHitRatio: 0.5, yolo: false, branch: "main", contextPct: 0.3, contextWindow: 1_000_000, contextUsed: 3000 }),
+    getStatus: () => ({ model: "deepseek-v4-pro", promptTokens: 12, completionTokens: 3, cacheHitRatio: 0.5, yolo: false, branch: "main", contextPct: 0.3, contextWindow: 1_000_000, contextUsed: 3000 }),
     register: () => {},
     ...over,
   };
@@ -194,7 +197,7 @@ describe("App", () => {
       <App
         {...makeDeps({
           getStatus: () => ({
-            model: "deepseek-v4-pro", mode: "normal", promptTokens: 12, completionTokens: 3,
+            model: "deepseek-v4-pro", promptTokens: 12, completionTokens: 3,
             cacheHitRatio: 0.5, yolo: false, contextPct: 0.3, contextWindow: 1_000_000, contextUsed: 3000, version: "0.4.10", sessionId: "20260719-200800-h2w9",
           }),
         })}
@@ -735,6 +738,46 @@ describe("App", () => {
     expect(f).not.toContain("A)"); // 不再出现 "1. A) …" 这种叠加
   });
 
+  it("选择器:选项说明显示在 label 下一行,选中只回传 label", async () => {
+    let ask: AskChoiceFn | null = null;
+    const { lastFrame, stdin } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);
+    await delay();
+    const answer = ask!("认证方式?", ["OAuth", "API Key"], false, { details: ["第三方授权登录", undefined] });
+    let f = "";
+    for (let i = 0; i < 20 && !(f = lastFrame()!).includes("第三方授权登录"); i++) await delay(20);
+    const lines = f.split("\n");
+    const labelRow = lines.findIndex((l) => l.includes("1. OAuth"));
+    expect(labelRow).toBeGreaterThanOrEqual(0);
+    expect(lines[labelRow + 1]).toContain("第三方授权登录");
+    expect(f).not.toContain("OAuth - ");
+    stdin.write("\r");
+    expect(await answer).toBe("OAuth");
+  });
+
+  it("选择器:过长的选项说明截成一行并以 … 结尾,不挤掉底部附加项", async () => {
+    let ask: AskChoiceFn | null = null;
+    const { lastFrame } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);
+    await delay();
+    void ask!("选?", ["甲", "乙"], false, { details: ["很长的说明".repeat(60), undefined] });
+    let f = "";
+    for (let i = 0; i < 20 && !(f = lastFrame()!).includes("1. 甲"); i++) await delay(20);
+    const lines = f.split("\n");
+    const row = lines.findIndex((l) => l.includes("1. 甲"));
+    expect(lines[row + 1]).toContain("…");
+    expect(lines[row + 2]).toContain("2. 乙");
+  });
+
+  it("选择器:显示 header 与进度", async () => {
+    let ask: AskChoiceFn | null = null;
+    const { lastFrame } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);
+    await delay();
+    void ask!("用什么语言?", ["TS", "JS"], false, { header: "语言", progress: "2/3" });
+    let f = "";
+    for (let i = 0; i < 20 && !(f = lastFrame()!).includes("2/3"); i++) await delay(20);
+    expect(f).toContain("语言");
+    expect(f).toContain("2/3");
+  });
+
   it("Edit 工具结果渲染红绿 diff(路径 + 增删行)", async () => {
     const { lastFrame, stdin } = render(
       <App
@@ -970,8 +1013,8 @@ describe("App", () => {
     let ap: ApprovalPrompt | null = null;
     const { stdin } = render(<App {...makeDeps({ register: ({ approvalPrompt }) => { ap = approvalPrompt; } })} />);
     await delay();
-    const p1 = ap!([{ id: "a", toolName: "ListDir", capability: "read", summary: "list /tmp/x" }]);
-    const p2 = ap!([{ id: "b", toolName: "ListDir", capability: "read", summary: "list /tmp/y" }]);
+    const p1 = ap!([{ id: "a", toolName: "Glob", capability: "read", summary: "list /tmp/x" }]);
+    const p2 = ap!([{ id: "b", toolName: "Glob", capability: "read", summary: "list /tmp/y" }]);
     await delay();
     stdin.write("y"); // 解决队首
     await delay();
@@ -1334,7 +1377,7 @@ describe("App", () => {
     const { lastFrame } = render(
       <App
         {...makeDeps({
-          getStatus: () => ({ model: "m", mode: "normal", promptTokens: 0, completionTokens: 0, cacheHitRatio: 0, yolo: true, longTask: true, contextPct: 0, contextWindow: 1_000_000, contextUsed: 0 }),
+          getStatus: () => ({ model: "m", promptTokens: 0, completionTokens: 0, cacheHitRatio: 0, yolo: true, longTask: true, contextPct: 0, contextWindow: 1_000_000, contextUsed: 0 }),
         })}
       />,
     );
@@ -1385,7 +1428,7 @@ describe("App", () => {
     setLang("en");
     const f = render(
       <App {...makeDeps({
-        getStatus: () => ({ model: "m", mode: "normal", promptTokens: 0, completionTokens: 0, cacheHitRatio: 0, yolo: false, longTask: true, contextPct: 0, contextWindow: 1_000_000, contextUsed: 0 }),
+        getStatus: () => ({ model: "m", promptTokens: 0, completionTokens: 0, cacheHitRatio: 0, yolo: false, longTask: true, contextPct: 0, contextWindow: 1_000_000, contextUsed: 0 }),
       })} />,
     ).lastFrame()!;
     expect(f).toContain("Long task");
@@ -1481,7 +1524,7 @@ describe("App", () => {
     const { lastFrame, stdin } = render(
       <App {...makeDeps({
         submit: async (t, { events }) => { submitted = t; events.assistantDone({ role: "assistant", content: "ok" }); },
-        getStatus: () => ({ model: "glm-5.3-flash", mode: "normal", promptTokens: 12, completionTokens: 3, cacheHitRatio: 0.5, yolo: false, branch: "main", contextPct: 0.3, contextWindow: 1_000_000, contextUsed: 3000 }), // 支持图片输入的模型
+        getStatus: () => ({ model: "glm-5.3-flash", promptTokens: 12, completionTokens: 3, cacheHitRatio: 0.5, yolo: false, branch: "main", contextPct: 0.3, contextWindow: 1_000_000, contextUsed: 3000 }), // 支持图片输入的模型
       })} />,
     );
     stdin.write(`\x1b[200~${imgPath}\x1b[201~`);

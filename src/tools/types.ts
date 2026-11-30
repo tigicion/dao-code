@@ -1,31 +1,25 @@
 import type { ZodTypeAny, z } from "zod";
-import type { Mode } from "./tools_for_mode.js";
 import type { TaskManager } from "../agent/tasks.js";
 import type { LspManager } from "../lsp/manager.js";
 
-export type Capability = "read" | "write" | "exec" | "network" | "plan";
+export type Capability = "read" | "write" | "exec" | "network";
 export type Approval = "auto" | "suggest" | "required";
+
+// 选择器的附加展示信息:header 标签、"2/3" 进度、每个选项下方的说明(与 options 按下标对齐)。
+export interface ChoiceMeta {
+  header?: string;
+  progress?: string;
+  details?: (string | undefined)[];
+}
 
 export interface ToolContext {
   durableStore?: import("../session/durable_store.js").DurableStore;
   toolScope?: string;
   // 项目身份根目录:memory/MCP/LSP/skills/settings/审计日志 等子系统都按它定位,启动时定一次,
-  // 不随 worktree 切换而变——即使当前在某个 worktree 里干活,这些子系统仍指向"真正的项目"。
+  // 启动时定一次,会话内不变。
   workspaceRoot: string;
   // 路径解析根目录(文件读写/Bash/verify 等"在哪干活"用它);未设时回退到 workspaceRoot。
-  // 只有 EnterWorktree/ExitWorktree 会改它——两者是分开的概念:workspaceRoot 回答"这是哪个项目",
-  // cwd 回答"现在文件改动落在哪个目录"。别把两者混用,否则会出现"改的文件不在你以为的地方"这种 bug。
   cwd?: string;
-  // 当前通过 EnterWorktree 进入的 worktree(未在 worktree 会话里则为空);ExitWorktree 靠它做
-  // keep/remove 判断,并在退出时把 cwd 恢复到进入前的值。
-  activeWorktree?: {
-    root: string;
-    branch: string;
-    cleanup: () => void;
-    hasChanges: () => boolean;
-    hasUnpushedCommits: () => boolean;
-    previousCwd: string | undefined;
-  };
   // 本会话已读文件的绝对路径集合(写工具据此判断"覆盖/编辑前是否已读");可选。
   readFiles?: Set<string>;
   // P2-23 读时元信息(mtime/size):写前复核,文件自上次读后被外部改动则拒绝(防覆盖并发改动)。
@@ -59,7 +53,7 @@ export interface ToolContext {
   ask?: (question: string) => Promise<string>;
   // 结构化选择(AskUserQuestion 带 options 时用):单选 ↑↓/数字 选 + Enter;多选(multi)用 checkbox(空格/数字切换 + Enter 确认)。
   // 自动附"其他(自己输入)"与"先讨论一下"两项;返回选中项文本(多选逗号分隔)/自填内容/讨论标记。
-  askChoice?: (question: string, options: string[], multi?: boolean) => Promise<string>;
+  askChoice?: (question: string, options: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>;
   // 网络抓取(WebSearch/WebFetch 用);注入,默认全局 fetch。
   fetchImpl?: typeof fetch;
   // WebFetch 智能提取(prompt 参数)用:按 prompt 从抓到的页面原文里提取相关内容;注入,便于测试打桩。
@@ -74,21 +68,16 @@ export interface ToolContext {
       abortController?: AbortController;
       agentId?: string;
     };
-    worktreePath?: string;
     description?: string;
   }) => AsyncGenerator<import("../client/types.js").ChatMessage, void>;
   // 可用 agent 定义(替代旧 agentTypes)
   agentDefinitions?: import("../agent/agent_defs.js").AgentDef[];
-  // 直达人类桌面的即时通知(NotifyUser 用):不经任何代理层排队,当下就弹。
-  notifyUser?: (message: string) => void;
   // 按关键词搜 MCP 工具并激活命中项(ToolSearch 用);激活后从下一次工具调用起才会出现在发给模型的
   // 工具列表里——MCP 工具默认不发,避免连了很多 server 时内置工具集合以外的部分拖累前缀缓存。
   searchTools?: (query: string) => string;
   // lsp 工具用:按文件类型路由到对应 language server(懒启动/复用),未配置对应类型时返回 error。
   lsp?: LspManager;
-  // 为隔离子代理创建 git worktree(改文件并行不冲突);非 git 仓库返回 null。
-  createWorktree?: (id: string) => { root: string; branch: string; cleanup: () => void; hasChanges: () => boolean; hasUnpushedCommits: () => boolean } | null;
-  // 完整任务管理器引用(Agent/Monitor/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent,
+  // 完整任务管理器引用(Agent/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent,
   // 不是并行的第二套系统。
   taskManager?: TaskManager;
   // 前台调用(Bash/Agent)注册表:Ctrl+B 转后台用。同一回合内的工具 handler 共享同一个实例
@@ -102,8 +91,6 @@ export interface ToolContext {
   subagentDepth?: number;
   // 当前会话模型名(Read 读图片时检查是否支持多模态)。
   sessionModel?: string;
-  // 切换会话模式(plan/normal);plan_mode 工具用。省略则不支持模式切换(子代理等场景)。
-  setMode?: (mode: "normal" | "plan") => void;
   // 暂存工具返回的图片数据,由 execute.ts 在构建 ToolMessage 时读取并清空。
   currentImageData?: { base64: string; mediaType: string };
   // 用户主目录(用户级记忆 ~/.dao 的根);默认 os.homedir()。注入便于测试隔离真实主目录。
@@ -146,9 +133,6 @@ export interface Tool {
   // 工具自身的参数级权限自检(参考 tool.checkPermissions):仅能【收紧】——返回 "deny"/"ask"
   // 覆盖更宽的判定(如 exec 检出 download-execute),返回 null = 不干预。规则引擎判 allow 后才咨询它。
   checkPermissions?: (argsJson: string) => "deny" | "ask" | null;
-  // 延迟加载(参考 shouldDefer):true 时初始只发 name+简短描述(不发完整 parameters),
-  // 模型需用 ToolSearch 查询后才返回完整 schema 并激活。减少低频工具的 token 开销。
-  shouldDefer?: boolean;
 }
 
 // 定义单个工具时用,保留 handler 参数的精确类型(z.infer<S>)。
@@ -162,7 +146,6 @@ export interface ToolDefinition<S extends ZodTypeAny> {
   approval: Approval;
   handler: (args: z.infer<S>, ctx: ToolContext) => Promise<string>;
   checkPermissions?: (argsJson: string) => "deny" | "ask" | null;
-  shouldDefer?: boolean;
 }
 
 export function defineTool<S extends ZodTypeAny>(def: ToolDefinition<S>): Tool {

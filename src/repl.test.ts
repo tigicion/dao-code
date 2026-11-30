@@ -27,14 +27,13 @@ describe("runRepl", () => {
     const written: string[] = [];
     await runRepl({
       session: s,
-      readLine: lineFeeder(["hello", "/plan", "/exit"]),
+      readLine: lineFeeder(["hello", "/help", "/exit"]),
       runTurn: async () => { turns.push(s.messages[s.messages.length - 1]!.content as string); },
       compact: async () => {},
       write: (t) => written.push(t),
     });
     expect(turns).toEqual(["hello"]);
-    expect(s.mode).toBe("plan");
-    expect(written.join("")).toContain("plan 模式");
+    expect(written.join("")).toContain("/init");
   });
 
   it("stops at EOF (readLine returns null)", async () => {

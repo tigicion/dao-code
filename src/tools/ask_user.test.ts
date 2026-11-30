@@ -1,66 +1,96 @@
 import { describe, it, expect } from "vitest";
 import { askUserTool } from "./ask_user.js";
+import type { ToolContext } from "./types.js";
+
+type Meta = { header?: string; progress?: string; details?: (string | undefined)[] };
 
 describe("AskUserQuestion tool", () => {
-  it("returns the user's answer via ctx.ask", async () => {
-    const out = await askUserTool.handler(
-      { question: "favorite color?" },
-      { workspaceRoot: "/tmp", ask: async () => "blue" },
-    );
-    expect(out).toBe("blue");
+  it("只接受 questions;旧的简写 question/options 不再通过校验", () => {
+    expect(askUserTool.schema.safeParse({ question: "x?", options: ["a", "b"] }).success).toBe(false);
+    expect(askUserTool.schema.safeParse({ questions: [{ question: "x?" }] }).success).toBe(true);
   });
 
-  it("passes the question to ctx.ask", async () => {
+  it("没有选项的题走 ctx.ask 开放式输入", async () => {
     let asked = "";
-    await askUserTool.handler(
-      { question: "which env?" },
+    const out = await askUserTool.handler(
+      { questions: [{ question: "which env?" }] },
       { workspaceRoot: "/tmp", ask: async (q) => { asked = q; return "prod"; } },
     );
     expect(asked).toBe("which env?");
+    expect(out).toBe("prod");
   });
 
-  it("returns a placeholder when the answer is empty", async () => {
+  it("空回答返回占位", async () => {
     const out = await askUserTool.handler(
-      { question: "x?" },
+      { questions: [{ question: "x?" }] },
       { workspaceRoot: "/tmp", ask: async () => "   " },
     );
     expect(out).toBe("(用户未回答)");
   });
 
-  it("throws when ask is not configured", async () => {
-    await expect(
-      askUserTool.handler({ question: "x?" }, { workspaceRoot: "/tmp" }),
-    ).rejects.toThrow(/ask 未配置/);
+  it("ask 未配置时报错", async () => {
+    await expect(askUserTool.handler({ questions: [{ question: "x?" }] }, { workspaceRoot: "/tmp" })).rejects.toThrow(/ask 未配置/);
   });
 
-  it("routes to ctx.askChoice (↑↓+Enter 选择器) when options are given", async () => {
-    let askedOpts: string[] = [];
+  it("选项只把 label 交给选择器,description 走 meta.details;返回值只含 label", async () => {
+    let gotOpts: string[] = [];
+    let gotMeta: Meta | undefined;
+    const ctx: ToolContext = {
+      workspaceRoot: "/tmp",
+      ask: async () => "不该走到这",
+      askChoice: async (_q, opts, _multi, meta) => { gotOpts = opts; gotMeta = meta; return "OAuth"; },
+    };
     const out = await askUserTool.handler(
-      { question: "选哪个方案?", options: ["方案 A", "方案 B"] },
-      {
-        workspaceRoot: "/tmp",
-        ask: async () => "不该走到这",
-        askChoice: async (_q, opts) => { askedOpts = opts; return "方案 B"; },
-      },
+      { questions: [{ question: "认证方式?", header: "Auth", options: [{ label: "OAuth", description: "第三方授权" }, { label: "API Key" }] }] },
+      ctx,
     );
-    expect(out).toBe("方案 B");
-    expect(askedOpts).toEqual(["方案 A", "方案 B"]);
+    expect(gotOpts).toEqual(["OAuth", "API Key"]);
+    expect(gotMeta?.details).toEqual(["第三方授权", undefined]);
+    expect(out).toBe("OAuth");
   });
 
-  it("falls back to ctx.ask (free text) when askChoice is unavailable", async () => {
+  it("多题时 meta.progress 依次为 1/3、2/3、3/3,header 透传;单题不带进度", async () => {
+    const metas: (Meta | undefined)[] = [];
+    const ctx: ToolContext = {
+      workspaceRoot: "/tmp",
+      ask: async () => "x",
+      askChoice: async (_q, opts, _m, meta) => { metas.push(meta); return opts[0]!; },
+    };
+    const two = [{ label: "a" }, { label: "b" }];
+    await askUserTool.handler(
+      { questions: [{ question: "q1", header: "H1", options: two }, { question: "q2", options: two }, { question: "q3", options: two }] },
+      ctx,
+    );
+    expect(metas.map((m) => m?.progress)).toEqual(["1/3", "2/3", "3/3"]);
+    expect(metas[0]?.header).toBe("H1");
+    metas.length = 0;
+    await askUserTool.handler({ questions: [{ question: "q", options: two }] }, ctx);
+    expect(metas[0]?.progress).toBeUndefined();
+  });
+
+  it("无 askChoice(headless)时带选项的题退回 ctx.ask,问题里列出选项 label", async () => {
+    let asked = "";
     const out = await askUserTool.handler(
-      { question: "选哪个?", options: ["A", "B"] },
-      { workspaceRoot: "/tmp", ask: async () => "我自己写一个" },
+      { questions: [{ question: "选哪个?", options: [{ label: "A", description: "甲" }, { label: "B" }] }] },
+      { workspaceRoot: "/tmp", ask: async (q) => { asked = q; return "我自己写一个"; } },
     );
     expect(out).toBe("我自己写一个");
+    expect(asked).toBe("选哪个?(选项:A / B)");
+  });
+
+  it("multiSelect 透传给选择器", async () => {
+    let multi: boolean | undefined;
+    await askUserTool.handler(
+      { questions: [{ question: "选几个?", options: [{ label: "A" }, { label: "B" }], multiSelect: true }] },
+      { workspaceRoot: "/tmp", ask: async () => "x", askChoice: async (_q, _o, m) => { multi = m; return "A, B"; } },
+    );
+    expect(multi).toBe(true);
   });
 
   it("declares auto approval", () => {
     expect(askUserTool.approval).toBe("auto");
     expect(askUserTool.name).toBe("AskUserQuestion");
   });
-
-  // ---- 多问题模式(questions 数组) ----
 
   it("asks multiple questions sequentially and joins results", async () => {
     const asked: string[] = [];
@@ -97,72 +127,15 @@ describe("AskUserQuestion tool", () => {
         ask: async () => "不该走到这",
         askChoice: async (q) => {
           asked.push(q);
-          // 问题 2 选"先讨论一下"
           return q.includes("语言") ? discussValue : "React";
         },
       },
     );
-    // 问题 1、2 弹出了,问题 3 没弹
     expect(asked).toEqual(["用什么框架?", "用什么语言?"]);
-    // 返回格式:已答带标号、讨论项标注、未问项标注
     expect(out).toBe(
       "[1. 用什么框架?] React\n" +
       "[2. 用什么语言?] ⚠ 用户想先讨论一下,先别急着定方向。\n" +
       "[3. 用什么数据库?] (未问——用户要求先讨论)",
     );
-  });
-
-  it("structured options with description are passed as 'label - description'", async () => {
-    let receivedOpts: string[] = [];
-    await askUserTool.handler(
-      {
-        questions: [
-          {
-            question: "认证方式?",
-            options: [
-              { label: "OAuth", description: "第三方授权" },
-              { label: "API Key", description: "简单直接" },
-            ],
-          },
-        ],
-      },
-      {
-        workspaceRoot: "/tmp",
-        ask: async () => "不该走到这",
-        askChoice: async (_q, opts) => { receivedOpts = opts; return "OAuth"; },
-      },
-    );
-    expect(receivedOpts).toEqual(["OAuth - 第三方授权", "API Key - 简单直接"]);
-  });
-
-  it("throws when both question and questions are provided", async () => {
-    await expect(
-      askUserTool.handler(
-        { question: "a?", questions: [{ question: "b?" }] },
-        { workspaceRoot: "/tmp", ask: async () => "x" },
-      ),
-    ).rejects.toThrow(/二选一/);
-  });
-
-  it("throws when neither question nor questions is provided", async () => {
-    await expect(
-      askUserTool.handler({}, { workspaceRoot: "/tmp", ask: async () => "x" }),
-    ).rejects.toThrow(/必须传/);
-  });
-
-  it("shorthand mode still works (backward compat)", async () => {
-    const out = await askUserTool.handler(
-      { question: "选哪个?", options: ["A", "B"], multiSelect: true },
-      {
-        workspaceRoot: "/tmp",
-        ask: async () => "不该走到这",
-        askChoice: async (_q, opts, multi) => {
-          expect(multi).toBe(true);
-          expect(opts).toEqual(["A", "B"]);
-          return "A";
-        },
-      },
-    );
-    expect(out).toBe("A");
   });
 });

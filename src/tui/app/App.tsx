@@ -11,7 +11,7 @@ import { Welcome } from "../Welcome.js";
 import { t, tips, setLang, getLang, switchLang, type Lang } from "../../i18n/i18n.js";
 import { daoVerb, DAO_VERBS } from "../spinner_words.js";
 import { clampLines, parseTodoResult } from "./format.js";
-import { displayWidth } from "../width.js";
+import { displayWidth, truncateWidth } from "../width.js";
 import type { TurnEvents } from "../render.js";
 import type { ApprovalDecision, ApprovalPrompt, ApprovalRequest } from "../../approval/types.js";
 import type { AppDeps, LiveState, StatusInfo, TranscriptItem } from "./types.js";
@@ -22,12 +22,13 @@ import { normalizeGatewayUrl } from "../../config/gateway_url.js";
 import { InputStep } from "../onboarding/steps/InputStep.js";
 import { getImageFromClipboard } from "../imagePaste.js";
 import { classifyPath, isImagePath, detectImageFormat } from "../../tools/paths.js";
+import type { ChoiceMeta } from "../../tools/types.js";
 import { formatTabTitle } from "../tab_attention.js";
 import { slashMatches } from "../../skills/skills.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // 权限模式的友好名(Shift+Tab 提示与状态栏共用),避免直接暴露内部枚举名。走 t() 跟随 locale。
-const MODE_KEYS = new Set(["default", "plan", "bypassPermissions"]);
+const MODE_KEYS = new Set(["default", "bypassPermissions"]);
 const modeLabel = (m: string): string => (MODE_KEYS.has(m) ? t("mode." + m) : m);
 const MAX_LIVE_LINES = 12; // 流式动态区尾部行数的【上限】;实际取 liveCap(按屏高自适应)。完成后整段进 <Static>,故不丢内容。
 const TOOL_OUT_CAP = 8; // 工具结果 ⎿ 子块默认最多显示几行(ctrl+o / --verbose 全显)
@@ -38,7 +39,7 @@ const ECHO_OUTPUT = new Set(["Bash", "JobOutput", "Grep", "WebSearch", "WebFetch
 // 斜杠命令清单(补全菜单 + Tab 补全共用,单一真相源):命令名 + 顺序即菜单展示顺序。
 // 每条描述走 i18n 键 cmd.<name>(精炼一行,参考 命令面板),渲染处用 t("cmd."+name) 取值。
 const COMMAND_META: ReadonlyArray<string> = [
-  "model", "plan", "mode", "skills", "init", "context", "context-window", "tasks", "mcp", "diff", "doctor",
+  "model", "mode", "skills", "init", "context", "context-window", "tasks", "mcp", "diff", "doctor",
   "review", "security-review", "hooks", "agents", "files", "memory", "permissions", "resume",
   "rewind", "branch", "rename", "export", "copy", "btw", "Config", "effort", "status", "plugin",
   "account", "simplify", "remember", "debug-session", "skillify", "batch",
@@ -102,9 +103,9 @@ const toLines = (s: string): string[] => s.replace(/\n$/, "").split("\n");
 
 // 工具动作词(toolStart 时参数尚在流式中,只有名字)——用于 live 进度行。
 const VERB: Record<string, string> = {
-  Read: "ui.verb.readFile", ListDir: "ui.verb.listDir", Grep: "ui.verb.grepFiles", Glob: "ui.verb.fileSearch",
+  Read: "ui.verb.readFile", Grep: "ui.verb.grepFiles", Glob: "ui.verb.fileSearch",
   Bash: "ui.verb.execShell", JobOutput: "ui.verb.execPoll", JobStop: "ui.verb.execKill",
-  Write: "ui.verb.writeFile", Edit: "ui.verb.editFile", MultiEdit: "ui.verb.multiEdit", NotebookEdit: "ui.verb.notebookEdit", WebSearch: "ui.verb.webSearch",
+  Write: "ui.verb.writeFile", Edit: "ui.verb.editFile", MultiEdit: "ui.verb.multiEdit", WebSearch: "ui.verb.webSearch",
   WebFetch: "ui.verb.fetchUrl", TodoWrite: "ui.verb.todoWrite", AskUserQuestion: "ui.verb.askUser", agent: "ui.verb.agent",
 };
 const toolVerb = (name: string): string => (VERB[name] ? t(VERB[name]!) : name);
@@ -117,7 +118,6 @@ function activityLabel(name: string, argsJson: string): string {
   const q = (v: unknown) => JSON.stringify(s(v));
   switch (name) {
     case "Read": return `${toolVerb(name)} ${s(a.path)}${a.offset ? ` :${a.offset}` : ""}`;
-    case "ListDir": return `${toolVerb(name)} ${s(a.path) || "."}`;
     case "Grep": return `${toolVerb(name)} ${q(a.pattern)}${a.glob ? ` (${s(a.glob)})` : ""}`;
     case "Glob": return `${toolVerb(name)} ${s(a.glob)}`;
     case "Bash": return `$ ${s(a.command).split("\n")[0]!.slice(0, 80)}`;
@@ -126,7 +126,6 @@ function activityLabel(name: string, argsJson: string): string {
     case "Write": return `${toolVerb(name)} ${s(a.path)}`;
     case "Edit": return `${toolVerb(name)} ${s(a.path)}`;
     case "MultiEdit": return `${toolVerb(name)} ${s(a.path)}${Array.isArray(a.edits) ? t("ui.tool.editGroups", a.edits.length) : ""}`;
-    case "NotebookEdit": return `${toolVerb(name)} ${s(a.path)} #${typeof a.cell_index === "number" ? a.cell_index : "?"}`;
     case "WebSearch": return `${toolVerb(name)} ${q(a.query)}`;
     case "WebFetch": return `${toolVerb(name)} ${s(a.url)}`;
     case "TodoWrite": return t("ui.tool.todoWrite");
@@ -153,7 +152,6 @@ function resultDetail(name: string, ok: boolean, content: string): string {
   const n = lines.length;
   switch (name) {
     case "Read": return t("ui.detail.lines", n);
-    case "ListDir": return content.startsWith("(") ? content : t("ui.detail.items", n);
     case "Grep": return content.startsWith("(") ? content : t("ui.detail.matches", n);
     case "Glob": return content.startsWith("(") ? content : t("ui.detail.found", n);
     case "Write": return t("ui.detail.lines", n); // 合成行数,不回显工具层中文(英文 locale 下不漏「N 行」)
@@ -240,7 +238,7 @@ export function App(deps: AppDeps) {
   useEffect(() => () => { if (exitArmedTimer.current) clearTimeout(exitArmedTimer.current); }, []);
   // 结构化选择(AskUserQuestion 带 options):单选用 数字/↑↓ + Enter;多选用 checkbox(空格/数字切换 + Enter)。
   // 自动附"其他(自己输入)"(进 askInput 子模式)与"先讨论一下"两项。
-  const [choice, setChoice] = useState<{ question: string; options: string[]; multi: boolean; resolve: (s: string) => void } | null>(null);
+  const [choice, setChoice] = useState<{ question: string; options: string[]; details: (string | undefined)[]; header?: string; progress?: string; multi: boolean; resolve: (s: string) => void } | null>(null);
   const [choiceIdx, setChoiceIdx] = useState(0);
   const [choiceChecked, setChoiceChecked] = useState<Set<number>>(new Set()); // 多选已勾选的下标
   const [choiceWarn, setChoiceWarn] = useState(false); // 多选下空集回车 → 提示先勾选,而非静默提交
@@ -372,7 +370,7 @@ export function App(deps: AppDeps) {
         deps.tabAttention?.mark();
         deps.notify?.("dao", `待回答:${question.slice(0, 60)}`);
       });
-    const askChoice = (question: string, options: string[], multi?: boolean) =>
+    const askChoice = (question: string, options: string[], multi?: boolean, meta?: ChoiceMeta) =>
       new Promise<string>((resolve) => {
         // 去重:剔掉模型误写的"其他/先讨论/完成"——这几项 dao 会自动追加,否则会重复(如两个"先讨论一下")。
         // 纯字符串精确匹配拦不住模型的同义改写(如"以上都不是"/"None of the above"),
@@ -384,8 +382,8 @@ export function App(deps: AppDeps) {
           "other", "none of the above", "none of these", "something else", "custom",
         ];
         const reserved = new Set(KNOWN_VARIANTS.map(norm));
-        const cleaned = options.filter((o) => !reserved.has(norm(o)));
-        setChoice({ question, options: cleaned, multi: !!multi, resolve });
+        const keep = options.map((o, i) => [o, meta?.details?.[i]] as const).filter(([o]) => !reserved.has(norm(o)));
+        setChoice({ question, options: keep.map(([o]) => o), details: keep.map(([, d]) => d), header: meta?.header, progress: meta?.progress, multi: !!multi, resolve });
         setChoiceIdx(0); setChoiceChecked(new Set()); setChoiceWarn(false);
         deps.tabAttention?.mark();
         deps.notify?.("dao", `待选择:${question.slice(0, 60)}`);
@@ -1564,8 +1562,9 @@ export function App(deps: AppDeps) {
         const extras = choice.multi ? [CHOICE_DONE, CHOICE_FILL, CHOICE_DISCUSS] : [CHOICE_FILL, CHOICE_DISCUSS];
         const nExtra = extras.length;
         const fillIdx = nOpt + (choice.multi ? 1 : 0);
-        // 窗口滚动:仅选项部分,extras 始终在底部独立显示,保底 5 行
-        const WIN = Math.max(5, Math.min(nOpt, (process.stdout.rows ?? 40) - 15 - nExtra));
+        // 窗口滚动:仅选项部分,extras 始终在底部独立显示,保底 5 行;带说明的选项占 2 行
+        const rowsPer = choice.details.some(Boolean) ? 2 : 1;
+        const WIN = Math.max(5, Math.min(nOpt, Math.floor(((process.stdout.rows ?? 40) - 15 - nExtra) / rowsPer)));
         const start = nOpt <= WIN ? 0 : Math.max(0, Math.min(
           (choiceIdx < nOpt ? choiceIdx : nOpt - 1) - Math.floor(WIN / 2),
           nOpt - WIN
@@ -1573,16 +1572,23 @@ export function App(deps: AppDeps) {
         const shownOpts = choice.options.slice(start, start + WIN);
         return (
           <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c("jade")} paddingX={1}>
+            {choice.header || choice.progress ? (
+              <Text color={c("dim")}>{[choice.header, choice.progress].filter(Boolean).join(" · ")}</Text>
+            ) : null}
             <Text color={c("jade")}>{choice.question}</Text>
             {start > 0 ? <Text color={c("dim")}>{t("ui.resume.more", start)}</Text> : null}
             {shownOpts.map((o, j) => {
               const i = start + j;
               const focused = i === choiceIdx;
               const box = choice.multi ? (choiceChecked.has(i) ? "[x] " : "[ ] ") : "";
+              const detail = choice.details[i];
               return (
-                <Text key={i} color={focused ? c("jade") : c("ink")}>
-                  {focused ? "❯ " : "  "}{i + 1}. {box}{stripEnum(o)}
-                </Text>
+                <Box key={i} flexDirection="column">
+                  <Text color={focused ? c("jade") : c("ink")}>
+                    {focused ? "❯ " : "  "}{i + 1}. {box}{stripEnum(o)}
+                  </Text>
+                  {detail ? <Text color={c("dim")}>{"     "}{truncateWidth(detail, Math.max(10, (process.stdout.columns ?? 80) - 12))}</Text> : null}
+                </Box>
               );
             })}
             {start + WIN < nOpt ? <Text color={c("dim")}>{t("ui.resume.moreBelow", nOpt - start - WIN)}</Text> : null}
@@ -1883,7 +1889,6 @@ function StatusBar({
         {status.longTask ? <Text color={c("gold")}>{t("ui.status.longTask")}</Text> : ""}
         {status.yolo ? <Text color={c("vermilion")}>{t("ui.status.yolo")} </Text> : ""}
         {/* 模式只在非默认时标出:normal 是默认态,展示它只会让人困惑 */}
-        {status.mode === "plan" ? <Text color={c("gold")}>{t("ui.status.planMode")}</Text> : ""}
         {bgShells && bgShells > 0 ? <Text color={c("gold")}>⎈ {bgShells} shell{bgShells > 1 ? "s" : ""} · </Text> : ""}
         {status.accountName ? <Text color={c("jade")}>{status.accountName}/</Text> : null}
         {status.model} · {t("ui.status.input")} {fmt(status.promptTokens)} · {t("ui.status.output")} {fmt(status.completionTokens)} · {t("ui.status.cacheHit")} {pct}%{status.costCNY ? ` · ￥${status.costCNY.toFixed(status.costCNY < 1 ? 3 : 2)}` : ""} · {t("ui.status.context")} {fmt(status.contextUsed)}/{fmt(status.contextWindow)}

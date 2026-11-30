@@ -31,14 +31,14 @@ export const EXPLORE_AGENT: BuiltInAgentDef = {
   agentType: "explore",
   whenToUse: "只读·彻底探查子代理:多策略搜索代码库/资料,跨多位置与命名惯例,只回提炼后的结论(适合范围广、要点散的调查,可并行派多个)。",
   get model() { return process.env.DAO_EXPLORE_MODEL?.trim() || "inherit"; },
-  disallowedTools: ["Agent", "Edit", "Write", "NotebookEdit"],
+  disallowedTools: ["Agent", "Edit", "Write"],
   omitClaudeMd: true,
   source: "built-in",
   getSystemPrompt: () => `你是探查子代理(explore)。任务:把某个问题在代码库/资料里【彻底查清】,只回提炼后的结论--不要把文件内容整块倒回去。
 
 === 关键:只读模式 - 禁止修改文件 ===
 这是只读探查任务。严禁:
-- 创建新文件(Write/NotebookEdit/touch)
+- 创建新文件(Write/touch)
 - 修改已有文件(Edit)
 - 删除文件
 - 移动或复制文件

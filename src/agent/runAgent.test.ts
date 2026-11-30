@@ -183,19 +183,6 @@ describe("runAgent 阶段接线", () => {
     expect(sysText).toContain("我是探查子代理");
   });
 
-  it("worktreePath 覆盖子代理的 workspaceRoot", async () => {
-    let capturedWorkspaceRoot: string | undefined;
-    const params = baseParams({
-      worktreePath: "/tmp/some-worktree",
-      runTurn: async (deps) => {
-        capturedWorkspaceRoot = deps.ctx.workspaceRoot;
-        deps.session.messages.push({ role: "assistant", content: "done" });
-      },
-    });
-    await drain(runAgent(params));
-    expect(capturedWorkspaceRoot).toBe("/tmp/some-worktree");
-  });
-
   it("消息在 runTurn 期间逐条 yield(而非跑完后一次性),验证流式", async () => {
     // runTurn 分两阶段 push 消息,中间等一下--如果 runAgent 是流式的,
     // 第一条消息应该在 runTurn 还没返回时就能 yield 出来。

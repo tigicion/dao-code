@@ -126,13 +126,6 @@ describe("dispatchCommand", () => {
     expect(s.model).toBe("deepseek-flash");
   });
 
-  it("/plan toggles mode", () => {
-    const s = sess();
-    dispatchCommand("/plan", s);
-    expect(s.mode).toBe("plan");
-    dispatchCommand("/plan", s);
-    expect(s.mode).toBe("normal");
-  });
 
   it("/clear resets the conversation", () => {
     const s = sess();
@@ -212,5 +205,11 @@ describe("dispatchCommand", () => {
     // 冒号、下划线、连字符是合法命令名字符
     const r = dispatchCommand("/wat", sess());
     expect(r.handled).toBe(true);
+  });
+
+  it("/help 里 /batch 不再提 worktree", () => {
+    const out = dispatchCommand("/help", sess()).output ?? "";
+    expect(out).toContain("/batch");
+    expect(out).not.toContain("worktree");
   });
 });

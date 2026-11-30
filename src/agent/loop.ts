@@ -15,11 +15,10 @@ import type { ApprovalGate } from "../approval/types.js";
 import type { CacheAuditSink, CacheAuditInput } from "../session/cache_audit.js";
 import type { Session } from "../session/session.js";
 import { getLang } from "../i18n/i18n.js";
-import { apiToolsForMode } from "../tools/tools_for_mode.js";
 import { consumeStream, plainEvents, type TurnEvents } from "../tui/render.js";
 import { isContextLengthError, isRateLimitError, isTransientError } from "../client/client.js";
 
-type ApiTools = ReturnType<typeof apiToolsForMode>;
+type ApiTools = ReturnType<import("../tools/registry.js").ToolRegistry["visibleApiTools"]>;
 
 // 主模型持续不可用(过载/超时/网络,原地重试一次仍失败)的哨兵:runTurnInner 捕获后以 failed 收尾,
 // 与"真正的请求错误"区分开(后者原样上抛)。
@@ -264,21 +263,14 @@ async function recoverEmpty(tc: TurnCtx, tools: ApiTools, turn: number, first: R
 
 // ───────────────────────── 工具执行 ─────────────────────────
 
-// plan 模式下不在本轮工具表里的调用直接拒绝(不派发、不审批);其它照常执行。结果按调用顺序返回。
-async function runTools(tc: TurnCtx, calls: ToolCall[], tools: ApiTools): Promise<ToolMessage[]> {
-  const { deps, session, events } = tc;
-  const allowed = session.mode === "plan" ? new Set(tools.map((t) => t.function.name)) : undefined;
-  const runnable = allowed ? calls.filter((c) => allowed.has(c.function.name)) : calls;
-  for (const c of calls) if (!runnable.includes(c)) events.notice(`\n[plan 模式:拒绝 ${c.function.name}]\n`);
-  const ran = runnable.length ? await deps.executeToolCalls(runnable, deps.registry, deps.ctx, deps.gate) : [];
+// 执行本轮工具调用,结果按调用顺序返回。
+async function runTools(tc: TurnCtx, calls: ToolCall[]): Promise<ToolMessage[]> {
+  const { deps, events } = tc;
+  const ran = await deps.executeToolCalls(calls, deps.registry, deps.ctx, deps.gate);
   const byId = new Map(ran.map((m) => [m.tool_call_id, m]));
   const results: ToolMessage[] = [];
   for (const c of calls) {
-    const m = byId.get(c.id) ?? (runnable.includes(c) ? undefined : {
-      role: "tool" as const,
-      tool_call_id: c.id,
-      content: `工具 ${c.function.name} 在 plan 模式下不可用(只读+提方案)。方案设计好后用 ExitPlanMode 退出规划模式再改。`,
-    });
+    const m = byId.get(c.id);
     if (!m) continue;
     events.toolResult(c, m);
     results.push(m);
@@ -295,7 +287,7 @@ async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[]
     .map((m) => ({ type: "image_url" as const, image_url: { url: `data:${m.imageData!.mediaType};base64,${m.imageData!.base64}` } }));
   if (images.length) out.push({ role: "user", content: [...images, { type: "text", text: "[以上图片由 Read 工具读取,请基于图片内容回答用户的问题]" }] });
 
-  const wrote = calls.some((c) => ["Write", "Edit", "NotebookEdit"].includes(c.function.name));
+  const wrote = calls.some((c) => ["Write", "Edit"].includes(c.function.name));
   if (deps.diagnose && wrote && !signal?.aborted) {
     const d = await deps.diagnose();
     if (d) {
@@ -334,7 +326,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   const events = deps.events ?? plainEvents(deps.write);
   const tc: TurnCtx = { deps, session, events, signal, effort: deps.reasoningEffort ?? process.env.DAO_REASONING_EFFORT ?? "max" };
   const interrupted: TurnOutcome = { kind: "interrupted", reason: "user" };
-  // 原地更新长期持有的 ctx(工具会对它赋值,如 EnterWorktree 改 cwd);signal 每回合按当前值覆盖。
+  // 原地更新长期持有的 ctx(工具可能对它赋值);signal 每回合按当前值覆盖。
   deps.ctx.sessionModel = session.model;
   if (signal) deps.ctx.signal = signal;
   else delete deps.ctx.signal;
@@ -362,7 +354,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
     if (signal?.aborted) return interrupted;
 
     // 请求模型(空响应则恢复)。
-    const tools = apiToolsForMode(deps.registry, session.mode, getLang());
+    const tools = deps.registry.visibleApiTools(getLang());
     let assistant: AssistantMessage;
     try {
       const reply = await request(tc, tools, t);
@@ -405,7 +397,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       return interrupted;
     }
 
-    const results = await runTools(tc, calls, tools);
+    const results = await runTools(tc, calls);
     session.messages.push(...results);
     session.messages.push(...await afterTools(tc, calls, results));
     await deps.onCheckpoint?.();

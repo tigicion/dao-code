@@ -18,7 +18,6 @@ export function describeCall(name: string, argsJson: string): string {
     case "Bash": return `$ ${s(a.command) || name}`;
     case "Write": return en ? `Write ${s(a.path)}` : `写入 ${s(a.path)}`;
     case "Edit": return en ? `Edit ${s(a.path)}` : `编辑 ${s(a.path)}`;
-    case "NotebookEdit": return en ? `Edit notebook ${s(a.path)}` : `编辑笔记本 ${s(a.path)}`;
     case "WebFetch": return en ? `Fetch ${s(a.url)}` : `抓取 ${s(a.url)}`;
     case "WebSearch": return en ? `Search ${s(a.query)}` : `搜索 ${s(a.query)}`;
     default: {
@@ -28,9 +27,9 @@ export function describeCall(name: string, argsJson: string): string {
   }
 }
 
-// 并发安全(参考 的 isConcurrencySafe):只读/网络/plan 类不改工作区文件、无副作用顺序问题 → 可并行;
+// 并发安全(参考 的 isConcurrencySafe):只读/网络类不改工作区文件、无副作用顺序问题 → 可并行;
 // write/exec 改文件或有外部副作用 → 作"屏障":独占执行,不与任何工具并发(防 race / 不确定状态)。
-const SAFE_CAPS = new Set<Capability>(["read", "network", "plan"]);
+const SAFE_CAPS = new Set<Capability>(["read", "network"]);
 const MAX_CONCURRENCY = 8; // 安全工具批的并发上限,避免一口气打满 fd / 连接
 
 // 工具结果是否表示失败(非零退出/超时/中断/Error)——用于错误级联、审计 ok 判定、反思层失败信号。
@@ -106,7 +105,7 @@ const rejectMsg = (tc: ToolCall, content: string): ToolMessage => ({
 
 // 权限感知 + 并发安全地执行一批 tool_call:
 // - 裁决:allow 待运行 / deny 直接拦截回灌 / ask 合并审批后定夺
-// - 执行:安全工具(read/network/plan)成批并行(限 MAX_CONCURRENCY);write/exec 作屏障独占运行
+// - 执行:安全工具(read/network)成批并行(限 MAX_CONCURRENCY);write/exec 作屏障独占运行
 // - 结果按原顺序返回
 export async function executeToolCalls(
   toolCalls: ToolCall[],

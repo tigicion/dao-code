@@ -1,5 +1,4 @@
 import type { ChatMessage, ContentPart, Usage } from "../client/types.js";
-import type { Mode } from "../tools/tools_for_mode.js";
 import { estimateCostByModel, formatCNY } from "./cost.js";
 
 export interface UsageTotals {
@@ -12,7 +11,6 @@ export interface UsageTotals {
 export class Session {
   messages: ChatMessage[];
   model: string;
-  mode: Mode = "normal";
   // 本会话累计 token 用量(含 cache 命中/未命中),供 /cost 与退出摘要算命中率。
   readonly usage: UsageTotals = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
   // B-2 按模型分桶用量(主模型 + flash 子任务分开),供更准的￥计费。
@@ -130,8 +128,4 @@ export class Session {
     this.model = model;
   }
 
-  toggleMode(): Mode {
-    this.mode = this.mode === "normal" ? "plan" : "normal";
-    return this.mode;
-  }
 }

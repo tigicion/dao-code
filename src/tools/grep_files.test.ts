@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { grepFilesTool } from "./grep_files.js";
+import { ToolRegistry } from "./registry.js";
 
 let root: string;
 function ctx() {
@@ -55,14 +56,6 @@ describe("Grep tool", () => {
     expect(grepFilesTool.name).toBe("Grep");
   });
 
-  it("context lines: before/after show surrounding lines with markers", async () => {
-    await fs.writeFile(path.join(root, "ctx.ts"), "line0\nline1\nfoo\nline3\nline4\n", "utf8");
-    const out = await grepFilesTool.handler({ pattern: "foo", before: 1, after: 1 }, ctx());
-    expect(out).toContain("ctx.ts:2:- line1");
-    expect(out).toContain("ctx.ts:3:> foo");
-    expect(out).toContain("ctx.ts:4:- line3");
-  });
-
   it("context param acts as both before and after", async () => {
     await fs.writeFile(path.join(root, "ctx2.ts"), "a\nb\nfoo\nc\nd\n", "utf8");
     const out = await grepFilesTool.handler({ pattern: "foo", context: 1 }, ctx());
@@ -80,35 +73,6 @@ describe("Grep tool", () => {
     const lines = out.split("\n").filter((l) => l.includes("multi.ts:") && !l.includes("截断"));
     expect(lines.length).toBe(2);
     expect(out).toContain("截断");
-  });
-
-  it("offset skips first N matches", async () => {
-    await fs.writeFile(path.join(root, "skip.ts"), "foo\nfoo\nfoo\n", "utf8");
-    await fs.unlink(path.join(root, "a.ts"));
-    await fs.unlink(path.join(root, "b.md"));
-    const out = await grepFilesTool.handler({ pattern: "foo", offset: 1 }, ctx());
-    const lines = out.split("\n").filter((l) => l.includes("skip.ts:") && !l.includes("跳过"));
-    expect(lines.length).toBe(2);
-    expect(out).toContain("跳过前 1 条");
-  });
-
-  it("type filters by file extension", async () => {
-    const out = await grepFilesTool.handler({ pattern: "foo", type: "ts" }, ctx());
-    expect(out).toContain("a.ts");
-    expect(out).not.toContain("b.md");
-  });
-
-  it("multiline matches single-line patterns too", async () => {
-    await fs.writeFile(path.join(root, "ml.ts"), "const x = {\n  val: 42,\n};\n", "utf8");
-    const out = await grepFilesTool.handler({ pattern: "val:\\s*42", multiline: true }, ctx());
-    expect(out).toContain("ml.ts:2:");
-  });
-
-  it("multiline matches cross-line patterns", async () => {
-    await fs.writeFile(path.join(root, "ml2.rs"), "struct Foo {\n    field: u32,\n}\n", "utf8");
-    // struct 后面有 Foo,需匹配跨行到 field
-    const out = await grepFilesTool.handler({ pattern: "struct Foo \\{[\\s\\S]*?field", multiline: true }, ctx());
-    expect(out).toContain("ml2.rs:1:");
   });
 
   it("超长行截断时显式标注字符数,不静默切断", async () => {
@@ -146,12 +110,21 @@ describe("Grep tool", () => {
     expect(out).toContain("hf_abcdefghijklmnopqrstuvwxyz123456");
   });
 
-  it("match_context 在 only_matching 基础上显示匹配前后 N 个字符", async () => {
-    await fs.writeFile(path.join(root, "mc.ts"), "prefix_here foo_needle suffix_here\n", "utf8");
-    const out = await grepFilesTool.handler(
-      { pattern: "foo_needle", glob: "mc.ts", only_matching: true, match_context: 7 },
-      ctx(),
-    );
-    expect(out).toContain("_here <<foo_needle>> suffi");
+  it("参数只保留常用的:去掉 before/after/offset/multiline/type/match_context", () => {
+    const keys = Object.keys((grepFilesTool.schema as unknown as { shape: object }).shape).sort();
+    expect(keys).toEqual(["context", "glob", "head_limit", "ignore_case", "mode", "only_matching", "path", "pattern"]);
+  });
+
+  it("传已删除的参数(如 multiline/offset)明确报错,不静默忽略", async () => {
+    const r = new ToolRegistry();
+    r.register(grepFilesTool);
+    await expect(r.dispatch("Grep", JSON.stringify({ pattern: "foo", multiline: true }), ctx())).rejects.toThrow(/不接受参数 \[multiline\]/);
+    await expect(r.dispatch("Grep", JSON.stringify({ pattern: "foo", offset: 200 }), ctx())).rejects.toThrow(/不接受参数 \[offset\]/);
+  });
+
+  it("结果被截断时提示如何拿到更多", async () => {
+    await fs.writeFile(path.join(root, "many.ts"), "foo\n".repeat(5), "utf8");
+    const out = await grepFilesTool.handler({ pattern: "foo", head_limit: 2 }, ctx());
+    expect(out).toMatch(/缩小 path\/glob 或调大 head_limit/);
   });
 });

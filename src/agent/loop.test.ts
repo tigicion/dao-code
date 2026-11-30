@@ -711,31 +711,6 @@ describe("runTurn", () => {
 
 
 
-  it("omits write/exec tools in plan mode", async () => {
-    const r = new ToolRegistry();
-    r.register(defineTool({ name: "Read", description: "", capability: "read", approval: "auto", schema: z.object({}), handler: async () => "" }));
-    r.register(defineTool({ name: "Write", description: "", capability: "write", approval: "required", schema: z.object({}), handler: async () => "" }));
-    const s = new Session("SYS", "m");
-    s.addUser("plan something");
-    s.toggleMode();
-    let sentTools: string[] | undefined;
-    await runTurn({
-      session: s,
-      config,
-      registry: r,
-      ctx,
-      gate: stubGate,
-      streamChat: ((opts: StreamChatOptions) => {
-        sentTools = opts.tools?.map((t) => t.function.name);
-        return turn([{ kind: "content", text: "ok" }], { role: "assistant", content: "ok" })();
-      }) as any,
-      executeToolCalls: async () => [],
-      write: () => {},
-    });
-    expect(sentTools).toEqual(["Read"]);
-  });
-
-
   it("forwards the signal to streamChat", async () => {
     const s = new Session("SYS", "m");
     s.addUser("hi");
@@ -843,33 +818,6 @@ describe("runTurn", () => {
     expect(called).toBe(0);
   });
 
-  it("blocks write/exec tool calls at execution in plan mode (does not dispatch them)", async () => {
-    const r = new ToolRegistry();
-    r.register(defineTool({ name: "Read", description: "", capability: "read", approval: "auto", schema: z.object({}), handler: async () => "" }));
-    r.register(defineTool({ name: "Write", description: "", capability: "write", approval: "required", schema: z.object({}), handler: async () => "" }));
-    const s = new Session("SYS", "m");
-    s.addUser("create a file");
-    s.toggleMode(); // → plan
-    let executedCalls = 0;
-    const calls = scripted([
-      turn([], { role: "assistant", content: null, tool_calls: [{ id: "w0", type: "function", function: { name: "Write", arguments: "{}" } }] }),
-      turn([{ kind: "content", text: "can't in plan" }], { role: "assistant", content: "can't in plan" }),
-    ]);
-    await runTurn({
-      session: s,
-      config,
-      registry: r,
-      ctx,
-      gate: stubGate,
-      streamChat: () => calls(),
-      executeToolCalls: (async (cs: any) => { executedCalls += cs.length; return cs.map((c: any) => ({ role: "tool", tool_call_id: c.id, content: "RAN" })); }) as any,
-      write: () => {},
-    });
-    expect(executedCalls).toBe(0); // Write never dispatched in plan
-    const toolMsg = s.messages.find((m) => m.role === "tool");
-    expect(toolMsg?.content).toContain("不可用");
-  });
-
   it("runTurn records a cache-audit event via the injected sink", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "loop-ca-"));
     const sink = createCacheAuditSink(dir, {});
@@ -895,11 +843,11 @@ describe("runTurn", () => {
     expect(JSON.parse(lines[0]!).agent).toBe("main");
   });
 
-  it("工具通过赋值写入 ctx 的字段(如 EnterWorktree 的 cwd/activeWorktree)在下一次 runTurn(下一个用户轮次)里仍然可见", async () => {
-    // 真实撞见:EnterWorktree/ExitWorktree 用 ctx.cwd = ...、ctx.activeWorktree = ... 这种赋值方式写状态。
+  it("工具通过赋值写入 ctx 的字段(如 cwd)在下一次 runTurn(下一个用户轮次)里仍然可见", async () => {
+    // 真实撞见:工具用 ctx.cwd = ... 这种赋值方式写状态。
     // runTurn 内部曾经用 `{ ...deps.ctx, ... }` 重新 spread 出一份 toolCtx,赋值只改到这份临时副本,
     // 写不回调用方长期持有的 ctx——用户发下一条消息、index.ts 再次调用 runTurn 时,又会从没被
-    // 污染过的原始 ctx 重新 spread 一份,之前设的 cwd/activeWorktree 就悄悄消失了。
+    // 污染过的原始 ctx 重新 spread 一份,之前设的 cwd 就悄悄消失了。
     const r = new ToolRegistry();
     r.register(defineTool({
       name: "SetCwd",
@@ -907,11 +855,11 @@ describe("runTurn", () => {
       capability: "write",
       approval: "auto",
       schema: z.object({}),
-      handler: async (_args, toolCtx) => { toolCtx.cwd = "/repo/.dao/worktrees/x"; toolCtx.activeWorktree = { root: "/repo/.dao/worktrees/x" } as any; return "entered"; },
+      handler: async (_args, toolCtx) => { toolCtx.cwd = "/repo/sub"; return "entered"; },
     }));
     const baseCtx: any = { workspaceRoot: "/repo" };
     const s = new Session("SYS", "deepseek-v4-pro");
-    s.addUser("开个 worktree");
+    s.addUser("切目录");
 
     await runTurn({
       session: s, config, registry: r, ctx: baseCtx, gate: stubGate,
@@ -928,8 +876,7 @@ describe("runTurn", () => {
         })),
       write: () => {},
     });
-    expect(baseCtx.cwd).toBe("/repo/.dao/worktrees/x");
-    expect(baseCtx.activeWorktree).toBeDefined();
+    expect(baseCtx.cwd).toBe("/repo/sub");
 
     // 第二个用户轮次(新的一次 runTurn,和 index.ts 里 REPL 每条消息都重新调用 runTurn 的方式一致)。
     s.addUser("继续");
@@ -939,9 +886,8 @@ describe("runTurn", () => {
       executeToolCalls: async () => [],
       write: () => {},
     });
-    // 断言:上一轮设置的 worktree 状态在这一轮开始时依然存在(不会悄悄回退到主工作树)。
-    expect(baseCtx.cwd).toBe("/repo/.dao/worktrees/x");
-    expect(baseCtx.activeWorktree).toBeDefined();
+    // 断言:上一轮设置的 cwd 在这一轮开始时依然存在。
+    expect(baseCtx.cwd).toBe("/repo/sub");
   });
 
 });

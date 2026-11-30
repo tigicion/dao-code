@@ -32,8 +32,6 @@ export interface RunAgentParams {
   };
   /** 预组装工具池 */
   availableTools?: ToolRegistry;
-  /** worktree 隔离路径 */
-  worktreePath?: string;
   /** 任务描述(持久化用) */
   description?: string;
   /** 项目指令原文(CLAUDE.md/DAO.md/AGENTS.md + 用户级),不是主代理的整份系统提示词;
@@ -105,7 +103,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     toolUseContext,
     override,
     availableTools,
-    worktreePath,
     description,
     onQueryProgress,
     projectInstructions,
@@ -128,11 +125,11 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   // 工具解析:父工具池 - 全局禁用 - agent 定义的白/黑名单
   const resolvedTools: ToolRegistry = resolveAgentTools(agentDef, availableTools ?? new ToolRegistry()).resolvedTools;
 
-  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo)。worktree 子代理以 worktree 为工作区边界。
+  // 权限:子代理沿用父级权限模式(不能借 agentDef 自行升级到 yolo)。
   const parentGate = gate as unknown as PermissionGate | undefined;
   let agentGate = gate;
   if (parentGate instanceof PermissionGate) {
-    agentGate = parentGate.withOverride(parentGate.getMode(), worktreePath);
+    agentGate = parentGate.withOverride(parentGate.getMode());
   }
 
   // abort 控制器:后台任务由 taskManager.registerAsyncAgent 发放(JobStop/cancel 经它中止),不链父信号——
@@ -162,7 +159,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   // 环境信息追加(参考 enhanceSystemPromptWithEnvDetails):子代理需要知道 cwd/platform/工具列表,
   // 否则它不知道自己在哪个目录、用什么命令。
   {
-    const cwd = worktreePath ?? toolUseContext.workspaceRoot ?? process.cwd();
+    const cwd = toolUseContext.workspaceRoot ?? process.cwd();
     const toolNames = resolvedTools.toApiTools().map((t) => t.function.name).sort().join(", ");
     agentSystemPrompt +=
       `\n\n# 环境信息\n工作目录: ${cwd}\n平台: ${process.platform} ${process.arch}\n可用工具: ${toolNames}` +
@@ -186,10 +183,10 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   let wakeQueryLoop: (() => void) | undefined;
   sub.messages = withPushNotifier([...initialMessages], () => wakeQueryLoop?.());
 
-  // 子代理 ToolContext:独立 readFiles/readMeta(不污染父);worktreePath 存在时覆盖工作区根
+  // 子代理 ToolContext:独立 readFiles/readMeta(不污染父)
   const subDepth = (toolUseContext.subagentDepth ?? 0) + 1;
   const durableRunId = toolUseContext.taskManager?.get(agentId)?.runId ?? agentId;
-  const saveAgent = () => toolUseContext.durableStore?.saveAgent({taskId:agentId,runId:durableRunId,messages:sub.messages,metadata:{agentType:agentDef.agentType,description,worktreePath,model:resolvedModel}});
+  const saveAgent = () => toolUseContext.durableStore?.saveAgent({taskId:agentId,runId:durableRunId,messages:sub.messages,metadata:{agentType:agentDef.agentType,description,model:resolvedModel}});
   saveAgent();
   const subCtx: ToolContext = {
     ...toolUseContext,
@@ -199,7 +196,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     readMeta: new Map<string, { mtime: number; size: number }>(),
     pendingUnverifiedWrites: new Set<string>(),
     sessionModel: resolvedModel,
-    ...(worktreePath ? { workspaceRoot: worktreePath } : {}),
     signal: agentAbortController.signal,
   };
 

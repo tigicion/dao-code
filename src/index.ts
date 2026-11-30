@@ -29,10 +29,8 @@ import { initObs, wrapStreamChat, wrapRunTurn, wrapToolExec, flushObs, setObsSes
 import { applyDotenv } from "./config/env_file.js";
 import { ToolRegistry } from "./tools/registry.js";
 import { readFileTool } from "./tools/read_file.js";
-import { listDirTool } from "./tools/list_dir.js";
 import { writeFileTool } from "./tools/write_file.js";
 import { editFileTool } from "./tools/edit_file.js";
-import { notebookEditTool } from "./tools/notebook_edit.js";
 import { installSkills } from "./skills/install.js";
 import { scheduleAdd, scheduleList, scheduleRemove } from "./schedule.js";
 import { scheduleTool } from "./tools/schedule_tool.js";
@@ -56,7 +54,6 @@ import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "./agent/bundled_agents.js";
 import { formatAgentLine } from "./agent/agent_prompt.js";
-import { createWorktree } from "./agent/worktree.js";
 import { runDiagnosticsCmd, detectDiagnosticsCmd } from "./tools/diagnostics.js";
 import { shouldTrustProject, addTrusted } from "./config/trust.js";
 import { maybeCleanup } from "./agent/cleanup.js";
@@ -68,15 +65,7 @@ import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, user
 import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
-import { notifyUserTool } from "./tools/notify_user.js";
-import { toolSearchTool } from "./tools/tool_search.js";
-import { monitorTool } from "./tools/monitor.js";
-import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
-import { enterWorktreeTool } from "./tools/enter_worktree.js";
-import { exitWorktreeTool } from "./tools/exit_worktree.js";
-import { configTool } from "./tools/config.js";
-import { sendMessageTool } from "./tools/send_message.js";
-import { cronCreateTool, cronDeleteTool, cronListTool } from "./tools/cron_tools.js";
+import { toolSearchTool, shouldRegisterToolSearch, ensureToolSearch } from "./tools/tool_search.js";
 import { loadHooks, runHooks } from "./hooks/hooks.js";
 import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
 import { loadLspConfig } from "./lsp/config.js";
@@ -115,7 +104,7 @@ import { VERSION } from "./version.js";
 import { createCompactor, compactThreshold, estimateTokens, type CompactReason } from "./agent/compact.js";
 import { todoStore, formatTodos } from "./tools/todo_store.js";
 import type { ChatMessage } from "./client/types.js";
-import type { ToolContext } from "./tools/types.js";
+import type { ToolContext, ChoiceMeta } from "./tools/types.js";
 import type { TranscriptItem } from "./tui/app/types.js";
 
 // 续跑时,把历史消息重建成可见的 transcript(只回放 user/assistant 文本;工具细节在日志里)。
@@ -603,19 +592,13 @@ async function main() {
 
   const registry = new ToolRegistry();
   for (const t of [
-    readFileTool, listDirTool, writeFileTool, editFileTool, notebookEditTool,
+    readFileTool, writeFileTool, editFileTool,
     execShellTool, jobOutputTool, jobStopTool,
     grepFilesTool, fileSearchTool, askUserTool,
     // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
     todoWriteTool, skillTool, agentTool, scheduleTool,
-    notifyUserTool,
-    enterPlanModeTool, exitPlanModeTool,
-    enterWorktreeTool, exitWorktreeTool,
-    monitorTool,
-    configTool, sendMessageTool,
-    cronCreateTool, cronDeleteTool, cronListTool,
   ]) {
     registry.register(t);
   }
@@ -641,17 +624,8 @@ async function main() {
   // 由 runTurn 在工具轮边界(loop.ts 的 drainMcpNotices)统一消费,保证时机安全。
   const mcpChangeQueue: string[] = [];
   mcp.onServerChange = (notice) => mcpChangeQueue.push(notice);
-  // MCP 工具默认隐藏(见 registry.isMcpVisible)。ToolSearch 无条件注册——它不只是发现 MCP 工具的
-  // 入口,也是激活上面 22 个内置 shouldDefer 工具(TaskOutput/TaskCreate/Monitor 等)的唯一入口,
-  // 这些内置工具跟连不连 MCP 无关、任何模式下都无条件注册。此前按"连了 MCP 才注册 ToolSearch"
-  // 门这个条件,导致 --eval/--no-mcp 场景下(评测环境从不连 MCP)这些内置工具永久不可达——而
-  // system_prompt.ts 明确写着"调用前必须先用 ToolSearch 搜该工具名"、Agent 工具描述明确指导
-  // "用 TaskOutput 做 checkpoint 式进度检查",这两条指导在这些场景里根本执行不了(真实撞见:
-  // torch-pipeline-parallelism 复测,模型派了后台 verify 子代理后想用 TaskOutput 查进度,发现
-  // 工具不可见,以为自己没有 ToolSearch,放弃等待提前收尾,子代理真实验证结果永久丢失)。
-  // ToolSearch 本身只读、无副作用,不引入外部状态,无条件注册不违背"--eval 保持纯净"的本意
-  // (那条注释针对的是外部 MCP server 连接,不是内置工具能不能被发现)。
-  registry.register(toolSearchTool);
+  // MCP 工具超出自动激活名额后默认隐藏(见 registry.isMcpVisible),靠 ToolSearch 找;没配 MCP 就不注册它。
+  if (shouldRegisterToolSearch(mcpConfig)) registry.register(toolSearchTool);
 
   // LSP:不接入任何语言的二进制,纯协议客户端;server 命令完全来自用户配置(同 MCP 的配置文件模式)。
   // 没配置任何 server 就不注册 lsp 工具(没意义,只会让模型看见一个必然报错的工具)。
@@ -667,10 +641,8 @@ async function main() {
   if (repoMapTokenBudget() > 0) registry.register(repoMapTool);
 
   const lang = getLang();
-  const toolSummaries = registry
-    .toApiTools(undefined, lang)
-    .map((t) => `- ${t.function.name}:${t.function.description}`)
-    .join("\n");
+  // 系统提示里只列工具名:完整描述和参数已经在每轮的 tools 数组里,再抄一遍是纯重复。
+  const toolSummaries = registry.toApiTools(undefined, lang).map((t) => t.function.name).join(", ");
 
   // ---- 文件记忆(照 Claude Code auto-memory):~/.dao/projects/<git根slug>/memory/ ----
   // 模型在对话里用普通文件工具写记忆与 MEMORY.md 索引;这里只在构建系统提示时读一次索引(会话内字节稳定)。
@@ -801,7 +773,7 @@ async function main() {
   // Ink 交互态注册的审批/提问模态(App 挂载后填入);未填则回退 readline。
   let inkApprovalPrompt: ApprovalPrompt | null = null;
   let inkAsk: ((q: string) => Promise<string>) | null = null;
-  let inkAskChoice: ((q: string, opts: string[], multi?: boolean) => Promise<string>) | null = null;
+  let inkAskChoice: ((q: string, opts: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>) | null = null;
 
   // MCP elicitation → ask 层(运行时 server 中途要结构化输入):无字段=确认;有字段=逐项收字符串,留空即取消。
   mcpElicit = async (message, requestedSchema) => {
@@ -849,7 +821,6 @@ async function main() {
   const getRules = () => loadedPerms;
   // 权限模式只有 default / bypassPermissions(yolo);plan 是会话只读状态,仅用于展示。
   const getMode = (): PermissionMode => (yolo ? "bypassPermissions" : "default");
-  const displayMode = (): string => (session.mode === "plan" ? "plan" : getMode());
 
   const gate: ApprovalGate = new PermissionGate({
     getMode,
@@ -926,10 +897,11 @@ async function main() {
     // 只在真正交互式会话里提供——非交互场景不给这个函数,让 AskUserQuestion 工具退回 ctx.ask()(已有
     // 优雅降级:读到空就回"(用户未回答)"),loop.ts 的异常恢复逻辑也据此正确落到 headless 分支。
     ...(interactiveSession ? {
-      askChoice: async (q: string, opts: string[], multi?: boolean) => {
-        if (inkAskChoice) return inkAskChoice(q, opts, multi);
+      askChoice: async (q: string, opts: string[], multi?: boolean, meta?: ChoiceMeta) => {
+        if (inkAskChoice) return inkAskChoice(q, opts, multi, meta);
         const hint = multi ? "(回逗号分隔的多个序号,或直接作答)" : "(回序号选择,或直接作答)";
-        const question = `${q}\n${opts.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}\n${hint}`;
+        const line = (o: string, i: number) => `  ${i + 1}. ${o}${meta?.details?.[i] ? ` — ${meta.details[i]}` : ""}`;
+        const question = `${q}\n${opts.map(line).join("\n")}\n${hint}`;
         const raw = (await ctx.ask!(question)).trim();
         const pick = (s: string) => { const n = Number(s.trim()); return Number.isInteger(n) && n >= 1 && n <= opts.length ? opts[n - 1]! : null; };
         if (multi && /[,，]/.test(raw)) {
@@ -941,17 +913,7 @@ async function main() {
     } : {}),
     fetchImpl: fetch,
     extractFromPage,
-    notifyUser: (m: string) => notify("dao", m), // NotifyUser 用;主会话与子代理均可(复用现成的桌面通知)
-    setMode: (mode: "normal" | "plan") => {
-      session.mode = mode;
-    },
-    searchTools: (q: string) => {
-      // 先搜延迟加载的内置工具,再搜 MCP 工具;两者结果合并返回
-      const deferredHits = registry.searchAndActivateDeferred(q, lang);
-      const mcpHits = registry.searchAndActivateMcp(q);
-      if (deferredHits.startsWith("没有") && mcpHits.startsWith("没有")) return mcpHits;
-      return [deferredHits, mcpHits].filter((s) => !s.startsWith("没有")).join("\n\n");
-    },
+    searchTools: (q: string) => registry.searchAndActivateMcp(q),
     lsp: lspManager, // lsp 工具用
   };
 
@@ -997,11 +959,10 @@ async function main() {
     if (up.block) return { blocked: true, reason: up.reason };
     return { blocked: false, additionalContext: up.additionalContext.trim() ? up.additionalContext : undefined };
   };
-  ctx.createWorktree = (id: string) => createWorktree(workspaceRoot, id);
 
   // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
   const taskManager = createTaskManager();
-  ctx.taskManager = taskManager; // Agent/Monitor/JobOutput/JobStop 共用同一个实例
+  ctx.taskManager = taskManager; // Agent/JobOutput/JobStop 共用同一个实例
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;
@@ -1015,7 +976,7 @@ async function main() {
     await recoverBackground(store.durable!,backgroundRuntime,taskManager);
     store.bindBackground?.(()=>backgroundRuntime.checkpoint());
     session.messages=repairToolPairs(session.messages,store.durable!);
-    store.saveState({cwd:workspaceRoot,model:session.model,mode:session.mode,title:store.durable?.state()?.title,taskTitle:store.durable?.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
+    store.saveState({cwd:workspaceRoot,model:session.model,title:store.durable?.state()?.title,taskTitle:store.durable?.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
   };
   const recoveryCommand = async (line:string):Promise<string|undefined> => {
     if(!/^\/recovery\b/.test(line))return;
@@ -1023,7 +984,7 @@ async function main() {
     const [,verb,scope,id,...rest]=line.trim().split(/\s+/);
     const recordDecision=(text:string)=>{
       session.messages.push({role:"user",content:`[用户恢复决定] ${text}`});
-      activeStore!.saveState({cwd:workspaceRoot,model:session.model,mode:session.mode,title:store.state()?.title,taskTitle:store.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
+      activeStore!.saveState({cwd:workspaceRoot,model:session.model,title:store.state()?.title,taskTitle:store.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
     };
     if(verb==="resolve") {store.atomic(()=>{store.resolveTool(scope??"",id??"",rest.join(" "));recordDecision(line);});return "已记录核实决定；请发送下一条指令继续。";}
     if(verb==="decide") {
@@ -1217,7 +1178,7 @@ async function main() {
       // eval 只能拿到 stdout 文本,补上后 evals/run.mjs 才能把它跟 pass/fail 一起归档供事后分析。
       const sessionsDir = path.join(workspaceRoot, ".dao", "sessions");
       const previous = continueFlag ? (cliResumeId ? loadState(sessionsDir,cliResumeId) : findResumable(sessionsDir,workspaceRoot)) : null;
-      if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model); session.mode=previous.mode;Object.assign(session.usage,previous.usage); }
+      if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model);Object.assign(session.usage,previous.usage); }
       const store = createSessionStore(sessionsDir,previous?.id,{cwd:workspaceRoot,durable:true});
       await bindStore(store);
       setObsSession(store.id);
@@ -1236,7 +1197,7 @@ async function main() {
       session.messages.push({ role: "system", content: "[headless 提醒] 当前为无人值守模式,不会有用户在终端输入。所有命令必须是非交互式的——用参数或管道传入所需输入(如 7z -p<密码>、echo <密码> | 7z x),不要让命令等待 stdin。交互式命令会永久卡住。" });
       if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
       const argvCheckpoint = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
       activeScheduler.recover();
@@ -1247,7 +1208,7 @@ async function main() {
       await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(CC 对等:一次性运行也触发)
       await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       store.saveState({
-        cwd: workspaceRoot, model: session.model, mode: session.mode,
+        cwd: workspaceRoot, model: session.model,
         messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
       });
       store.markDone();
@@ -1284,7 +1245,6 @@ async function main() {
           session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
           if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
           session.setModel(prev.model);
-          session.mode = prev.mode;
           session.usage.promptTokens += prev.usage.promptTokens;
           session.usage.completionTokens += prev.usage.completionTokens;
           session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
@@ -1324,7 +1284,6 @@ async function main() {
         store.saveState({
           cwd: workspaceRoot,
           model: session.model,
-          mode: session.mode,
           title: sessionTitle,
           taskTitle,
           messages: session.messages,
@@ -1504,6 +1463,7 @@ async function main() {
               const serverName = rest[1]!;
               const cmd = rest[2]!;
               const args = rest.slice(3);
+              ensureToolSearch(registry);
               mcp.addServer(serverName, { command: cmd, args }, mcpConfigFiles).then(() => {}).catch(() => {});
               return { handled: true, output: `正在添加 MCP server「${serverName}」…` };
             }
@@ -1571,7 +1531,7 @@ async function main() {
               `  标题:${title}\n` +
               `  目录:${store.dir}\n` +
               `  工作区:${workspaceRoot}\n` +
-              `  模型:${session.model} · 模式:${session.mode}\n` +
+              `  模型:${session.model} · 权限:${getMode()}\n` +
               `  消息:${session.messages.length} 条\n` +
               `  缓存审计:${cachePath}(/audit cache 查看)` };
           }
@@ -1613,7 +1573,7 @@ async function main() {
             processManager.detach(); taskManager.clearRestored();
             scheduler.reset(); store.close?.(); store=next;
             session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
-            session.setModel(st.model);session.mode=st.mode;Object.assign(session.usage,st.usage);sessionTitle=st.title;
+            session.setModel(st.model);Object.assign(session.usage,st.usage);sessionTitle=st.title;
             taskTitle = st.taskTitle ?? firstUserExcerpt(st.messages);
             await bindStore(store); exitSessionId=store.id;setObsSession(store.id);
             persist();scheduler.recover();
@@ -1628,7 +1588,7 @@ async function main() {
           if (name === "branch") {
             const label = line.trim().split(/\s+/).slice(1).join(" ");
             const b = createSessionStore(sessionsDir); // 新会话 id
-            b.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+            b.saveState({ cwd: workspaceRoot, model: session.model, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
             return { handled: true, output: `已把当前会话快照分支为 ${b.id}${label ? `(${label})` : ""}。\n切到该分支上下文:/resume ${b.id}(当前会话不受影响)` };
           }
           if (name === "rename") {
@@ -1698,7 +1658,7 @@ async function main() {
           if (name === "status") {
             const pct = Math.round((contextTokens() / CONTEXT_WINDOW) * 100);
             const flags = [yolo ? "免审批" : "", longTask ? "长任务" : ""].filter(Boolean).join("/") || "—";
-            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${displayMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
+            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${getMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
           }
           if (name === "plugin") {
             if (installedPlugins.length === 0) return { handled: true, output: "未装插件。装:dao plugin add <git-url|路径>(插件根需 plugin.json + skills/)。" };
@@ -1774,15 +1734,13 @@ async function main() {
               yolo = false;
               return { handled: true, output: "免审批已关闭:恢复默认(工作区内放行,越界/凭据/MCP/灾难命令才问)。" };
             }
-            session.mode = "normal";
             yolo = true;
             return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
           }
           if (name === "mode") {
             const arg = line.trim().split(/\s+/)[1];
-            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "免审批" : "默认"}${session.mode === "plan" ? "(规划只读中)" : ""}。Shift+Tab 在 默认 ↔ 免审批 间切换;也可 /mode <default|yolo>。` };
+            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "免审批" : "默认"}。Shift+Tab 在 默认 ↔ 免审批 间切换;也可 /mode <default|yolo>。` };
             if (arg === "yolo" || arg === "bypass" || arg === "bypassPermissions" || arg === "免审批") {
-              session.mode = "normal";
               yolo = true;
               return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
             }
@@ -1790,7 +1748,7 @@ async function main() {
               yolo = false;
               return { handled: true, output: "权限模式:默认(工作区内放行,越界写入/凭据文件/MCP/灾难命令才问)。" };
             }
-            return { handled: true, output: `未知模式:${arg}(可选 default / yolo;plan 只读规划用 /plan)` };
+            return { handled: true, output: `未知模式:${arg}(可选 default / yolo)` };
           }
           if (name === "goal" || name === "task") { // task 为旧别名
             const arg = line.trim().slice(1).split(/\s+/).slice(1).join(" ").trim();
@@ -1842,8 +1800,7 @@ async function main() {
         getStatus: () => ({
           model: session.model,
           accountName: keySource.startsWith("profile:") ? profilesCfg.activeProfile : keySource ? "CLI" : undefined,
-          mode: session.mode,
-          permMode: displayMode(),
+          permMode: getMode(),
           promptTokens: session.usage.promptTokens,
           completionTokens: session.usage.completionTokens,
           cacheHitRatio: session.cacheHitRatio(),
@@ -1860,7 +1817,6 @@ async function main() {
         cycleMode: () => {
           // Shift+Tab 两档切换:默认 ↔ 免审批(yolo)。
           yolo = !yolo;
-          session.mode = "normal";
           const next: PermissionMode = getMode();
           return next;
         },
@@ -1919,7 +1875,6 @@ async function main() {
           session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
           if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
           session.setModel(prev.model);
-          session.mode = prev.mode;
           session.usage.promptTokens += prev.usage.promptTokens;
           session.usage.completionTokens += prev.usage.completionTokens;
           session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
@@ -1947,7 +1902,7 @@ async function main() {
       // 盲区)不一样,这里连一次完整快照都没有,/resume 也找不到东西续。补上:每个工具轮
       // 落一次盘(同交互态/一次性路径的 onCheckpoint 机制),干净退出前再存一次兜底。
       const persistRepl = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       await injectSessionStart(); // SessionStart 注入(首回合前)
       const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl, notice: write,
         user: async (text) => {
@@ -1978,7 +1933,7 @@ async function main() {
           const next=createSessionStore(sessionsDir,id,{cwd:workspaceRoot,durable:true});
           processManager.detach();taskManager.clearRestored();scheduler.reset();store.close?.();store=next;
           session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
-          session.setModel(st.model);session.mode=st.mode;Object.assign(session.usage,st.usage);
+          session.setModel(st.model);Object.assign(session.usage,st.usage);
           await bindStore(store);exitSessionId=store.id;setObsSession(store.id);persistRepl();scheduler.recover();
           return {handled:true,output:`已恢复会话 ${id}。`};
         }

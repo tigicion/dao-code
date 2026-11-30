@@ -46,6 +46,12 @@ describe("ALL_AGENT_DISALLOWED_TOOLS", () => {
   it("包含 Agent/AskUserQuestion/JobOutput/JobStop(子代理不派子代理、不管理后台任务)", () => {
     for (const name of ["Agent", "AskUserQuestion", "JobOutput", "JobStop"]) expect(ALL_AGENT_DISALLOWED_TOOLS.has(name)).toBe(true);
   });
+  it("只含仍存在的工具名,且禁 Schedule", () => {
+    expect([...ALL_AGENT_DISALLOWED_TOOLS].sort()).toEqual([
+      "Agent", "AskUserQuestion",
+      "JobOutput", "JobStop", "Schedule",
+    ]);
+  });
 });
 
 describe("filterToolsForAgent", () => {
@@ -59,7 +65,7 @@ describe("filterToolsForAgent", () => {
   });
 
   it("保留 MCP/LSP/RepoMap 等能力工具,过滤会话级与交互类工具(子代理一律后台,不再用后台白名单)", () => {
-    const r = mkRegistry(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search", "EnterPlanMode", "EnterWorktree", "CronCreate", "Config", "Monitor", "SendUserMessage", "JobOutput"]);
+    const r = mkRegistry(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search", "JobOutput"]);
     const filtered = filterToolsForAgent({ tools: r, isBuiltIn: false });
     const names = [...filtered["tools" as never] as Map<string, unknown>].map(([, v]) => (v as { name: string }).name);
     expect(names).toEqual(["Read", "Bash", "LSP", "RepoMap", "mcp__github__search"]);

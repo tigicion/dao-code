@@ -2,7 +2,7 @@ import { promises as fs, readFileSync, writeFileSync, mkdirSync } from "node:fs"
 import { dirname as pathDirname } from "node:path";
 
 // 权限模式只有两个:default(工作区内放行、越界/凭据/MCP/硬黑名单才问)与 bypassPermissions(=yolo,
-// 只剩硬黑名单要确认)。plan 只读规划不是权限模式,由 session.mode + 工具过滤保证。
+// 只剩硬黑名单要确认)。
 export type PermissionMode = "default" | "bypassPermissions";
 
 export interface PermissionsConfig {

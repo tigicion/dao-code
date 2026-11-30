@@ -20,7 +20,7 @@ function fixture(calls: ToolCall[]) {
   });
   const session = new Session("SYS", "m"); session.addUser("start");
   const registry = new ToolRegistry();
-  const save = () => store.save({ id: "test", cwd: dir, model: "m", mode: "normal", messages: session.messages,
+  const save = () => store.save({ id: "test", cwd: dir, model: "m", messages: session.messages,
     usage: { ...session.usage }, updatedAt: Date.now(), done: false });
   const deps: TurnDeps = {
     session, registry, ctx: { workspaceRoot: dir, durableStore: store },

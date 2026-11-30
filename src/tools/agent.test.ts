@@ -144,7 +144,7 @@ describe("Agent 工具(一律后台)", () => {
   });
 
   it("declares plan capability and auto approval", () => {
-    expect(agentTool.capability).toBe("plan");
+    expect(agentTool.capability).toBe("read");
     expect(agentTool.approval).toBe("auto");
   });
 });
