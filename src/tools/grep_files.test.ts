@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { grepFilesTool } from "./grep_files.js";
+import { ToolRegistry } from "./registry.js";
 
 let root: string;
 function ctx() {
@@ -112,5 +113,18 @@ describe("Grep tool", () => {
   it("参数只保留常用的:去掉 before/after/offset/multiline/type/match_context", () => {
     const keys = Object.keys((grepFilesTool.schema as unknown as { shape: object }).shape).sort();
     expect(keys).toEqual(["context", "glob", "head_limit", "ignore_case", "mode", "only_matching", "path", "pattern"]);
+  });
+
+  it("传已删除的参数(如 multiline/offset)明确报错,不静默忽略", async () => {
+    const r = new ToolRegistry();
+    r.register(grepFilesTool);
+    await expect(r.dispatch("Grep", JSON.stringify({ pattern: "foo", multiline: true }), ctx())).rejects.toThrow(/不接受参数 \[multiline\]/);
+    await expect(r.dispatch("Grep", JSON.stringify({ pattern: "foo", offset: 200 }), ctx())).rejects.toThrow(/不接受参数 \[offset\]/);
+  });
+
+  it("结果被截断时提示如何拿到更多", async () => {
+    await fs.writeFile(path.join(root, "many.ts"), "foo\n".repeat(5), "utf8");
+    const out = await grepFilesTool.handler({ pattern: "foo", head_limit: 2 }, ctx());
+    expect(out).toMatch(/缩小 path\/glob 或调大 head_limit/);
   });
 });

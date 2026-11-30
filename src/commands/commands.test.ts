@@ -206,4 +206,10 @@ describe("dispatchCommand", () => {
     const r = dispatchCommand("/wat", sess());
     expect(r.handled).toBe(true);
   });
+
+  it("/help 里 /batch 不再提 worktree", () => {
+    const out = dispatchCommand("/help", sess()).output ?? "";
+    expect(out).toContain("/batch");
+    expect(out).not.toContain("worktree");
+  });
 });

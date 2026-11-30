@@ -42,7 +42,7 @@ export const grepFilesTool = defineTool({
     context: z.number().int().min(0).optional().describe("匹配行前后各显示 N 行"),
     head_limit: z.number().int().min(1).optional().describe("最多返回条数,默认 200"),
     only_matching: z.boolean().optional().describe("只返回匹配文本本身(<<...>> 标边界),不受整行截断影响"),
-  }),
+  }).strict(), // 严格:旧参数(multiline/offset/type…)按习惯传进来时报错,而不是被静默丢掉导致结果悄悄出错
   handler: async (args, ctx) => {
     const { abs: root } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path ?? ".");
     let re: RegExp;
@@ -107,6 +107,6 @@ export const grepFilesTool = defineTool({
     if (out.length === 0) {
       return `(无匹配:在 ${args.path ?? "工作区根"} 内搜 /${args.pattern}/${args.glob ? `,glob ${args.glob}` : ""}。若确信存在,放宽 path 或检查 pattern/glob)`;
     }
-    return clampOutput(out.join("\n") + (truncated ? `\n…(已截断,超过 ${maxResults} 条)` : ""));
+    return clampOutput(out.join("\n") + (truncated ? `\n…(已截断,超过 ${maxResults} 条;缩小 path/glob 或调大 head_limit 看其余结果)` : ""));
   },
 });
