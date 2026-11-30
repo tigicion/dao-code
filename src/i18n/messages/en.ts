@@ -53,7 +53,6 @@ export const en: Record<string, string> = {
   "welcome.hint": "Type a message to begin · /help for commands · @ to reference files · Esc to interrupt",
   "welcome.try": "Try · ",
   "mode.default": "Default",
-  "mode.plan": "◇ Plan (read-only)",
   "mode.bypassPermissions": "No approval",
   "ui.hint.running": "Press Enter to add a message to the next model request",
   "ui.hint.ctrlcExit": "Press Ctrl+C again to exit",

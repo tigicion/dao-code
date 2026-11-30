@@ -11,7 +11,7 @@ import { Welcome } from "../Welcome.js";
 import { t, tips, setLang, getLang, switchLang, type Lang } from "../../i18n/i18n.js";
 import { daoVerb, DAO_VERBS } from "../spinner_words.js";
 import { clampLines, parseTodoResult } from "./format.js";
-import { displayWidth } from "../width.js";
+import { displayWidth, truncateWidth } from "../width.js";
 import type { TurnEvents } from "../render.js";
 import type { ApprovalDecision, ApprovalPrompt, ApprovalRequest } from "../../approval/types.js";
 import type { AppDeps, LiveState, StatusInfo, TranscriptItem } from "./types.js";
@@ -1587,7 +1587,7 @@ export function App(deps: AppDeps) {
                   <Text color={focused ? c("jade") : c("ink")}>
                     {focused ? "❯ " : "  "}{i + 1}. {box}{stripEnum(o)}
                   </Text>
-                  {detail ? <Text color={c("dim")}>{"     "}{detail}</Text> : null}
+                  {detail ? <Text color={c("dim")}>{"     "}{truncateWidth(detail, Math.max(10, (process.stdout.columns ?? 80) - 12))}</Text> : null}
                 </Box>
               );
             })}

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { toolSearchTool, shouldRegisterToolSearch } from "./tool_search.js";
+import { toolSearchTool, shouldRegisterToolSearch, ensureToolSearch } from "./tool_search.js";
+import { ToolRegistry } from "./registry.js";
 
 describe("ToolSearch", () => {
   it("调用 ctx.searchTools 并返回结果", async () => {
@@ -23,5 +24,15 @@ describe("shouldRegisterToolSearch", () => {
   });
   it("配了 server 就注册(即使之后连接失败)", () => {
     expect(shouldRegisterToolSearch({ mcpServers: { gh: { command: "x" } } })).toBe(true);
+  });
+});
+
+describe("ensureToolSearch", () => {
+  it("会话中途 /mcp add 时补注册 ToolSearch,已注册则不重复", () => {
+    const r = new ToolRegistry();
+    ensureToolSearch(r);
+    expect(r.get("ToolSearch")).toBe(toolSearchTool);
+    ensureToolSearch(r);
+    expect(r.visibleApiTools().filter((t) => t.function.name === "ToolSearch")).toHaveLength(1);
   });
 });

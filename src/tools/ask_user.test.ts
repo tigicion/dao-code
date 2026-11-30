@@ -68,12 +68,14 @@ describe("AskUserQuestion tool", () => {
     expect(metas[0]?.progress).toBeUndefined();
   });
 
-  it("无 askChoice(headless)时带选项的题退回 ctx.ask", async () => {
+  it("无 askChoice(headless)时带选项的题退回 ctx.ask,问题里列出选项 label", async () => {
+    let asked = "";
     const out = await askUserTool.handler(
       { questions: [{ question: "选哪个?", options: [{ label: "A", description: "甲" }, { label: "B" }] }] },
-      { workspaceRoot: "/tmp", ask: async () => "我自己写一个" },
+      { workspaceRoot: "/tmp", ask: async (q) => { asked = q; return "我自己写一个"; } },
     );
     expect(out).toBe("我自己写一个");
+    expect(asked).toBe("选哪个?(选项:A / B)");
   });
 
   it("multiSelect 透传给选择器", async () => {

@@ -53,7 +53,6 @@ export const zh: Record<string, string> = {
   "welcome.hint": "输入消息开始 · /help 命令 · @ 引用文件 · Esc 打断",
   "welcome.try": "试试 · ",
   "mode.default": "默认",
-  "mode.plan": "◇ 规划(只读)",
   "mode.bypassPermissions": "免审批",
   "ui.hint.running": "运行中可按回车追加消息，模型会在下一次请求时读取",
   "ui.hint.ctrlcExit": "再按一次 Ctrl+C 退出",

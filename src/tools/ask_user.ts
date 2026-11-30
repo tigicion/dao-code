@@ -61,6 +61,6 @@ async function askOne(ctx: ToolContext, q: Question, progress?: string): Promise
       progress,
       details: q.options.map((o) => o.description),
     })
-    : await ctx.ask!(q.question);
+    : await ctx.ask!(q.options ? `${q.question}(选项:${q.options.map((o) => o.label).join(" / ")})` : q.question);
   return raw.trim() || "(用户未回答)";
 }

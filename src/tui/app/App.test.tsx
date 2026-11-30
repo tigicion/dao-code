@@ -754,6 +754,19 @@ describe("App", () => {
     expect(await answer).toBe("OAuth");
   });
 
+  it("选择器:过长的选项说明截成一行并以 … 结尾,不挤掉底部附加项", async () => {
+    let ask: AskChoiceFn | null = null;
+    const { lastFrame } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);
+    await delay();
+    void ask!("选?", ["甲", "乙"], false, { details: ["很长的说明".repeat(60), undefined] });
+    let f = "";
+    for (let i = 0; i < 20 && !(f = lastFrame()!).includes("1. 甲"); i++) await delay(20);
+    const lines = f.split("\n");
+    const row = lines.findIndex((l) => l.includes("1. 甲"));
+    expect(lines[row + 1]).toContain("…");
+    expect(lines[row + 2]).toContain("2. 乙");
+  });
+
   it("选择器:显示 header 与进度", async () => {
     let ask: AskChoiceFn | null = null;
     const { lastFrame } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);

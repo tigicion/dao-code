@@ -20,7 +20,6 @@ import { isContextLengthError, isRateLimitError, isTransientError } from "../cli
 
 type ApiTools = ReturnType<import("../tools/registry.js").ToolRegistry["visibleApiTools"]>;
 
-
 // 主模型持续不可用(过载/超时/网络,原地重试一次仍失败)的哨兵:runTurnInner 捕获后以 failed 收尾,
 // 与"真正的请求错误"区分开(后者原样上抛)。
 class ModelUnavailable extends Error {

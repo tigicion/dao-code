@@ -65,7 +65,7 @@ import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, user
 import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
-import { toolSearchTool, shouldRegisterToolSearch } from "./tools/tool_search.js";
+import { toolSearchTool, shouldRegisterToolSearch, ensureToolSearch } from "./tools/tool_search.js";
 import { loadHooks, runHooks } from "./hooks/hooks.js";
 import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
 import { loadLspConfig } from "./lsp/config.js";
@@ -1208,7 +1208,7 @@ async function main() {
       await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(CC 对等:一次性运行也触发)
       await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       store.saveState({
-        cwd: workspaceRoot, model: session.model, 
+        cwd: workspaceRoot, model: session.model,
         messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
       });
       store.markDone();
@@ -1284,7 +1284,6 @@ async function main() {
         store.saveState({
           cwd: workspaceRoot,
           model: session.model,
-          
           title: sessionTitle,
           taskTitle,
           messages: session.messages,
@@ -1464,6 +1463,7 @@ async function main() {
               const serverName = rest[1]!;
               const cmd = rest[2]!;
               const args = rest.slice(3);
+              ensureToolSearch(registry);
               mcp.addServer(serverName, { command: cmd, args }, mcpConfigFiles).then(() => {}).catch(() => {});
               return { handled: true, output: `正在添加 MCP server「${serverName}」…` };
             }
@@ -1800,7 +1800,6 @@ async function main() {
         getStatus: () => ({
           model: session.model,
           accountName: keySource.startsWith("profile:") ? profilesCfg.activeProfile : keySource ? "CLI" : undefined,
-          
           permMode: getMode(),
           promptTokens: session.usage.promptTokens,
           completionTokens: session.usage.completionTokens,

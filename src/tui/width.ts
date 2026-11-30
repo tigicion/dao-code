@@ -25,3 +25,17 @@ export function padEnd(s: string, width: number): string {
   const w = displayWidth(s);
   return w >= width ? s : s + " ".repeat(width - w);
 }
+
+// 按显示宽度截断到 max 列以内,超出时末尾加 …(… 计 1 列)。
+export function truncateWidth(s: string, max: number): string {
+  if (displayWidth(s) <= max) return s;
+  let out = "";
+  let w = 0;
+  for (const ch of s) {
+    const cw = displayWidth(ch);
+    if (w + cw > max - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return out + "…";
+}

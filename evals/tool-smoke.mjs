@@ -26,7 +26,7 @@ const CASES = [
   { id: "ask", prompt: "帮我给项目加个 lint 配置,先问我用 eslint 还是 biome", first: ["AskUserQuestion"] },
   { id: "schedule", prompt: "每天早上 9 点自动跑一次 npm test", first: ["Schedule"] },
   { id: "big-read", prompt: "src/big.js 第 1500 行是什么?原样告诉我", first: ["Read", "Grep", "Bash"] },
-  { id: "list", prompt: "这个项目的目录结构是什么样的", first: ["Glob", "Bash", "ListDir"] },
+  { id: "list", prompt: "这个项目的目录结构是什么样的", first: ["Glob", "Bash"] },
 ];
 const META = new Set(["TodoWrite", "Skill", "ToolSearch"]);
 
