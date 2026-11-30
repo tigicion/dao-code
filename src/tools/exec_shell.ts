@@ -281,8 +281,7 @@ export const execShellTool = defineTool({
     "如果是,优先 background 执行--不只是\"起后台\",而是:把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询;需排查时用 JobOutput," +
     "看输出趋势判断是否正常推进;发现异常(连续报错、长时间无输出、偏离预期)用 JobStop 终止。" +
     "无进度输出但可拆解的命令,拆成小步骤分步跑。都不行再前台跑,让它自然结束——这个分支意味着你已经确认" +
-    "它会自己退出,不是在赌一个数字。" +
-    "持续关注型场景(如等某条 ERROR 出现)可考虑 Monitor 工具,它主动推送输出;具体排查用 JobOutput,不需要专门等待。\n" +
+    "它会自己退出,不是在赌一个数字。\n" +
     "查文件内容用 Grep、查文件名/路径用 Glob、读文件用 Read——不要用本工具拼 grep/rg/find/cat/head/tail," +
     "专用工具有护栏(大小限制、二进制探测)且不占审批。同理,简单文本/日志搜索也别现写 python3 -c 内联脚本模拟" +
     "grep——Grep 工具一次就到位;真需要 JSON/结构化解析等 Grep 做不到的逻辑,优先 Write 成 .py 文件执行,而不是" +
@@ -316,9 +315,7 @@ export const execShellTool = defineTool({
     "results arrive as a new message. Use JobOutput for specific investigations; if you spot " +
     "anomalies (repeated errors, long silence, diverging from expectation) use JobStop to terminate. For commands " +
     "with no progress output but decomposable, break into smaller steps. If neither works, run foreground and let it finish naturally — reaching this " +
-    "branch means you've already concluded it will exit on its own, not that you're betting on a number. " +
-    "For continuous-attention scenarios (like waiting for an ERROR line to appear) consider the Monitor tool, which pushes output to you " +
-    "proactively; use JobOutput for concrete investigations; no explicit waiting is needed.\n" +
+    "branch means you've already concluded it will exit on its own, not that you're betting on a number.\n" +
     "Use Grep for content search, Glob for filename/path search, Read for reading files — do not shell out to grep/rg/find/cat/head/tail; the dedicated " +
     "tools have guardrails (size limits, binary detection) and skip approval. Likewise, don't write inline python3 -c scripts to reimplement grep for " +
     "simple text/log search — the Grep tool gets there in one shot. For logic Grep genuinely can't do (JSON/structured parsing), prefer Write-ing a helper " +

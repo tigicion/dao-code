@@ -1,4 +1,4 @@
-// 停止一个后台任务:子代理走 taskManager.cancel,后台 shell(含 Monitor)走 processManager.kill(杀整个进程组)。
+// 停止一个后台任务:子代理走 taskManager.cancel,后台 shell 走 processManager.kill(杀整个进程组)。
 // approval=auto:清理的是已经批准过、正在跑的工作。停止不会撤销它已经做过的文件改动。
 import { z } from "zod";
 import { defineTool } from "./types.js";
@@ -8,10 +8,10 @@ import { msg } from "./lang.js";
 export const jobStopTool = defineTool({
   name: "JobStop",
   description:
-    "停止一个后台任务(子代理、Monitor 或 Bash background=true 的进程)。发出的是取消请求,执行器确认退出后状态才变为 canceled;已结束的任务调用无效。" +
+    "停止一个后台任务(子代理或 Bash background=true 的进程)。发出的是取消请求,执行器确认退出后状态才变为 canceled;已结束的任务调用无效。" +
     "只停止它继续运行,不撤销它已做的文件改动。用户说不用跑了、或发现任务跑偏/起错命令时使用,别让它白白占用资源。",
   descriptionEn:
-    "Stop a background job (subagent, Monitor, or Bash background=true process). This sends a cancellation request; the status becomes canceled once the executor confirms exit; no-op for finished jobs. " +
+    "Stop a background job (subagent or Bash background=true process). This sends a cancellation request; the status becomes canceled once the executor confirms exit; no-op for finished jobs. " +
     "It only stops further work and does not undo file changes already made. Use it when the user says to stop, or a job has gone off track or was started with the wrong command.",
   capability: "exec",
   approval: "auto",

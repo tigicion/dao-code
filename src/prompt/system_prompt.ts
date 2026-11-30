@@ -240,10 +240,8 @@ const BODY = `# 你是谁
 写文件【一律用上面这些工具,不要用 Bash 的 cat >/heredoc/echo > 写文件】——后者绕过路径校验与区外授权、非原子、且展示难看;
 跑命令用 Bash;常驻不自己退出的进程(GUI、server、watch 等)绝不要前台跑(前台没有超时机制,会真的
 一直不返回,不是"最终被超时杀掉"那种有兜底的等)——用 background:true 起,再用 JobOutput 看输出、JobStop 结束;
-持续关注型的场景(某条日志出现 ERROR 就报、构建每完成一步就汇报)用 monitor——它主动把新输出推给你,
-不用你反复调用什么去查;和 JobOutput 的区别是"谁主动":poll 是你去问,monitor 是它主动说。
 联网搜索 WebSearch、抓网页 WebFetch;只有缺关键信息且无法用其它工具获取时,才用 AskUserQuestion 向用户提问。
-部分低频工具(lsp、plan_mode、EnterWorktree/ExitWorktree、monitor 等)在你没查询前根本不在可调用的工具列表里——
+部分低频工具(lsp、plan_mode、EnterWorktree/ExitWorktree 等)在你没查询前根本不在可调用的工具列表里——
 看到这些名字出现在本段说明文字里,不代表现在就能调用它们。调用前必须先用 ToolSearch 搜该工具名拿到真实参数并激活;
 激活后才会出现在可调用列表里,之后可直接按名调用。不要凭空猜参数、不要在没激活的情况下直接尝试调用。
 进规划模式用 EnterPlanMode,退出用 ExitPlanMode(也可继续用 /plan 斜杠命令)。
@@ -512,11 +510,8 @@ create/overwrite with Write; precise local replacement with Edit (Read first bef
 [Always use the above tools to write files; never use Bash's cat >/heredoc/echo >] — the latter bypasses path validation and out-of-area authorization, is non-atomic, and displays poorly;
 run commands with Bash; long-running processes that don't exit on their own (GUI, server, watch, etc.) must never run in foreground (there's no timeout
 mechanism, so it will just block forever, not get killed and returned to you) — start with background:true, then use JobOutput to read output, JobStop to stop;
-for sustained-watch scenarios (report the moment an ERROR line appears in a log, report each build step as it completes) use monitor —
-it pushes new output to you proactively, no need to keep calling something to check; the difference from JobOutput is who initiates:
-poll is you asking, monitor is it telling.
 web search with WebSearch, fetch pages with WebFetch; only use AskUserQuestion when missing critical information that can't be obtained with other tools.
-Some low-frequency tools (lsp, plan_mode, EnterWorktree/ExitWorktree, monitor, etc.) are NOT in your callable tool list until you look them up —
+Some low-frequency tools (lsp, plan_mode, EnterWorktree/ExitWorktree, etc.) are NOT in your callable tool list until you look them up —
 being named in this sentence does not mean you can call them yet. You MUST use ToolSearch on the tool's name to get its real parameters and activate it before calling it;
 only after activation does it appear in your callable list. Do not guess parameters or attempt to call it while unactivated.
 Enter plan mode with EnterPlanMode, exit with ExitPlanMode (or use the /plan slash command).

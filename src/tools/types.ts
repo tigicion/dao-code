@@ -86,7 +86,7 @@ export interface ToolContext {
   lsp?: LspManager;
   // 为隔离子代理创建 git worktree(改文件并行不冲突);非 git 仓库返回 null。
   createWorktree?: (id: string) => { root: string; branch: string; cleanup: () => void; hasChanges: () => boolean; hasUnpushedCommits: () => boolean } | null;
-  // 完整任务管理器引用(Agent/Monitor/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent,
+  // 完整任务管理器引用(Agent/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent,
   // 不是并行的第二套系统。
   taskManager?: TaskManager;
   // 前台调用(Bash/Agent)注册表:Ctrl+B 转后台用。同一回合内的工具 handler 共享同一个实例

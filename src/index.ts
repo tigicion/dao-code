@@ -67,7 +67,6 @@ import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
 import { toolSearchTool } from "./tools/tool_search.js";
-import { monitorTool } from "./tools/monitor.js";
 import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
 import { enterWorktreeTool } from "./tools/enter_worktree.js";
 import { exitWorktreeTool } from "./tools/exit_worktree.js";
@@ -606,7 +605,6 @@ async function main() {
     todoWriteTool, skillTool, agentTool, scheduleTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
-    monitorTool,
   ]) {
     registry.register(t);
   }
@@ -991,7 +989,7 @@ async function main() {
 
   // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
   const taskManager = createTaskManager();
-  ctx.taskManager = taskManager; // Agent/Monitor/JobOutput/JobStop 共用同一个实例
+  ctx.taskManager = taskManager; // Agent/JobOutput/JobStop 共用同一个实例
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;

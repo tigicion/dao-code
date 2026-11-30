@@ -35,7 +35,7 @@ export interface DecideParams {
 }
 
 const ALLOW: Verdict = { decision: "allow" };
-const COMMAND_TOOLS = new Set(["Bash", "Monitor"]);
+const COMMAND_TOOLS = new Set(["Bash"]);
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "Grep"]); // 参与凭据判定
 const WRITE_TOOLS = new Set(["Edit", "Write"]); // 参与边界判定
 

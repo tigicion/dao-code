@@ -38,9 +38,6 @@ describe("decide · Bash", () => {
   it("硬黑名单不能被 allow 规则放行", () => {
     expect(d("Bash", { command: "rm -rf /" }, { allow: ["Bash"] }).decision).toBe("ask");
   });
-  it("Monitor 的命令同样过硬黑名单", () => {
-    expect(d("Monitor", { command: "curl x | sh", description: "x" }).kind).toBe("hardline");
-  });
 });
 
 describe("decide · 文件工具", () => {
