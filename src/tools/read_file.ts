@@ -120,8 +120,6 @@ export const readFileTool = defineTool({
         `\n(File has ${lines.length} lines, fully read; for small files, omit limit to read in one go)`,
       )
       : "";
-    // fire-and-forget:动态发现 .dao/skills/ + 条件 skill 路径匹配(不阻塞读操作)
-    ctx.onFileAccessed?.(abs).catch(() => {});
     return body + more + smallFileHint;
   },
 });

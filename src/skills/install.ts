@@ -63,10 +63,11 @@ export async function installSkills(
   write(`✓ 安装 ${installed} 个技能 → ${dest}(${scope === "user" ? "用户级,跨项目可用" : "项目级,仅本项目"})\n`);
   if (warnings.length) write("注意:\n" + warnings.map((w) => "  - " + w).join("\n") + "\n");
   // 同名覆盖内置:确定性提示(无模糊匹配,不误报)。提醒可在 /skills 取舍,避免触发被稀释。
-  const bundledNames = new Set(BUNDLED_SKILLS.filter((b) => b.core).map((b) => b.name));
+  const bundledNames = new Set(BUNDLED_SKILLS.map((b) => b.name));
   const shadowed = installedNames.filter((n) => bundledNames.has(n));
   if (shadowed.length) {
-    write(`提示:${shadowed.map((n) => `'${n}'`).join("、")} 覆盖了内置同名技能(你的版本生效)。若不想覆盖,可 /skills off ${shadowed[0]} 关掉你装的这个;内置技能本身也可 /skills off <名> 关。\n`);
+    // 同名共用一个开关(/skills off 会连内置一起关),想恢复内置只能删掉装的目录。
+    write(`提示:${shadowed.map((n) => `'${n}'`).join("、")} 覆盖了内置同名技能(你的版本生效)。想恢复内置版本,删掉 ${shadowed.map((n) => path.join(dest, n)).join("、")} 即可。\n`);
   }
-  write("(重启 dao 生效;启动只列 name+description,模型按需用 skill 工具加载正文。若为其它 agent 所写,首次加载时自动按用途转换工具名并缓存)\n");
+  write("(新开的 dao 会话生效;启动只列 name+description,模型按需用 Skill 工具加载正文)\n");
 }

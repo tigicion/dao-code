@@ -224,7 +224,7 @@ export const zh: Record<string, string> = {
   "ui.skill.showThird": "仅第三方",
   "ui.skill.empty": "  (无{0}技能 —— 按 t 显示内置)",
   "ui.skill.thirdWord": "第三方",
-  "ui.skill.help1": "↑↓ 移动 · ⏎ 开/关选中 · t 显/隐内置 · Esc 退出(改动重启生效)",
+  "ui.skill.help1": "↑↓ 移动 · ⏎ 开/关选中 · t 显/隐内置 · Esc 退出(改动立即生效)",
   "ui.skill.help2": "批量:按字母=开,按 Shift+字母=关 —— a 全部 · b 内置 · i 已安装",
   "ui.model.none": "当前账户无可选模型。",
   "ui.model.loading": "正在获取模型列表…",

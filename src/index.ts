@@ -64,9 +64,9 @@ import { maybeCheckUpdate } from "./config/update_check.js";
 import { notify } from "./tui/notifier.js";
 import { acquireWakeLock } from "./tui/wakelock.js";
 import { loadCustomCommands, expandCommand, type CustomCommand } from "./commands/custom.js";
-import { loadSkills, findUserInvocableSkill, skillCatalogLines } from "./skills/skills.js";
-import { BUNDLED_SKILLS, toggleBundled } from "./skills/bundled.js";
-import { loadUsage, saveUsage, recordUsage } from "./skills/usage.js";
+import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, userSkillPrompt } from "./skills/skills.js";
+import { BUNDLED_SKILLS } from "./skills/bundled.js";
+import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
 import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
@@ -110,7 +110,6 @@ import { randomMaxim } from "./tui/maxim.js";
 import { runInkApp } from "./tui/app/run.js";
 import { runOnboarding } from "./tui/onboarding/run.js";
 import { walkFiles } from "./tools/walk.js";
-import { globToRegExp } from "./tools/glob.js";
 import type { ApprovalPrompt } from "./approval/types.js";
 import { VERSION } from "./version.js";
 import { compactMessages, estimateTokens } from "./agent/compact.js";
@@ -217,7 +216,7 @@ async function main() {
     return;
   }
   // 操作员命令:dao skill add <git-url|本地路径> [--user|--project]。不连 API,装完即退。
-  if (rawArgs[0] === "Skill" && rawArgs[1] === "add") {
+  if (rawArgs[0] === "skill" && rawArgs[1] === "add") {
     const rest = rawArgs.slice(2);
     const source = rest.find((a) => !a.startsWith("--"));
     const scope: "user" | "project" = rest.includes("--project") ? "project" : "user"; // 默认用户级(技能多为通用)
@@ -664,7 +663,6 @@ async function main() {
 
   // ---- 文件记忆(照 Claude Code auto-memory):~/.dao/projects/<git根slug>/memory/ ----
   // 模型在对话里用普通文件工具写记忆与 MEMORY.md 索引;这里只在构建系统提示时读一次索引(会话内字节稳定)。
-  const today = new Date().toISOString().slice(0, 10);
   const memoryDir = memoryDirFor(workspaceRoot);
   if (!noMemory) ensureMemoryDir(memoryDir);
   const memoryIndex = noMemory ? { text: "", truncated: false } : loadMemoryIndex(memoryDir);
@@ -707,95 +705,35 @@ async function main() {
     ...(await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills"))),
     ...pluginSkills,
   ];
-  const diskNames = new Set(diskSkills.map((s) => s.name));
-  // skill 去重(对齐 CC):物理文件去 realpath(loadSkills 内)、同名按优先级覆盖、插件加命名空间防撞、条件技能按 paths 收窄。
-  //   仍无法自动消的是【不同名的语义重复】(dao debugging vs superpowers Systematic Debugging)——CC 也不自动去,靠策展:
-  //   保留 dao 原生(更贴),冗余的让用户 /skills 关。来源已在 /skills 列表标 [内置/用户/插件]。
-  // 禁用集(~/.dao/skills-disabled.json):被禁用的技能(内置或磁盘)都不注入上下文(省 token),/skills 可开关。
-  const disabledPath = path.join(os.homedir(), ".dao", "skills-disabled.json");
-  const disabledSet = new Set<string>((() => { try { return JSON.parse(readFileSync(disabledPath, "utf8")); } catch { return []; } })());
-  // 内置技能:默认开、描述常驻上下文(可自动触发)。同名磁盘/插件技能覆盖之;也可在 /skills 关。
-  // 只有显式 --no-skills 才清空;--eval 不隐含关闭内置技能(见 noBuiltinSkills 定义处的说明)。
-  const coreBundled = noBuiltinSkills ? [] : BUNDLED_SKILLS
-    .filter((b) => b.core && !diskNames.has(b.name) && !disabledSet.has(b.name))
-    .map((b) => ({ name: b.name, description: b.description, body: b.body, dir: "", slug: b.name, ...(b.modelInvokable === false ? { modelInvokable: false } : {}), ...(b.userInvocable === false ? { userInvocable: false } : {}) } as import("./skills/skills.js").Skill));
+  // 去重:物理文件按 realpath(loadSkills 内)、同名按优先级覆盖、插件加命名空间防撞。
+  // 不同名的语义重复(如 dao debug vs 第三方 systematic-debugging)不自动去,来源在 /skills 列表标出,让用户关。
   const pluginsDir = pluginsRoot();
-  const skillSource = (s: { dir: string }) => (s.dir.startsWith(pluginsDir) ? "插件" : s.dir.startsWith(workspaceRoot) ? "项目" : "用户");
-  const skillTokens = (s: { name: string; description: string }) => Math.max(1, Math.round((s.name.length + s.description.length) / 2));
-  const enabledDisk = diskSkills.filter((s) => !disabledSet.has(s.name));
-  // /skills 选择器后端:列出(内置+磁盘)、单开关、批量(内置/第三方/全部)。写禁用集,重启生效。
-  const persistDisabled = () => { try { writeFileSync(disabledPath, JSON.stringify([...disabledSet])); } catch { /* 落盘失败不致命 */ } };
-  const allBundledNames = BUNDLED_SKILLS.filter((b) => b.core).map((b) => b.name);
-  const invMark = (s: { modelInvokable?: boolean; userInvocable?: boolean }) =>
-    s.modelInvokable === false ? "·仅手动" : s.userInvocable === false ? "·仅自动" : "";
-  const listSkills = () => [
-    ...BUNDLED_SKILLS.filter((b) => b.core).map((b) => ({
-      name: b.name,
-      on: !disabledSet.has(b.name) && !diskNames.has(b.name),
-      source: (diskNames.has(b.name) ? "内置·被覆盖" : "内置") + invMark(b),
-      detail: b.description,
-    })),
-    ...diskSkills.map((s) => ({ name: s.name, on: !disabledSet.has(s.name), source: skillSource(s) + invMark(s), detail: s.description })),
-  ];
-  // 斜杠命令面板用:列出可 /调用的 skill(slug + 简述),与 findUserInvocableSkill 同一数据源(skills)。
-  const listInvocableSkills = () =>
-    skills
-      .filter((s) => s.userInvocable !== false)
-      .map((s) => ({
-        slug: `${s.namespace ? s.namespace + ":" : ""}${s.slug ?? s.name}`,
-        description: s.description,
-      }));
-  const setSkillEnabled = (name: string, on: boolean) => { if (on) disabledSet.delete(name); else disabledSet.add(name); persistDisabled(); };
-  const batchSkills = (scope: "bundled" | "installed" | "all", on: boolean) => {
-    const names = scope === "bundled" ? allBundledNames : scope === "installed" ? diskSkills.map((s) => s.name) : [...allBundledNames, ...diskSkills.map((s) => s.name)];
-    toggleBundled(disabledSet, names, on);
-    persistDisabled();
+  const skillSwitches = createSkillSwitches({
+    bundled: noBuiltinSkills ? [] : BUNDLED_SKILLS, // --eval 不隐含关内置(见 noBuiltinSkills 定义处)
+    disk: diskSkills,
+    disabledPath: path.join(os.homedir(), ".dao", "skills-disabled.json"),
+    sourceOf: (s) => (s.dir.startsWith(pluginsDir) ? "插件" : s.dir.startsWith(workspaceRoot) ? "项目" : "用户"),
+  });
+  // 本会话可用技能(启动时定;SkillInstall 装完会追加)。
+  const skills = skillSwitches.active();
+  // 开关即时生效:把 skills(ctx.skills 同引用)同步到开关状态,增删各追加一条尾部 system 消息告诉模型
+  // (系统提示里的常驻目录不动,保住缓存前缀)。返回新增的技能名。
+  const applySkillChanges = (): string[] => {
+    const { added, removed } = syncSkills(skills, skillSwitches.active());
+    const gone = removed.filter((r) => !added.some((a) => a.name === r.name)).map((r) => r.name);
+    const lines = skillCatalogLines(added);
+    if (lines) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills now available (from this point on; load the body with the Skill tool when one matches the task)\n${lines}` : `\n# 新可用 skill(从现在起生效,匹配任务时先用 Skill 工具加载正文)\n${lines}` });
+    if (gone.length) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills disabled (do not load these anymore): ${gone.join(", ")}` : `\n# 已停用 skill(不要再加载):${gone.join("、")}` });
+    return added.map((a) => a.name);
   };
-  // 条件技能(对齐 CC 的 paths):带 paths 的技能仅当项目里有匹配文件才"在场"。
-  // 启动时做一次预扫描(保留原有行为),未匹配的进待激活池,运行时文件操作时动态匹配。
-  // 已匹配的进常驻列表(固定前缀);运行时新激活的通过尾部 system 消息注入(不碰前缀)。
-  const visible = [...coreBundled, ...enabledDisk];
-  const { initConditionalPool, activateConditionalSkillsForPaths, discoverSkillDirsForPath, loadSkillsFromDirs } = await import("./skills/discover.js");
-  // 启动时预扫描:快速判断已有文件是否匹配条件 skill
-  const condSkills = visible.filter((s) => s.paths && s.paths.length);
-  const condMatched = new Set<string>();
-  if (condSkills.length > 0) {
-    const pats = condSkills.map((s) => ({ name: s.name, res: s.paths!.map(globToRegExp) }));
-    let scanned = 0;
-    for await (const { rel } of walkFiles(workspaceRoot)) {
-      if (++scanned > 4000) break;
-      for (const p of pats) if (!condMatched.has(p.name) && p.res.some((re) => re.test(rel))) condMatched.add(p.name);
-      if (condMatched.size === condSkills.length) break;
-    }
-  }
-  // 预匹配的标记为已激活(不进待激活池),其余的进待激活池等待运行时匹配。
-  // 预激活的 skill 在传入 initConditionalPool 前先移除 paths 标记——没有 paths 的会被
-  // initConditionalPool 判定为"无条件"并直接收进返回的 skills 列表里,不用再手动 push 一次
-  // (之前这里还有一个额外的 for 循环把预激活的原始副本又 push 了一次,导致同一个 skill 在
-  // 固定前缀的目录表里出现两条完全相同的记录,浪费 token 也容易让模型误以为有两个同名 skill)。
-  const preActivated = new Set(condMatched);
-  const skillsForPool = visible.map((s) =>
-    s.paths?.length && preActivated.has(s.name) ? { ...s, paths: undefined } : s,
-  );
-  const skills = initConditionalPool(skillsForPool);
-  // 使用频率加权(常用且最近用过的技能在发现/列表里靠前)。启动加载一次,记录时增量更新+落盘。
-  let usageMap = await loadUsage(os.homedir());
-  const skillsHeader = lang === "en"
-    ? `\n\n# Available Skills — scan this table before starting any task\n` +
-      `[MANDATORY] If a skill could possibly be relevant to the current task (even 1% chance, especially those whose "when to use" says "before…" or "must use" — ` +
-      `such [trigger-tagged] skills must be loaded first), you [MUST use the skill tool to load and follow it, before taking any other action or response] — ` +
-      `including before asking clarifying questions. Don't skip it by "just doing it directly" or only mention the skill name without loading it.\n` +
-      `After loading, the skill body is a [mandatory workflow to follow] (including steps like "present user with options / get confirmation / phase work"), not a reference — its priority is higher than your default habits, only yielding to the user's current explicit instruction and safety/evidence.\n`
-    : `\n\n# 可用 skill —— 开始任何任务前先扫这张表\n` +
-      `【强制要求】只要某个 skill 可能与当前任务相关(哪怕只有一点可能,尤其其"何时用"写明"在…之前/必须用"的——` +
-      `这类标了【触发时机】的,匹配上就该先加载),就【必须先用 skill 工具加载它、照它做,再做其它任何回应或动作】——` +
-      `包括在澄清提问之前。别凭感觉直接上手而跳过它,也别只提技能名却不调用。\n` +
-      `加载后,skill 正文是【必须照做的流程】(含其中"给用户选项/确认/分阶段"的步骤),不是参考——优先级高于你的默认习惯,仅让位于用户当前明确指令与安全/证据。\n`;
-  const skillsSection =
-    skills.length > 0
-      ? // 只列【可被模型自动触发】的(modelInvokable !== false);disable-model-invocation 的不进此表,仅用户 /手动调。
-        skillsHeader + skillCatalogLines(skills)
-      : "";
+  // TUI /skills 选择器与斜杠补全用。
+  const listSkills = () => skillSwitches.rows();
+  const setSkillEnabled = (name: string, on: boolean) => { skillSwitches.set(name, on); applySkillChanges(); };
+  const batchSkills = (scope: "bundled" | "installed" | "all", on: boolean) => { skillSwitches.batch(scope, on); applySkillChanges(); };
+  const listInvocableSkills = () =>
+    skills.filter((s) => s.userInvocable !== false).map((s) => ({ slug: callName(s), description: s.description }));
+  // 只列可被模型自动触发的(modelInvokable !== false);disable-model-invocation 的仅用户 /手动调。
+  const skillsSectionText = skillsSection(skills, lang === "en" ? "en" : "zh");
 
   // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
   // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
@@ -819,7 +757,7 @@ async function main() {
       projectInstructions: projectInstructionsText,
       lang,
       interactive: interactiveSession,
-    }) + agentTypesSection + skillsSection;
+    }) + agentTypesSection + skillsSectionText;
 
   // 慢字段(工具链/git/网络):envSnapshotPromise 在 index.ts:297 就已经发起、和 onboarding 等
   // 慢启动流程并发跑;这里只是等它就绪后格式化打 tag、推进队列。loop.ts 的 drainEnvNotices 在
@@ -1005,47 +943,13 @@ async function main() {
   let subagentWrite: (s: string) => void = write;
   ctx.agentDefinitions = agentDefs;
   ctx.skills = skills;
-  // skill 工具加载某技能后回调:累加使用频率并异步落盘(用于发现/列表加权)。
-  ctx.recordSkillUse = (name: string) => { usageMap = recordUsage(usageMap, name, today); void saveUsage(os.homedir(), usageMap); skillSink.loaded(skillRound, name); };
-  // SkillInstall 装完 → 把新技能加载进【当前会话】(无需重启):load 目标 scope 目录 → 未知的 push 进活列表(ctx.skills 同引用)
-  // → 追加一条 catalog system 消息(同框法;append-only,只此一条一次性 miss,不动已缓存前缀)。返回新加载技能名。
+  // skill 工具加载某技能后回调:记加载审计。
+  ctx.recordSkillUse = (name: string) => { skillSink.loaded(skillRound, name); };
+  // SkillInstall 装完 → 新技能纳入开关并即时加进当前会话(无需重启)。返回新加载的技能名。
   ctx.loadInstalledSkills = async (scope) => {
     const dir = scope === "project" ? path.join(workspaceRoot, ".dao", "skills") : path.join(os.homedir(), ".dao", "skills");
-    const known = new Set(skills.map((s) => s.name.toLowerCase()));
-    const fresh = (await loadSkills(dir)).filter((s) => !known.has(s.name.toLowerCase()) && !disabledSet.has(s.name) && !s.paths?.length);
-    if (!fresh.length) return [];
-    skills.push(...fresh);
-    const lines = skillCatalogLines(fresh);
-    if (lines) session.messages.push({ role: "system", content: lang === "en" ? `\n# New skills loaded (active this session; use the skill tool to load their full body before acting when they match the task)\n${lines}` : `\n# 新装 skill(本次会话已加载,匹配任务时先用 skill 工具加载其正文再动手)\n${lines}` });
-    return fresh.map((s) => s.name);
-  };
-  // 文件操作后触发:动态发现 .dao/skills/ 目录 + 评估条件 skill 路径匹配。
-  // fire-and-forget(不阻塞工具返回);新 skill 通过尾部 system 消息注入(不碰固定前缀)。
-  ctx.onFileAccessed = async (filePath: string) => {
-    // 1. 动态目录发现
-    try {
-      const newDirs = await discoverSkillDirsForPath(filePath, workspaceRoot);
-      if (newDirs.length > 0) {
-        const known = new Set(skills.map((s) => s.name.toLowerCase()));
-        // 漏掉用户显式禁用的 skill 会导致文件操作把它重新激活进本次会话——ctx.loadInstalledSkills
-        // (skill_install 装完后那条路径)一直有这道过滤,这里是另一条独立的动态加载路径,之前没加。
-        const fresh = (await loadSkillsFromDirs(newDirs, known)).filter((s) => !disabledSet.has(s.name));
-        if (fresh.length > 0) {
-          skills.push(...fresh);
-          const lines = skillCatalogLines(fresh);
-          if (lines) session.messages.push({ role: "system", content: `\n# 动态发现 skill(本次会话已加载,匹配任务时先用 skill 工具加载其正文)\n${lines}` });
-        }
-      }
-    } catch { /* 发现失败不影响文件操作 */ }
-    // 2. 条件 skill 运行时激活
-    try {
-      const activated = activateConditionalSkillsForPaths([filePath], workspaceRoot);
-      if (activated.length > 0) {
-        skills.push(...activated);
-        const lines = skillCatalogLines(activated);
-        if (lines) session.messages.push({ role: "system", content: `\n# 条件 skill 已激活(路径匹配,本次会话已加载)\n${lines}` });
-      }
-    } catch { /* 激活失败不影响文件操作 */ }
+    skillSwitches.addDisk(await loadSkills(dir));
+    return applySkillChanges();
   };
   const apiTools = registry.toApiTools(undefined, lang);
 
@@ -1493,42 +1397,21 @@ async function main() {
             return result;
           }
           if (name === "skills") {
-            const rest = line.trim().split(/\s+/).slice(1);
-            const sub = rest[0];
-            const bundledCore = BUNDLED_SKILLS.filter((b) => b.core);
-            const bundledNames = bundledCore.map((b) => b.name);
-            const persist = () => { try { writeFileSync(disabledPath, JSON.stringify([...disabledSet])); } catch {} };
-            const installedNames = diskSkills.map((s) => s.name);
-            // 批量开关:/skills <bundled|installed|all> off|on(bundled=内置,installed=第三方/项目·用户·插件,all=全部)
-            if ((sub === "bundled" || sub === "installed" || sub === "all") && (rest[1] === "off" || rest[1] === "on")) {
-              const names = sub === "bundled" ? bundledNames : sub === "installed" ? installedNames : [...bundledNames, ...installedNames];
+            const [sub, arg] = line.trim().split(/\s+/).slice(1);
+            // 批量:/skills <bundled|installed|all> off|on
+            if ((sub === "bundled" || sub === "installed" || sub === "all") && (arg === "off" || arg === "on")) {
+              const n = skillSwitches.batch(sub, arg === "on");
+              applySkillChanges();
               const label = sub === "bundled" ? "内置" : sub === "installed" ? "第三方" : "全部";
-              toggleBundled(disabledSet, names, rest[1] === "on");
-              persist();
-              return { handled: true, output: `已${rest[1] === "on" ? "开启" : "关闭"}${label}技能(${names.length} 个,重启 dao 生效)` };
+              return { handled: true, output: `已${arg === "on" ? "开启" : "关闭"}${label}技能(${n} 个,已生效)` };
             }
             if (sub === "off" || sub === "on") {
-              const target = rest[1];
-              const known = target && (bundledNames.includes(target) || diskSkills.some((s) => s.name === target));
-              if (!known) return { handled: true, output: `未知技能:${target ?? "(空)"}。/skills 看列表;批量用 /skills <bundled|installed|all> off|on` };
-              if (sub === "off") disabledSet.add(target!); else disabledSet.delete(target!);
-              persist();
-              return { handled: true, output: `已${sub === "off" ? "禁用" : "启用"}技能 ${target}(重启 dao 生效)` };
+              if (!arg || !skillSwitches.isKnown(arg)) return { handled: true, output: `未知技能:${arg ?? "(空)"}。/skills 看列表;批量用 /skills <bundled|installed|all> off|on` };
+              skillSwitches.set(arg, sub === "on");
+              applySkillChanges();
+              return { handled: true, output: `已${sub === "off" ? "禁用" : "启用"}技能 ${arg}(已生效)` };
             }
-            // 列表:内置 + 项目/用户。内置被同名磁盘技能覆盖时标注,避免"静默消失"。
-            const bundledRows = bundledCore.map((b) => {
-              const shadow = diskNames.has(b.name);
-              const state = shadow ? "▷ 覆 " : disabledSet.has(b.name) ? "○ off" : "● on ";
-              const tag = shadow ? `内置·被${skillSource(diskSkills.find((s) => s.name === b.name)!)}覆盖` : "内置";
-              return `${state}  ${b.name}  ·  ${tag}  ·  ~${skillTokens(b)} tok  ·  ${b.description.slice(0, 48)}`;
-            });
-            const diskRows = diskSkills.map((s) => `${disabledSet.has(s.name) ? "○ off" : "● on "}  ${s.name}  ·  ${skillSource(s)}  ·  ~${skillTokens(s)} tok  ·  ${s.description.slice(0, 48)}`);
-            const rows = [...bundledRows, ...diskRows];
-            const bundledOn = bundledCore.filter((b) => !disabledSet.has(b.name) && !diskNames.has(b.name)).length;
-            const diskOn = diskSkills.filter((s) => !disabledSet.has(s.name)).length;
-            const head = `技能(内置 ${bundledOn}/${bundledCore.length} 开 · 第三方 ${diskOn}/${diskSkills.length} 开;on 的描述常驻上下文、模型按需加载正文)`;
-            const foot = `/skills off|on <名> 开关单个(内置也可关);/skills <bundled|installed|all> off|on 批量(内置/第三方/全部);重启生效`;
-            return { handled: true, output: `${head}\n${rows.join("\n")}\n${foot}` };
+            return { handled: true, output: skillSwitches.formatList() };
           }
           if (name === "context") {
             const used = contextTokens();
@@ -1537,9 +1420,8 @@ async function main() {
             // 工具定义 token：用 apiTools（已生成的 JSON schema 描述）粗估
             const toolTok = apiTools.reduce((s, t) => s + Math.ceil((JSON.stringify(t).length) / 3), 0);
             // 技能 frontmatter token（on 的技能描述常驻上下文）
-            const onBundled = BUNDLED_SKILLS.filter((b) => b.core && !disabledSet.has(b.name) && !diskNames.has(b.name));
-            const onDisk = diskSkills.filter((s) => !disabledSet.has(s.name));
-            const skillTok = [...onBundled, ...onDisk].reduce((s, sk) => s + skillTokens(sk), 0);
+            const onSkills = skillSwitches.rows().filter((r) => r.on);
+            const skillTok = onSkills.reduce((n, r) => n + r.tokens, 0);
             // 消息历史细分
             const histMsgs = session.messages.slice(1);
             let assistantTok = 0, userTok = 0, toolCallTok = 0, toolResultTok = 0;
@@ -1588,7 +1470,7 @@ async function main() {
               `  系统提示      ${fmt(sys).padStart(8)} tok  ${(sys / CONTEXT_WINDOW * 100).toFixed(1)}%`,
               `  工具定义      ${fmt(toolTok).padStart(8)} tok  ${(toolTok / CONTEXT_WINDOW * 100).toFixed(1)}%`,
               mcpToolCount > 0 ? `  MCP 工具      ${mcpToolCount} 个（${mcpActiveCount} server 连接中）` : null,
-              `  技能描述      ${fmt(skillTok).padStart(8)} tok  ${onBundled.length + onDisk.length} 个启用`,
+              `  技能描述      ${fmt(skillTok).padStart(8)} tok  ${onSkills.length} 个启用`,
               `  对话历史      ${fmt(histTok).padStart(8)} tok`,
               `    ├ assistant ${fmt(assistantTok).padStart(8)} tok`,
               `    ├ user      ${fmt(userTok).padStart(8)} tok`,
@@ -1960,8 +1842,8 @@ async function main() {
           // 通用技能手动调用(对齐 CC 的 /skill-name):/<slug> → 把 user-invocable 技能正文当 prompt 跑一回合。
           // 放在最后(已知命令之后);排除保留命令名,避免遮蔽。
           if (name && !["model", "clear", "compact", "cost", "help", "exit"].includes(name)) {
-            const sk = findUserInvocableSkill(skills, name);
-            if (sk) return { handled: true, prompt: sk.body };
+            const sk = findSkill(skills, name, { user: true });
+            if (sk) return { handled: true, prompt: userSkillPrompt(sk, line.trim().slice(1).split(/\s+/).slice(1).join(" ")) };
           }
           if (name === "model") return modelCommand(line);
           return dispatchCommand(line, session, cfg.provider);
