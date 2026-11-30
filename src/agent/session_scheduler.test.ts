@@ -155,7 +155,7 @@ describe('SessionScheduler', () => {
   });
   it('批内结果暂缓时,用户输入照常开回合并带上已到的结果;收尾检查不因暂缓结果续跑', async () => {
     let peeked: boolean | undefined;
-    const run = vi.fn<SchedulerDeps['run']>(async (_s, boundary) => { peeked = await boundary('peek'); return { kind: 'completed' }; });
+    const run = vi.fn<SchedulerDeps['run']>(async (_s, boundary) => { peeked = await boundary(); return { kind: 'completed' }; });
     const { runtime, session, scheduler } = setup(run);
     const start = (id: string) => runtime.publish({ type: 'started', snapshot: { taskId: id, runId: `${id}-1`, kind: 'agent', background: true, description: id, status: 'running', batch: 'b' } });
     start('a'); start('b');

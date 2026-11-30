@@ -360,9 +360,8 @@ describe("runTurn", () => {
           return { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "TodoWrite", arguments: "{}" } }] };
         })();
       }
-      // call 4:工具执行完之后 runTurn 会再请求一轮,必须让它收尾,否则 mock 无限吐工具调用
-      // 会撞上 runTurn 没有 maxTurns 上限时的无限循环(此前在这里漏了这个分支,导致测试
-      // 跑到 JS 堆 OOM——4 轮就该稳定复现,写死轮次比动态判断更不容易再犯同一个错)。
+      // call 4:工具执行完之后 runTurn 会再请求一轮,必须让它收尾,否则 mock 无限吐工具调用、
+      // runTurn 无限循环(曾跑到 JS 堆 OOM)。
       return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
         return { role: "assistant", content: "done" };
       })();
@@ -798,7 +797,6 @@ describe("runTurn", () => {
       streamChat: (() => turns[i++]!()) as any,
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "仍在运行" }],
       write: (t) => written.push(t),
-      maxTurns: 10,
     });
     expect(i).toBe(6); // 查询保持读取语义,不让出控制
     expect(s.messages.filter((m) => m.role === "tool")).toHaveLength(5);
@@ -821,30 +819,12 @@ describe("runTurn", () => {
           : turn([], { role: "assistant", content: "done" })();
       }) as any,
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "running" }],
-      write: () => {}, maxTurns: 5,
+      write: () => {},
     });
     expect(calls).toBe(4);
     expect(s.messages.at(-1)?.content).toBe("done");
   });
 
-  it("轮数提醒(接近 maxTurns)触发时同步 events.notice", async () => {
-    // 同一处代码块里的另一条 advisory,同一个盲区——一并补上可见提示。
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    // maxTurns=6 → t===1 时命中 t===maxTurns-5,用推进型工具调用避免同时触发进度提醒混淆断言。
-    const writeTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "w", type: "function", function: { name: "Write", arguments: "{}" } }] })();
-    const turns = [writeTurn, writeTurn, writeTurn, writeTurn, writeTurn, () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })()];
-    let i = 0;
-    const written: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "w", content: "W" }],
-      write: (t) => written.push(t),
-      maxTurns: 6,
-    });
-    expect(written.join("")).toContain("轮数提醒");
-  });
 
   it("finish_reason=content_filter 时明确提示,不当成普通完成悄悄放过", async () => {
     // 根因(真实撞见):terminal-bench password-recovery/protein-assembly 两个任务命中过
@@ -923,24 +903,6 @@ describe("runTurn", () => {
     expect(sentTools).toEqual(["Read"]);
   });
 
-  it("stops at maxTurns", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("loop");
-    const looping = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "x", arguments: "{}" } }] })();
-    const written: string[] = [];
-    await runTurn({
-      session: s,
-      config,
-      registry: emptyReg(),
-      ctx,
-      gate: stubGate,
-      streamChat: scripted([looping, looping, looping, looping]),
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "c", content: "x" }],
-      write: (t) => written.push(t),
-      maxTurns: 2,
-    });
-    expect(written.join("")).toContain("最大轮数");
-  });
 
   it("forwards the signal to streamChat", async () => {
     const s = new Session("SYS", "m");

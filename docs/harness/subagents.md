@@ -39,7 +39,7 @@ interface AgentDef {
 
 **防递归**:`subagentDepth = ctx.subagentDepth+1`(44 行),`tools/agent.ts:64` 硬限制 `subagentDepth>=2` 时拒绝再派发(最多两层嵌套);且 `depth>=1` 时并行度从 10 收紧到 3(`agent.ts:126-127`),防指数爆炸。
 
-子代理跑在 `background:true` 模式(不重试 529)、默认 500 轮模型调用上限(调用级 `maxTurns` > agent 定义 `maxTurns` > `DAO_SUBAGENT_MAX_TURNS` > 500,与主会话 `DAO_MAX_TURNS` 独立),完成后转录写入 `.dao/subagents/*.jsonl`(`index.ts:873-880`)。
+子代理跑在 `background:true` 模式(不重试 529)、不设轮数上限(与主会话一致,靠父代理 JobStop 或中断停止),完成后转录写入 `.dao/subagents/*.jsonl`(`index.ts:873-880`)。
 
 ## `src/tools/agent.ts`(派发入口)
 

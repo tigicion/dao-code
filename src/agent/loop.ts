@@ -77,7 +77,6 @@ export interface TurnDeps {
   write: (s: string) => void;
   // 渲染事件汇:省略则用 plainEvents(write)(eval/子代理/非 TTY);Ink 路径传自己的适配器。
   events?: TurnEvents;
-  maxTurns?: number;
   // reasoning effort 覆盖(子代理 agentDef.effort);省略则用 DAO_REASONING_EFFORT,默认 max。
   reasoningEffort?: string;
   // 取消信号(ESC/超时):透传给 streamChat 与工具 ctx。
@@ -102,8 +101,8 @@ export interface TurnDeps {
   // 每个工具轮落盘,回合中途异常不连带丢掉已成功的工具调用。
   onCheckpoint?: () => void | Promise<void>;
   backgroundRuntime?: BackgroundRuntime;
-  // 安全边界:投递排队输入/后台结果,返回是否加入了新消息;"peek" 用于最后一个可用轮,只检查不投递。
-  onBoundary?: (mode?: "peek") => Promise<boolean | void>;
+  // 安全边界:投递排队输入/后台结果,返回是否加入了新消息。
+  onBoundary?: () => Promise<boolean | void>;
 }
 
 // 一个回合内共享的只读上下文。
@@ -319,8 +318,8 @@ async function runTools(tc: TurnCtx, calls: ToolCall[], tools: ApiTools): Promis
   return results;
 }
 
-// 工具结果之后要追加的消息:图片(tool role 不收 content 数组,走 user)、编辑后诊断、轮数提醒。
-async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[], turn: number, maxTurns: number): Promise<ChatMessage[]> {
+// 工具结果之后要追加的消息:图片(tool role 不收 content 数组,走 user)、编辑后诊断。
+async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[]): Promise<ChatMessage[]> {
   const { deps, events, signal } = tc;
   const out: ChatMessage[] = [];
   const images = results
@@ -337,10 +336,6 @@ async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[]
     }
   }
 
-  if (Number.isFinite(maxTurns) && turn === maxTurns - 5) {
-    out.push({ role: "system", content: `[轮数提醒] 接近最大轮数(${turn + 1}/${maxTurns}),请尽快收敛并收尾(必要时逐条对照任务原文核实证据、或派 verify 子代理验证,再向用户汇报现状)。` });
-    events.notice(`\n[轮数提醒:接近最大轮数 ${turn + 1}/${maxTurns}]\n`);
-  }
   return out;
 }
 
@@ -375,11 +370,10 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   deps.ctx.sessionModel = session.model;
   if (signal) deps.ctx.signal = signal;
   else delete deps.ctx.signal;
-  // 主会话默认不限轮数(靠压缩控制规模),子代理由调用方传入;DAO_MAX_TURNS 为硬上限。
-  const maxTurns = deps.maxTurns ?? (Number(process.env.DAO_MAX_TURNS) || Infinity);
   let budgetWarned = false;
 
-  for (let t = 0; t < maxTurns; t++) {
+  // 不设轮数上限:规模靠压缩控制,停止靠用户中断 / 成本硬上限 / 模型不再请求工具。
+  for (let t = 0; ; t++) {
     if (signal?.aborted) return interrupted;
 
     // 成本超阈值:提醒一次;DAO_MAX_BUDGET_HARD=1 才硬停。
@@ -430,8 +424,8 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
     if (calls.length === 0) {
       await deps.onCheckpoint?.();
       if (signal?.aborted) return interrupted;
-      // 收尾前再过一次边界:有新输入/后台结果就继续;最后一个可用轮只 peek。
-      const more = await deps.onBoundary?.(t + 1 < maxTurns ? undefined : "peek");
+      // 收尾前再过一次边界:有新输入/后台结果就继续。
+      const more = await deps.onBoundary?.();
       if (signal?.aborted) return interrupted;
       if (more) continue;
       return { kind: "completed" };
@@ -448,9 +442,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
 
     const results = await runTools(tc, calls, tools);
     session.messages.push(...results);
-    session.messages.push(...await afterTools(tc, calls, results, t, maxTurns));
+    session.messages.push(...await afterTools(tc, calls, results));
     await deps.onCheckpoint?.();
   }
-  events.notice("\n[已达最大轮数,停止]\n");
-  return { kind: "failed", error: new Error("已达最大轮数") };
 }

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { subagentMaxTurns } from "./turn_budget.js";
 import { getAgentModel } from "../config/model_selection.js";
 export { getAgentModel } from "../config/model_selection.js";
 import path from "node:path";
@@ -31,8 +30,6 @@ export interface RunAgentParams {
     abortController?: AbortController;
     agentId?: string;
   };
-  /** 回合上限覆盖 */
-  maxTurns?: number;
   /** 预组装工具池 */
   availableTools?: ToolRegistry;
   /** worktree 隔离路径 */
@@ -107,7 +104,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     promptMessages,
     toolUseContext,
     override,
-    maxTurns: maxTurnsOverride,
     availableTools,
     worktreePath,
     description,
@@ -244,7 +240,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
           write: (s) => buf.push(s),
           signal: agentAbortController.signal,
           background: true, // 子代理:遇 529 不重试/不回退
-          maxTurns: subagentMaxTurns(maxTurnsOverride),
           ...(auditSink ? { auditSink, auditId: { agent: "sub" as const, subId: agentId, depth: subDepth } } : {}),
         });
         if (outcome?.kind === "failed") throw outcome.error;

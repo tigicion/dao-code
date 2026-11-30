@@ -1162,7 +1162,7 @@ async function main() {
 
   // onCheckpoint(可选):一次性/--goal 长任务(argvPrompt)整个用户回合可能含大量工具轮,
   // 中途异常上抛会丢掉此前已成功的所有步骤——传入时每个工具轮结束后落一次盘(与交互态同一层修复)。
-  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: (mode?: "peek") => Promise<boolean>): Promise<TurnOutcome> => {
+  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: () => Promise<boolean>): Promise<TurnOutcome> => {
     const outcome = await withPresence(() => runTurn({
       session,
       config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
@@ -1367,7 +1367,6 @@ async function main() {
             listOtherAccounts: () => listAccounts().filter((a) => !a.active).map((a) => ({ name: a.name })), // 限流菜单用
             switchAccountAndWait,
             events: logEvents(uiEvents, store), // 渲染的同时写日志
-            // 主会话不限轮数:靠 token 预算触发自动 compact;DAO_MAX_TURNS 可设硬上限(eval 用)。
             signal,
             onCheckpoint: persist, // 每个工具轮落一次盘,回合中途异常上抛也不连带丢掉此前已成功的步骤
           }));

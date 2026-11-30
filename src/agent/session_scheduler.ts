@@ -9,7 +9,7 @@ export interface SchedulerDeps {
   runtime: BackgroundRuntime;
   session: Session;
   save: () => void | Promise<void>;
-  run: (signal: AbortSignal, boundary: (mode?: "peek") => Promise<boolean>) => Promise<TurnOutcome>;
+  run: (signal: AbortSignal, boundary: () => Promise<boolean>) => Promise<TurnOutcome>;
   user: (text: string | ContentPart[]) => Promise<boolean | void>;
   notice?: (text: string) => void;
 }
@@ -104,9 +104,8 @@ export class SessionScheduler {
     this.deps.runtime.record("wake_scheduled", { reason: this.inputs.length ? "user" : this.state === "waiting" ? "wait_ready" : "event", count: this.deps.runtime.events().length });
     queueMicrotask(() => { this.scheduled = false; void this.pump(); this.notify(); });
   }
-  private async boundary(mode?: "peek"): Promise<boolean> {
+  private async boundary(): Promise<boolean> {
     if (this.state === "paused" || this.state === "closed" || this.controller?.signal.aborted) return false;
-    if (mode === "peek") return this.inputs.length > 0 || (this.deps.runtime.events().length > 0 && !this.deps.runtime.batchPending());
     const historyEnd = this.deps.session.messages.length;
     let accepted = false;
     while (this.inputs.length) {
@@ -122,7 +121,7 @@ export class SessionScheduler {
   }
   private async run() {
     this.counters.runCalls++;
-    return this.deps.run(this.controller!.signal, (mode) => this.boundary(mode));
+    return this.deps.run(this.controller!.signal, () => this.boundary());
   }
   private async pump() {
     if (this.active || !this.canRun()) return;
