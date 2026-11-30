@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineTool } from "./types.js";
 import { installSkills } from "../skills/install.js";
 
-// 让模型能直接"装一套技能"(对应操作员命令 dao skill add):克隆/复制 + 校验 + 报告需适配的外来工具名。
+// 让模型能直接"装一套技能"(对应操作员命令 dao skill add):克隆/复制 + 校验 + 装完加载进当前会话。
 // 修"用户要装 superpowers 时模型逐个 WebFetch 再手抄改写、还压缩内容"的反模式。
 export const skillInstallTool = defineTool({
   name: "SkillInstall",
@@ -33,6 +33,7 @@ export const skillInstallTool = defineTool({
     // 装完自动加载进当前会话(追加式,便宜、无需重启);headless/子代理未注入则跳过。
     const loaded = ctx.loadInstalledSkills ? await ctx.loadInstalledSkills(scope) : [];
     if (loaded.length) out += `\n\n已加载到当前会话(本次即可用,无需重启):${loaded.join("、")}`;
+    else if (!ctx.loadInstalledSkills) out += "\n\n(当前环境不支持即时加载,新开的 dao 会话生效)";
     return out;
   },
 });

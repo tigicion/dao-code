@@ -8,7 +8,7 @@ import { BUNDLED_SKILLS } from "./bundled.js";
 const exec = promisify(execFile);
 
 // 安装技能:从 git URL 或本地路径,把含 SKILL.md 的技能目录复制到目标层(user 跨项目 / project 仅本项目),
-// 校验 frontmatter、扫描外来工具名/跨引用并报告(供"自主识别适配")。操作员命令 `dao skill add` 用。
+// 校验 frontmatter,报告跳过项与覆盖内置的同名技能。操作员命令 `dao skill add` 与 SkillInstall 工具共用。
 export async function installSkills(
   source: string,
   scope: "user" | "project",
@@ -69,5 +69,4 @@ export async function installSkills(
     // 同名共用一个开关(/skills off 会连内置一起关),想恢复内置只能删掉装的目录。
     write(`提示:${shadowed.map((n) => `'${n}'`).join("、")} 覆盖了内置同名技能(你的版本生效)。想恢复内置版本,删掉 ${shadowed.map((n) => path.join(dest, n)).join("、")} 即可。\n`);
   }
-  write("(新开的 dao 会话生效;启动只列 name+description,模型按需用 Skill 工具加载正文)\n");
 }
