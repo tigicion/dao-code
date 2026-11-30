@@ -10,22 +10,10 @@ export interface ToolContext {
   durableStore?: import("../session/durable_store.js").DurableStore;
   toolScope?: string;
   // 项目身份根目录:memory/MCP/LSP/skills/settings/审计日志 等子系统都按它定位,启动时定一次,
-  // 不随 worktree 切换而变——即使当前在某个 worktree 里干活,这些子系统仍指向"真正的项目"。
+  // 启动时定一次,会话内不变。
   workspaceRoot: string;
   // 路径解析根目录(文件读写/Bash/verify 等"在哪干活"用它);未设时回退到 workspaceRoot。
-  // 只有 EnterWorktree/ExitWorktree 会改它——两者是分开的概念:workspaceRoot 回答"这是哪个项目",
-  // cwd 回答"现在文件改动落在哪个目录"。别把两者混用,否则会出现"改的文件不在你以为的地方"这种 bug。
   cwd?: string;
-  // 当前通过 EnterWorktree 进入的 worktree(未在 worktree 会话里则为空);ExitWorktree 靠它做
-  // keep/remove 判断,并在退出时把 cwd 恢复到进入前的值。
-  activeWorktree?: {
-    root: string;
-    branch: string;
-    cleanup: () => void;
-    hasChanges: () => boolean;
-    hasUnpushedCommits: () => boolean;
-    previousCwd: string | undefined;
-  };
   // 本会话已读文件的绝对路径集合(写工具据此判断"覆盖/编辑前是否已读");可选。
   readFiles?: Set<string>;
   // P2-23 读时元信息(mtime/size):写前复核,文件自上次读后被外部改动则拒绝(防覆盖并发改动)。
@@ -74,7 +62,6 @@ export interface ToolContext {
       abortController?: AbortController;
       agentId?: string;
     };
-    worktreePath?: string;
     description?: string;
   }) => AsyncGenerator<import("../client/types.js").ChatMessage, void>;
   // 可用 agent 定义(替代旧 agentTypes)
@@ -84,8 +71,6 @@ export interface ToolContext {
   searchTools?: (query: string) => string;
   // lsp 工具用:按文件类型路由到对应 language server(懒启动/复用),未配置对应类型时返回 error。
   lsp?: LspManager;
-  // 为隔离子代理创建 git worktree(改文件并行不冲突);非 git 仓库返回 null。
-  createWorktree?: (id: string) => { root: string; branch: string; cleanup: () => void; hasChanges: () => boolean; hasUnpushedCommits: () => boolean } | null;
   // 完整任务管理器引用(Agent/JobOutput/JobStop 用):同一个实例贯穿 launch/adopt/create/registerAsyncAgent,
   // 不是并行的第二套系统。
   taskManager?: TaskManager;

@@ -54,7 +54,6 @@ import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "./agent/bundled_agents.js";
 import { formatAgentLine } from "./agent/agent_prompt.js";
-import { createWorktree } from "./agent/worktree.js";
 import { runDiagnosticsCmd, detectDiagnosticsCmd } from "./tools/diagnostics.js";
 import { shouldTrustProject, addTrusted } from "./config/trust.js";
 import { maybeCleanup } from "./agent/cleanup.js";
@@ -68,8 +67,6 @@ import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
 import { toolSearchTool } from "./tools/tool_search.js";
 import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
-import { enterWorktreeTool } from "./tools/enter_worktree.js";
-import { exitWorktreeTool } from "./tools/exit_worktree.js";
 import { loadHooks, runHooks } from "./hooks/hooks.js";
 import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
 import { loadLspConfig } from "./lsp/config.js";
@@ -604,7 +601,6 @@ async function main() {
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
     todoWriteTool, skillTool, agentTool, scheduleTool,
     enterPlanModeTool, exitPlanModeTool,
-    enterWorktreeTool, exitWorktreeTool,
   ]) {
     registry.register(t);
   }
@@ -985,7 +981,6 @@ async function main() {
     if (up.block) return { blocked: true, reason: up.reason };
     return { blocked: false, additionalContext: up.additionalContext.trim() ? up.additionalContext : undefined };
   };
-  ctx.createWorktree = (id: string) => createWorktree(workspaceRoot, id);
 
   // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
   const taskManager = createTaskManager();

@@ -334,7 +334,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   const events = deps.events ?? plainEvents(deps.write);
   const tc: TurnCtx = { deps, session, events, signal, effort: deps.reasoningEffort ?? process.env.DAO_REASONING_EFFORT ?? "max" };
   const interrupted: TurnOutcome = { kind: "interrupted", reason: "user" };
-  // 原地更新长期持有的 ctx(工具会对它赋值,如 EnterWorktree 改 cwd);signal 每回合按当前值覆盖。
+  // 原地更新长期持有的 ctx(工具可能对它赋值);signal 每回合按当前值覆盖。
   deps.ctx.sessionModel = session.model;
   if (signal) deps.ctx.signal = signal;
   else delete deps.ctx.signal;
