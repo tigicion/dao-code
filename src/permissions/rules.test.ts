@@ -42,8 +42,6 @@ describe("ruleMatches", () => {
 describe("toCcIdentity", () => {
   it("DAO 工具映射到规则名 + 取匹配参数", () => {
     expect(toCcIdentity("Bash", JSON.stringify({ command: "ls" }))).toEqual({ ccTool: "Bash", value: "ls" });
-    expect(toCcIdentity("NotebookEdit", JSON.stringify({ path: "a.ipynb" }))).toEqual({ ccTool: "Edit", value: "a.ipynb" });
-    expect(toCcIdentity("ListDir", JSON.stringify({ path: "." }))).toEqual({ ccTool: "LS", value: "." });
     expect(toCcIdentity("mcp__s__t", "{}")).toEqual({ ccTool: "mcp__s__t", value: "" });
     expect(toCcIdentity("TodoWrite", "{}")).toBeNull();
     expect(toCcIdentity("Read", "{bad json")).toEqual({ ccTool: "Read", value: "" });

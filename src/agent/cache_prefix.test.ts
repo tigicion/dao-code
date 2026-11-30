@@ -3,7 +3,7 @@ import { runTurn } from "./loop.js";
 import { Session } from "../session/session.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { readFileTool } from "../tools/read_file.js";
-import { listDirTool } from "../tools/list_dir.js";
+import { fileSearchTool } from "../tools/file_search.js";
 
 // 缓存纪律的回归:runTurn 只能往 messages 尾部【追加】,绝不改写/重排已有前缀——
 // 任何前缀变动都会从分歧点起整段 bust DeepSeek prefix cache(命中价比未命中便宜约 98%)。
@@ -59,7 +59,7 @@ describe("prefix append-only invariant", () => {
   it("tool definitions serialize byte-identically across turns (no zod/registry drift)", async () => {
     const reg = new ToolRegistry();
     reg.register(readFileTool);
-    reg.register(listDirTool);
+    reg.register(fileSearchTool);
     const toolsJson: string[] = [];
     const capturing = (opts: any) => {
       toolsJson.push(JSON.stringify(opts.tools ?? null));

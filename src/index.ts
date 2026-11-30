@@ -29,10 +29,8 @@ import { initObs, wrapStreamChat, wrapRunTurn, wrapToolExec, flushObs, setObsSes
 import { applyDotenv } from "./config/env_file.js";
 import { ToolRegistry } from "./tools/registry.js";
 import { readFileTool } from "./tools/read_file.js";
-import { listDirTool } from "./tools/list_dir.js";
 import { writeFileTool } from "./tools/write_file.js";
 import { editFileTool } from "./tools/edit_file.js";
-import { notebookEditTool } from "./tools/notebook_edit.js";
 import { installSkills } from "./skills/install.js";
 import { scheduleAdd, scheduleList, scheduleRemove } from "./schedule.js";
 import { scheduleTool } from "./tools/schedule_tool.js";
@@ -68,15 +66,11 @@ import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, user
 import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
-import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
 import { monitorTool } from "./tools/monitor.js";
 import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
 import { enterWorktreeTool } from "./tools/enter_worktree.js";
 import { exitWorktreeTool } from "./tools/exit_worktree.js";
-import { configTool } from "./tools/config.js";
-import { sendMessageTool } from "./tools/send_message.js";
-import { cronCreateTool, cronDeleteTool, cronListTool } from "./tools/cron_tools.js";
 import { loadHooks, runHooks } from "./hooks/hooks.js";
 import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
 import { loadLspConfig } from "./lsp/config.js";
@@ -603,19 +597,16 @@ async function main() {
 
   const registry = new ToolRegistry();
   for (const t of [
-    readFileTool, listDirTool, writeFileTool, editFileTool, notebookEditTool,
+    readFileTool, writeFileTool, editFileTool,
     execShellTool, jobOutputTool, jobStopTool,
     grepFilesTool, fileSearchTool, askUserTool,
     // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
     todoWriteTool, skillTool, agentTool, scheduleTool,
-    notifyUserTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
     monitorTool,
-    configTool, sendMessageTool,
-    cronCreateTool, cronDeleteTool, cronListTool,
   ]) {
     registry.register(t);
   }
@@ -941,7 +932,6 @@ async function main() {
     } : {}),
     fetchImpl: fetch,
     extractFromPage,
-    notifyUser: (m: string) => notify("dao", m), // NotifyUser 用;主会话与子代理均可(复用现成的桌面通知)
     setMode: (mode: "normal" | "plan") => {
       session.mode = mode;
     },

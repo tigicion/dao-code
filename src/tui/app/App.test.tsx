@@ -970,8 +970,8 @@ describe("App", () => {
     let ap: ApprovalPrompt | null = null;
     const { stdin } = render(<App {...makeDeps({ register: ({ approvalPrompt }) => { ap = approvalPrompt; } })} />);
     await delay();
-    const p1 = ap!([{ id: "a", toolName: "ListDir", capability: "read", summary: "list /tmp/x" }]);
-    const p2 = ap!([{ id: "b", toolName: "ListDir", capability: "read", summary: "list /tmp/y" }]);
+    const p1 = ap!([{ id: "a", toolName: "Glob", capability: "read", summary: "list /tmp/x" }]);
+    const p2 = ap!([{ id: "b", toolName: "Glob", capability: "read", summary: "list /tmp/y" }]);
     await delay();
     stdin.write("y"); // 解决队首
     await delay();

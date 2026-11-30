@@ -102,9 +102,9 @@ const toLines = (s: string): string[] => s.replace(/\n$/, "").split("\n");
 
 // 工具动作词(toolStart 时参数尚在流式中,只有名字)——用于 live 进度行。
 const VERB: Record<string, string> = {
-  Read: "ui.verb.readFile", ListDir: "ui.verb.listDir", Grep: "ui.verb.grepFiles", Glob: "ui.verb.fileSearch",
+  Read: "ui.verb.readFile", Grep: "ui.verb.grepFiles", Glob: "ui.verb.fileSearch",
   Bash: "ui.verb.execShell", JobOutput: "ui.verb.execPoll", JobStop: "ui.verb.execKill",
-  Write: "ui.verb.writeFile", Edit: "ui.verb.editFile", MultiEdit: "ui.verb.multiEdit", NotebookEdit: "ui.verb.notebookEdit", WebSearch: "ui.verb.webSearch",
+  Write: "ui.verb.writeFile", Edit: "ui.verb.editFile", MultiEdit: "ui.verb.multiEdit", WebSearch: "ui.verb.webSearch",
   WebFetch: "ui.verb.fetchUrl", TodoWrite: "ui.verb.todoWrite", AskUserQuestion: "ui.verb.askUser", agent: "ui.verb.agent",
 };
 const toolVerb = (name: string): string => (VERB[name] ? t(VERB[name]!) : name);
@@ -117,7 +117,6 @@ function activityLabel(name: string, argsJson: string): string {
   const q = (v: unknown) => JSON.stringify(s(v));
   switch (name) {
     case "Read": return `${toolVerb(name)} ${s(a.path)}${a.offset ? ` :${a.offset}` : ""}`;
-    case "ListDir": return `${toolVerb(name)} ${s(a.path) || "."}`;
     case "Grep": return `${toolVerb(name)} ${q(a.pattern)}${a.glob ? ` (${s(a.glob)})` : ""}`;
     case "Glob": return `${toolVerb(name)} ${s(a.glob)}`;
     case "Bash": return `$ ${s(a.command).split("\n")[0]!.slice(0, 80)}`;
@@ -126,7 +125,6 @@ function activityLabel(name: string, argsJson: string): string {
     case "Write": return `${toolVerb(name)} ${s(a.path)}`;
     case "Edit": return `${toolVerb(name)} ${s(a.path)}`;
     case "MultiEdit": return `${toolVerb(name)} ${s(a.path)}${Array.isArray(a.edits) ? t("ui.tool.editGroups", a.edits.length) : ""}`;
-    case "NotebookEdit": return `${toolVerb(name)} ${s(a.path)} #${typeof a.cell_index === "number" ? a.cell_index : "?"}`;
     case "WebSearch": return `${toolVerb(name)} ${q(a.query)}`;
     case "WebFetch": return `${toolVerb(name)} ${s(a.url)}`;
     case "TodoWrite": return t("ui.tool.todoWrite");
@@ -153,7 +151,6 @@ function resultDetail(name: string, ok: boolean, content: string): string {
   const n = lines.length;
   switch (name) {
     case "Read": return t("ui.detail.lines", n);
-    case "ListDir": return content.startsWith("(") ? content : t("ui.detail.items", n);
     case "Grep": return content.startsWith("(") ? content : t("ui.detail.matches", n);
     case "Glob": return content.startsWith("(") ? content : t("ui.detail.found", n);
     case "Write": return t("ui.detail.lines", n); // 合成行数,不回显工具层中文(英文 locale 下不漏「N 行」)

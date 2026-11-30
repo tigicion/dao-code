@@ -118,7 +118,6 @@ export const zh: Record<string, string> = {
   "cmd.exit": "退出",
   // 工具动作词(live 进度行)
   "ui.verb.readFile": "读取",
-  "ui.verb.listDir": "列目录",
   "ui.verb.grepFiles": "搜索",
   "ui.verb.fileSearch": "查找",
   "ui.verb.execShell": "执行",
@@ -127,7 +126,6 @@ export const zh: Record<string, string> = {
   "ui.verb.writeFile": "写入",
   "ui.verb.editFile": "编辑",
   "ui.verb.multiEdit": "多处编辑",
-  "ui.verb.notebookEdit": "编辑笔记本",
   "ui.verb.webSearch": "网页搜索",
   "ui.verb.fetchUrl": "抓取",
   "ui.verb.todoWrite": "更新清单",

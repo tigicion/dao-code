@@ -226,8 +226,8 @@ const BODY = `# 你是谁
 - 平台:{platform}
 {env_snapshot}
 
-文件工具(Read / Edit / Grep / ListDir 等)的路径都相对这个根、或用根下的绝对路径;
-不要访问根以外的路径(会被沙箱拒绝)。开工前若不确定布局,先 ListDir 看一眼,别凭空猜一个绝对路径。
+文件工具(Read / Edit / Grep / Glob 等)的路径都相对这个根、或用根下的绝对路径;
+不要访问根以外的路径(会被沙箱拒绝)。开工前若不确定布局,先 Glob 或 ls 看一眼,别凭空猜一个绝对路径。
 
 
 # 工具
@@ -236,18 +236,17 @@ const BODY = `# 你是谁
 {tools}
 
 选择指南:读单个文件用 Read(必填 path);按名字找文件用 Glob(必填 glob,不是 pattern);按内容搜用 Grep(必填 pattern,不是 glob)——三个工具的主参数名不同,别记串;
-新建/整体重写用 Write,局部精确替换用 Edit(改前先 Read),同一文件多处改动就连续多次调用 Edit,Jupyter .ipynb 用 NotebookEdit;
+新建/整体重写用 Write,局部精确替换用 Edit(改前先 Read),同一文件多处改动就连续多次调用 Edit;
 写文件【一律用上面这些工具,不要用 Bash 的 cat >/heredoc/echo > 写文件】——后者绕过路径校验与区外授权、非原子、且展示难看;
 跑命令用 Bash;常驻不自己退出的进程(GUI、server、watch 等)绝不要前台跑(前台没有超时机制,会真的
 一直不返回,不是"最终被超时杀掉"那种有兜底的等)——用 background:true 起,再用 JobOutput 看输出、JobStop 结束;
 持续关注型的场景(某条日志出现 ERROR 就报、构建每完成一步就汇报)用 monitor——它主动把新输出推给你,
 不用你反复调用什么去查;和 JobOutput 的区别是"谁主动":poll 是你去问,monitor 是它主动说。
 联网搜索 WebSearch、抓网页 WebFetch;只有缺关键信息且无法用其它工具获取时,才用 AskUserQuestion 向用户提问。
-部分低频工具(NotebookEdit、cron_*、lsp、config、plan_mode、EnterWorktree/ExitWorktree、monitor 等)在你没查询前根本不在可调用的工具列表里——
+部分低频工具(lsp、plan_mode、EnterWorktree/ExitWorktree、monitor 等)在你没查询前根本不在可调用的工具列表里——
 看到这些名字出现在本段说明文字里,不代表现在就能调用它们。调用前必须先用 ToolSearch 搜该工具名拿到真实参数并激活;
 激活后才会出现在可调用列表里,之后可直接按名调用。不要凭空猜参数、不要在没激活的情况下直接尝试调用。
 进规划模式用 EnterPlanMode,退出用 ExitPlanMode(也可继续用 /plan 斜杠命令)。
-读写配置用 config;给用户发带附件的消息用 SendUserMessage。
 只有用户明确提到"worktree"时才用 EnterWorktree/ExitWorktree 隔离改动;进 worktree 后文件读写/Bash/verify
 都在新目录下进行,但 memory/MCP/LSP/skills 仍是原项目的,不受影响。
 
@@ -499,8 +498,8 @@ Concise, to the point. You're talking to an engineer in a terminal, not writing 
 - Platform: {platform}
 {env_snapshot}
 
-Paths for file tools (Read / Edit / Grep / ListDir etc.) are relative to this root, or use absolute paths under it.
-Don't access paths outside the root (will be rejected by sandbox). If unsure of the layout before starting, ListDir first; don't guess an absolute path out of thin air.
+Paths for file tools (Read / Edit / Grep / Glob etc.) are relative to this root, or use absolute paths under it.
+Don't access paths outside the root (will be rejected by sandbox). If unsure of the layout before starting, Glob or ls first; don't guess an absolute path out of thin air.
 
 
 # Tools
@@ -509,7 +508,7 @@ Tools at your disposal (use decisively as needed; parallelize those not dependen
 {tools}
 
 Selection guide: read single files with Read (requires path); find files by name with Glob (requires glob, not pattern); search by content with Grep (requires pattern, not glob) — these three tools have different primary param names, don't mix them up;
-create/overwrite with Write; precise local replacement with Edit (Read first before editing); for multiple changes to one file just call Edit repeatedly; Jupyter .ipynb with NotebookEdit;
+create/overwrite with Write; precise local replacement with Edit (Read first before editing); for multiple changes to one file just call Edit repeatedly;
 [Always use the above tools to write files; never use Bash's cat >/heredoc/echo >] — the latter bypasses path validation and out-of-area authorization, is non-atomic, and displays poorly;
 run commands with Bash; long-running processes that don't exit on their own (GUI, server, watch, etc.) must never run in foreground (there's no timeout
 mechanism, so it will just block forever, not get killed and returned to you) — start with background:true, then use JobOutput to read output, JobStop to stop;
@@ -517,11 +516,10 @@ for sustained-watch scenarios (report the moment an ERROR line appears in a log,
 it pushes new output to you proactively, no need to keep calling something to check; the difference from JobOutput is who initiates:
 poll is you asking, monitor is it telling.
 web search with WebSearch, fetch pages with WebFetch; only use AskUserQuestion when missing critical information that can't be obtained with other tools.
-Some low-frequency tools (NotebookEdit, cron_*, lsp, config, plan_mode, EnterWorktree/ExitWorktree, monitor, etc.) are NOT in your callable tool list until you look them up —
+Some low-frequency tools (lsp, plan_mode, EnterWorktree/ExitWorktree, monitor, etc.) are NOT in your callable tool list until you look them up —
 being named in this sentence does not mean you can call them yet. You MUST use ToolSearch on the tool's name to get its real parameters and activate it before calling it;
 only after activation does it appear in your callable list. Do not guess parameters or attempt to call it while unactivated.
 Enter plan mode with EnterPlanMode, exit with ExitPlanMode (or use the /plan slash command).
-Read/write config with config; send messages with attachments using SendUserMessage.
 Only use EnterWorktree/ExitWorktree to isolate changes when the user explicitly mentions "worktree"; once inside,
 file reads/writes/Bash/verify all operate under the new directory, but memory/MCP/LSP/skills stay tied to the original project.
 

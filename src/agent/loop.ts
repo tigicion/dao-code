@@ -295,7 +295,7 @@ async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[]
     .map((m) => ({ type: "image_url" as const, image_url: { url: `data:${m.imageData!.mediaType};base64,${m.imageData!.base64}` } }));
   if (images.length) out.push({ role: "user", content: [...images, { type: "text", text: "[以上图片由 Read 工具读取,请基于图片内容回答用户的问题]" }] });
 
-  const wrote = calls.some((c) => ["Write", "Edit", "NotebookEdit"].includes(c.function.name));
+  const wrote = calls.some((c) => ["Write", "Edit"].includes(c.function.name));
   if (deps.diagnose && wrote && !signal?.aborted) {
     const d = await deps.diagnose();
     if (d) {

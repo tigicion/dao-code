@@ -37,7 +37,7 @@ export interface DecideParams {
 const ALLOW: Verdict = { decision: "allow" };
 const COMMAND_TOOLS = new Set(["Bash", "Monitor"]);
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "Grep"]); // 参与凭据判定
-const WRITE_TOOLS = new Set(["Edit", "Write"]); // 参与边界判定(NotebookEdit 映射为 Edit)
+const WRITE_TOOLS = new Set(["Edit", "Write"]); // 参与边界判定
 
 // 执行类工具的命令串;不是执行类工具返回 null。
 export function commandOf(toolName: string, argsJson: string): string | null {

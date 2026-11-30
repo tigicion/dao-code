@@ -23,7 +23,7 @@ export const BUILTIN_COMMANDS: Record<string, BuiltinCommand> = {
     argHint: "[问题描述]",
     buildPrompt: (a) =>
       `诊断 dao 最近一次会话的问题。步骤:
-1. ListDir .dao/sessions,挑时间戳最大的会话目录。
+1. 用 Bash 跑 ls -t .dao/sessions | head -1 取最新的会话目录。
 2. Read 它的 events.jsonl(事件流)与 state.json(末态 + usage)。
 3. 找异常:报错、未结束的回合(缺 turn_end)、卡死迹象、token/上下文异常。
 4. 用平实语言说明发现 + 给下一步。

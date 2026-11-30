@@ -118,7 +118,6 @@ export const en: Record<string, string> = {
   "cmd.exit": "Exit",
   // Tool action verbs (live progress row)
   "ui.verb.readFile": "Read",
-  "ui.verb.listDir": "List",
   "ui.verb.grepFiles": "Search",
   "ui.verb.fileSearch": "Find",
   "ui.verb.execShell": "Run",
@@ -127,7 +126,6 @@ export const en: Record<string, string> = {
   "ui.verb.writeFile": "Write",
   "ui.verb.editFile": "Edit",
   "ui.verb.multiEdit": "Multi-edit",
-  "ui.verb.notebookEdit": "Edit notebook",
   "ui.verb.webSearch": "Web search",
   "ui.verb.fetchUrl": "Fetch",
   "ui.verb.todoWrite": "Update list",
