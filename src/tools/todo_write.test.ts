@@ -44,7 +44,7 @@ describe("TodoWrite tool", () => {
   });
 
   it("declares plan capability and auto approval", () => {
-    expect(todoWriteTool.capability).toBe("plan");
+    expect(todoWriteTool.capability).toBe("read");
     expect(todoWriteTool.approval).toBe("auto");
     expect(todoWriteTool.name).toBe("TodoWrite");
   });

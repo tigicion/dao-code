@@ -14,7 +14,7 @@ const identity = { host: "test", boot: "boot", pid: 123, start: "start" };
 const identities = { current: () => identity, alive: () => false };
 function open(dir = mkdtempSync(path.join(tmpdir(), "dao-durable-"))) { if (!roots.includes(dir))
     roots.push(dir); const s = new DurableStore(dir, "session", dir, identities); stores.push(s); return s; }
-const checkpoint = (messages: PersistedState["messages"] = []): PersistedState => ({ id: "session", cwd: "/tmp", model: "test", mode: "normal", messages, usage: { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 }, updatedAt: 1, done: false });
+const checkpoint = (messages: PersistedState["messages"] = []): PersistedState => ({ id: "session", cwd: "/tmp", model: "test", messages, usage: { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 }, updatedAt: 1, done: false });
 const run = { taskId: "shell-1", runId: "run-1", kind: "shell" as const, background: true, description: "test", status: "running" as const };
 afterEach(() => { for (const s of stores.splice(0))
     try {

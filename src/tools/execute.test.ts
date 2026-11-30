@@ -292,7 +292,7 @@ describe("headless 会话:第一步必须先用 TodoWrite(硬拦截,不是提醒
     const r = reg(); // 已含 Read(auto)/Write(required)
     r.register(
       defineTool({
-        name: "TodoWrite", description: "", capability: "plan", approval: "auto",
+        name: "TodoWrite", description: "", capability: "read", approval: "auto",
         schema: z.object({}), handler: async () => "TODO_OK",
       }),
     );

@@ -269,6 +269,11 @@ export class ToolRegistry implements ToolDispatcher {
       });
   }
 
+  // 每轮真正发给模型的 tools 数组:内置工具 + 已激活的 MCP 工具。
+  visibleApiTools(lang?: Lang): ApiTool[] {
+    return this.toApiTools((t) => this.isMcpVisible(t.name), lang, { hideUnactivatedDeferred: true });
+  }
+
   async dispatch(name: string, rawArgs: string, ctx: ToolContext): Promise<string> {
     const tool = this.tools.get(name);
     if (!tool) throw new Error(`unknown tool: ${name}`);

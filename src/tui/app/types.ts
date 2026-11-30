@@ -31,8 +31,7 @@ export interface LiveState {
 export interface StatusInfo {
   model: string;
   accountName?: string; // 当前激活的 profile 名(显示在 StatusBar 模型名前)
-  mode: string;
-  permMode?: string; // 有效权限模式:default/bypassPermissions(规划中显示 plan)
+  permMode?: string; // 有效权限模式:default/bypassPermissions
   promptTokens: number;
   completionTokens: number;
   cacheHitRatio: number;
@@ -57,7 +56,7 @@ export interface AppDeps {
   skipBanner?: boolean;
   // 跑一个用户回合:由 index 绑定真实 session/registry/gate;App 提供 events(喂 state)与 signal(ESC 取消)。
   submit: (text: string | ContentPart[], hooks: { events: TurnEvents; signal: AbortSignal }) => Promise<void>;
-  // 斜杠命令(/model /plan /clear /compact /help /exit;以及自定义命令展开成 prompt)。
+  // 斜杠命令(/model /clear /compact /help /exit;以及自定义命令展开成 prompt)。
   runCommand: (line: string) => { handled: boolean; output?: string; exit?: boolean; compact?: boolean; prompt?: string; clearTranscript?: boolean; resumeItems?: TranscriptItem[] } | Promise<{ handled: boolean; output?: string; exit?: boolean; compact?: boolean; prompt?: string; clearTranscript?: boolean; resumeItems?: TranscriptItem[] }>;
   compact: () => Promise<{ before: number; after: number }>;
   getStatus: () => StatusInfo;

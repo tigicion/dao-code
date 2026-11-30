@@ -66,7 +66,6 @@ import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
 import { toolSearchTool } from "./tools/tool_search.js";
-import { enterPlanModeTool, exitPlanModeTool } from "./tools/plan_mode.js";
 import { loadHooks, runHooks } from "./hooks/hooks.js";
 import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
 import { loadLspConfig } from "./lsp/config.js";
@@ -600,7 +599,6 @@ async function main() {
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
     todoWriteTool, skillTool, agentTool, scheduleTool,
-    enterPlanModeTool, exitPlanModeTool,
   ]) {
     registry.register(t);
   }
@@ -834,7 +832,6 @@ async function main() {
   const getRules = () => loadedPerms;
   // 权限模式只有 default / bypassPermissions(yolo);plan 是会话只读状态,仅用于展示。
   const getMode = (): PermissionMode => (yolo ? "bypassPermissions" : "default");
-  const displayMode = (): string => (session.mode === "plan" ? "plan" : getMode());
 
   const gate: ApprovalGate = new PermissionGate({
     getMode,
@@ -926,9 +923,6 @@ async function main() {
     } : {}),
     fetchImpl: fetch,
     extractFromPage,
-    setMode: (mode: "normal" | "plan") => {
-      session.mode = mode;
-    },
     searchTools: (q: string) => {
       // 先搜延迟加载的内置工具,再搜 MCP 工具;两者结果合并返回
       const deferredHits = registry.searchAndActivateDeferred(q, lang);
@@ -998,7 +992,7 @@ async function main() {
     await recoverBackground(store.durable!,backgroundRuntime,taskManager);
     store.bindBackground?.(()=>backgroundRuntime.checkpoint());
     session.messages=repairToolPairs(session.messages,store.durable!);
-    store.saveState({cwd:workspaceRoot,model:session.model,mode:session.mode,title:store.durable?.state()?.title,taskTitle:store.durable?.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
+    store.saveState({cwd:workspaceRoot,model:session.model,title:store.durable?.state()?.title,taskTitle:store.durable?.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
   };
   const recoveryCommand = async (line:string):Promise<string|undefined> => {
     if(!/^\/recovery\b/.test(line))return;
@@ -1006,7 +1000,7 @@ async function main() {
     const [,verb,scope,id,...rest]=line.trim().split(/\s+/);
     const recordDecision=(text:string)=>{
       session.messages.push({role:"user",content:`[用户恢复决定] ${text}`});
-      activeStore!.saveState({cwd:workspaceRoot,model:session.model,mode:session.mode,title:store.state()?.title,taskTitle:store.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
+      activeStore!.saveState({cwd:workspaceRoot,model:session.model,title:store.state()?.title,taskTitle:store.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
     };
     if(verb==="resolve") {store.atomic(()=>{store.resolveTool(scope??"",id??"",rest.join(" "));recordDecision(line);});return "已记录核实决定；请发送下一条指令继续。";}
     if(verb==="decide") {
@@ -1200,7 +1194,7 @@ async function main() {
       // eval 只能拿到 stdout 文本,补上后 evals/run.mjs 才能把它跟 pass/fail 一起归档供事后分析。
       const sessionsDir = path.join(workspaceRoot, ".dao", "sessions");
       const previous = continueFlag ? (cliResumeId ? loadState(sessionsDir,cliResumeId) : findResumable(sessionsDir,workspaceRoot)) : null;
-      if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model); session.mode=previous.mode;Object.assign(session.usage,previous.usage); }
+      if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model);Object.assign(session.usage,previous.usage); }
       const store = createSessionStore(sessionsDir,previous?.id,{cwd:workspaceRoot,durable:true});
       await bindStore(store);
       setObsSession(store.id);
@@ -1219,7 +1213,7 @@ async function main() {
       session.messages.push({ role: "system", content: "[headless 提醒] 当前为无人值守模式,不会有用户在终端输入。所有命令必须是非交互式的——用参数或管道传入所需输入(如 7z -p<密码>、echo <密码> | 7z x),不要让命令等待 stdin。交互式命令会永久卡住。" });
       if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
       const argvCheckpoint = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
       activeScheduler.recover();
@@ -1230,7 +1224,7 @@ async function main() {
       await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(CC 对等:一次性运行也触发)
       await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       store.saveState({
-        cwd: workspaceRoot, model: session.model, mode: session.mode,
+        cwd: workspaceRoot, model: session.model, 
         messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
       });
       store.markDone();
@@ -1267,7 +1261,6 @@ async function main() {
           session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
           if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
           session.setModel(prev.model);
-          session.mode = prev.mode;
           session.usage.promptTokens += prev.usage.promptTokens;
           session.usage.completionTokens += prev.usage.completionTokens;
           session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
@@ -1307,7 +1300,7 @@ async function main() {
         store.saveState({
           cwd: workspaceRoot,
           model: session.model,
-          mode: session.mode,
+          
           title: sessionTitle,
           taskTitle,
           messages: session.messages,
@@ -1554,7 +1547,7 @@ async function main() {
               `  标题:${title}\n` +
               `  目录:${store.dir}\n` +
               `  工作区:${workspaceRoot}\n` +
-              `  模型:${session.model} · 模式:${session.mode}\n` +
+              `  模型:${session.model} · 权限:${getMode()}\n` +
               `  消息:${session.messages.length} 条\n` +
               `  缓存审计:${cachePath}(/audit cache 查看)` };
           }
@@ -1596,7 +1589,7 @@ async function main() {
             processManager.detach(); taskManager.clearRestored();
             scheduler.reset(); store.close?.(); store=next;
             session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
-            session.setModel(st.model);session.mode=st.mode;Object.assign(session.usage,st.usage);sessionTitle=st.title;
+            session.setModel(st.model);Object.assign(session.usage,st.usage);sessionTitle=st.title;
             taskTitle = st.taskTitle ?? firstUserExcerpt(st.messages);
             await bindStore(store); exitSessionId=store.id;setObsSession(store.id);
             persist();scheduler.recover();
@@ -1611,7 +1604,7 @@ async function main() {
           if (name === "branch") {
             const label = line.trim().split(/\s+/).slice(1).join(" ");
             const b = createSessionStore(sessionsDir); // 新会话 id
-            b.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+            b.saveState({ cwd: workspaceRoot, model: session.model, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
             return { handled: true, output: `已把当前会话快照分支为 ${b.id}${label ? `(${label})` : ""}。\n切到该分支上下文:/resume ${b.id}(当前会话不受影响)` };
           }
           if (name === "rename") {
@@ -1681,7 +1674,7 @@ async function main() {
           if (name === "status") {
             const pct = Math.round((contextTokens() / CONTEXT_WINDOW) * 100);
             const flags = [yolo ? "免审批" : "", longTask ? "长任务" : ""].filter(Boolean).join("/") || "—";
-            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${displayMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
+            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${getMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
           }
           if (name === "plugin") {
             if (installedPlugins.length === 0) return { handled: true, output: "未装插件。装:dao plugin add <git-url|路径>(插件根需 plugin.json + skills/)。" };
@@ -1757,15 +1750,13 @@ async function main() {
               yolo = false;
               return { handled: true, output: "免审批已关闭:恢复默认(工作区内放行,越界/凭据/MCP/灾难命令才问)。" };
             }
-            session.mode = "normal";
             yolo = true;
             return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
           }
           if (name === "mode") {
             const arg = line.trim().split(/\s+/)[1];
-            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "免审批" : "默认"}${session.mode === "plan" ? "(规划只读中)" : ""}。Shift+Tab 在 默认 ↔ 免审批 间切换;也可 /mode <default|yolo>。` };
+            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "免审批" : "默认"}。Shift+Tab 在 默认 ↔ 免审批 间切换;也可 /mode <default|yolo>。` };
             if (arg === "yolo" || arg === "bypass" || arg === "bypassPermissions" || arg === "免审批") {
-              session.mode = "normal";
               yolo = true;
               return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
             }
@@ -1773,7 +1764,7 @@ async function main() {
               yolo = false;
               return { handled: true, output: "权限模式:默认(工作区内放行,越界写入/凭据文件/MCP/灾难命令才问)。" };
             }
-            return { handled: true, output: `未知模式:${arg}(可选 default / yolo;plan 只读规划用 /plan)` };
+            return { handled: true, output: `未知模式:${arg}(可选 default / yolo)` };
           }
           if (name === "goal" || name === "task") { // task 为旧别名
             const arg = line.trim().slice(1).split(/\s+/).slice(1).join(" ").trim();
@@ -1825,8 +1816,8 @@ async function main() {
         getStatus: () => ({
           model: session.model,
           accountName: keySource.startsWith("profile:") ? profilesCfg.activeProfile : keySource ? "CLI" : undefined,
-          mode: session.mode,
-          permMode: displayMode(),
+          
+          permMode: getMode(),
           promptTokens: session.usage.promptTokens,
           completionTokens: session.usage.completionTokens,
           cacheHitRatio: session.cacheHitRatio(),
@@ -1843,7 +1834,6 @@ async function main() {
         cycleMode: () => {
           // Shift+Tab 两档切换:默认 ↔ 免审批(yolo)。
           yolo = !yolo;
-          session.mode = "normal";
           const next: PermissionMode = getMode();
           return next;
         },
@@ -1902,7 +1892,6 @@ async function main() {
           session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
           if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
           session.setModel(prev.model);
-          session.mode = prev.mode;
           session.usage.promptTokens += prev.usage.promptTokens;
           session.usage.completionTokens += prev.usage.completionTokens;
           session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
@@ -1930,7 +1919,7 @@ async function main() {
       // 盲区)不一样,这里连一次完整快照都没有,/resume 也找不到东西续。补上:每个工具轮
       // 落一次盘(同交互态/一次性路径的 onCheckpoint 机制),干净退出前再存一次兜底。
       const persistRepl = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
+        store.saveState({ cwd: workspaceRoot, model: session.model, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       await injectSessionStart(); // SessionStart 注入(首回合前)
       const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl, notice: write,
         user: async (text) => {
@@ -1961,7 +1950,7 @@ async function main() {
           const next=createSessionStore(sessionsDir,id,{cwd:workspaceRoot,durable:true});
           processManager.detach();taskManager.clearRestored();scheduler.reset();store.close?.();store=next;
           session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
-          session.setModel(st.model);session.mode=st.mode;Object.assign(session.usage,st.usage);
+          session.setModel(st.model);Object.assign(session.usage,st.usage);
           await bindStore(store);exitSessionId=store.id;setObsSession(store.id);persistRepl();scheduler.recover();
           return {handled:true,output:`已恢复会话 ${id}。`};
         }

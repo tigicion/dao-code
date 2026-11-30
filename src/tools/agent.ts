@@ -50,7 +50,7 @@ export const agentTool = defineTool({
     `After dispatching: ${END_TURN_EN} ` +
     "Do one- or two-step things yourself (reading a known file, finding a symbol) instead of dispatching. Use investigation/lookup results as-is instead of re-checking them yourself; only when the subagent changed code, verify key conclusions (read the diff, run tests). " +
     "agent_type: see the available subagent types in the system prompt; defaults to general-purpose.",
-  capability: "plan",
+  capability: "read",
   approval: "auto",
   schema: z.object({
     description: z.string().min(1).max(60).describe("3–5 个词的任务简述,用于展示"),

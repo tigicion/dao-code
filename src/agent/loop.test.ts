@@ -711,31 +711,6 @@ describe("runTurn", () => {
 
 
 
-  it("omits write/exec tools in plan mode", async () => {
-    const r = new ToolRegistry();
-    r.register(defineTool({ name: "Read", description: "", capability: "read", approval: "auto", schema: z.object({}), handler: async () => "" }));
-    r.register(defineTool({ name: "Write", description: "", capability: "write", approval: "required", schema: z.object({}), handler: async () => "" }));
-    const s = new Session("SYS", "m");
-    s.addUser("plan something");
-    s.toggleMode();
-    let sentTools: string[] | undefined;
-    await runTurn({
-      session: s,
-      config,
-      registry: r,
-      ctx,
-      gate: stubGate,
-      streamChat: ((opts: StreamChatOptions) => {
-        sentTools = opts.tools?.map((t) => t.function.name);
-        return turn([{ kind: "content", text: "ok" }], { role: "assistant", content: "ok" })();
-      }) as any,
-      executeToolCalls: async () => [],
-      write: () => {},
-    });
-    expect(sentTools).toEqual(["Read"]);
-  });
-
-
   it("forwards the signal to streamChat", async () => {
     const s = new Session("SYS", "m");
     s.addUser("hi");
@@ -841,33 +816,6 @@ describe("runTurn", () => {
       signal: controller.signal,
     });
     expect(called).toBe(0);
-  });
-
-  it("blocks write/exec tool calls at execution in plan mode (does not dispatch them)", async () => {
-    const r = new ToolRegistry();
-    r.register(defineTool({ name: "Read", description: "", capability: "read", approval: "auto", schema: z.object({}), handler: async () => "" }));
-    r.register(defineTool({ name: "Write", description: "", capability: "write", approval: "required", schema: z.object({}), handler: async () => "" }));
-    const s = new Session("SYS", "m");
-    s.addUser("create a file");
-    s.toggleMode(); // → plan
-    let executedCalls = 0;
-    const calls = scripted([
-      turn([], { role: "assistant", content: null, tool_calls: [{ id: "w0", type: "function", function: { name: "Write", arguments: "{}" } }] }),
-      turn([{ kind: "content", text: "can't in plan" }], { role: "assistant", content: "can't in plan" }),
-    ]);
-    await runTurn({
-      session: s,
-      config,
-      registry: r,
-      ctx,
-      gate: stubGate,
-      streamChat: () => calls(),
-      executeToolCalls: (async (cs: any) => { executedCalls += cs.length; return cs.map((c: any) => ({ role: "tool", tool_call_id: c.id, content: "RAN" })); }) as any,
-      write: () => {},
-    });
-    expect(executedCalls).toBe(0); // Write never dispatched in plan
-    const toolMsg = s.messages.find((m) => m.role === "tool");
-    expect(toolMsg?.content).toContain("不可用");
   });
 
   it("runTurn records a cache-audit event via the injected sink", async () => {

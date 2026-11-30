@@ -7,7 +7,6 @@ const canon = (p: string): string => {
   try { return realpathSync(p); } catch { return p; }
 };
 import type { ChatMessage, Usage } from "../client/types.js";
-import type { Mode } from "../tools/tools_for_mode.js";
 import type { TurnEvents } from "../tui/render.js";
 
 // 会话事件日志(append-only,可观测/可重放)+ 状态快照(崩溃恢复/续跑)。
@@ -29,7 +28,6 @@ export interface PersistedState {
   id: string;
   cwd: string;
   model: string;
-  mode: Mode;
   title?: string; // /rename 设置;/resume 列表可显示
   taskTitle?: string; // 首条任务摘录,独立于手动标题;压缩后仍保留,供终端标签命名。
   messages: ChatMessage[];

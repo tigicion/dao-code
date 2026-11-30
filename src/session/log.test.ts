@@ -18,7 +18,6 @@ const msgs = (): ChatMessage[] => [
 const stateInput = (cwd = "/w") => ({
   cwd,
   model: "deepseek-v4-pro",
-  mode: "normal" as const,
   messages: msgs(),
   usage: { promptTokens: 1, completionTokens: 2, cacheHitTokens: 0, cacheMissTokens: 1 },
 });
@@ -31,6 +30,13 @@ describe("SessionStore", () => {
     expect(() => store.saveState({ ...stateInput(), backgroundWait: true })).toThrow();
     expect(loadState(base, store.id)?.backgroundWait).toBeUndefined();
     expect(loadState(base, store.id)?.messages).toEqual(msgs());
+  });
+  it("旧会话 state.json 里残留 mode:'plan' 仍能载入,消息完整", () => {
+    const store = createSessionStore(base);
+    store.saveState({ ...stateInput(), mode: "plan" } as never);
+    const st = loadState(base, store.id)!;
+    expect(st.messages).toEqual(msgs());
+    expect(st.model).toBe("deepseek-v4-pro");
   });
   it("append 事件写入 events.jsonl(逐行 JSON)", () => {
     const s = createSessionStore(base);

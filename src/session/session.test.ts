@@ -6,7 +6,6 @@ describe("Session", () => {
     const s = new Session("SYS", "deepseek-v4-pro");
     expect(s.messages).toEqual([{ role: "system", content: "SYS" }]);
     expect(s.model).toBe("deepseek-v4-pro");
-    expect(s.mode).toBe("normal");
   });
 
   it("appends user messages", () => {
@@ -38,11 +37,10 @@ describe("Session", () => {
     expect(s.messages).toHaveLength(2);
   });
 
-  it("toggleMode flips between normal and plan", () => {
+  it("没有规划模式:会话不再携带 mode 状态", () => {
     const s = new Session("SYS", "m");
-    expect(s.toggleMode()).toBe("plan");
-    expect(s.mode).toBe("plan");
-    expect(s.toggleMode()).toBe("normal");
+    expect("mode" in s).toBe(false);
+    expect("toggleMode" in s).toBe(false);
   });
 
   it("accumulates usage and computes cache hit ratio", () => {

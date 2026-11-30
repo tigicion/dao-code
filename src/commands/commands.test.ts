@@ -126,13 +126,6 @@ describe("dispatchCommand", () => {
     expect(s.model).toBe("deepseek-flash");
   });
 
-  it("/plan toggles mode", () => {
-    const s = sess();
-    dispatchCommand("/plan", s);
-    expect(s.mode).toBe("plan");
-    dispatchCommand("/plan", s);
-    expect(s.mode).toBe("normal");
-  });
 
   it("/clear resets the conversation", () => {
     const s = sess();

@@ -50,7 +50,7 @@ export const todoWriteTool = defineTool({
     "implement X'); when you hit information that invalidates the plan (a crash, a spec mismatch, hidden complexity), update the list content to reflect what " +
     "you now know — just checking off the old wording without changing it isn't an update.\n" +
     "Each task optionally takes activeForm (present continuous, e.g. 'Running tests'); if provided, UI shows it instead of content; falls back to content when omitted.",
-  capability: "plan",
+  capability: "read",
   approval: "auto",
   schema: z.object({
     todos: z
