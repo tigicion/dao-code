@@ -81,12 +81,9 @@ export interface TurnDeps {
   reasoningEffort?: string;
   // 取消信号(ESC/超时):透传给 streamChat 与工具 ctx。
   signal?: AbortSignal;
-  // 以下两个注入源只在工具轮边界消费:异步事件若直接 push,可能插进未闭合的
-  // assistant(tool_calls)/tool 之间,下一次请求会 400。
-  drainMcpNotices?: () => string[]; // MCP server 状态变化(system)
-  drainEnvNotices?: () => string[]; // 环境探测慢字段补投递(system,只主会话)
-  // 上下文超限时压缩后重试本轮(反应式);shouldCompact 为 true 时在工具轮前主动压缩。
-  compact?: () => Promise<void>;
+  // 压缩:每次请求前 shouldCompact 为 true 时以 pressure 调;请求超限时以 overflow 调后重试。
+  // 返回值(若有)作为提示展示。
+  compact?: (reason: "pressure" | "overflow") => Promise<string | void>;
   shouldCompact?: () => boolean;
   // 限流菜单:其它账号列表 + 切换并等凭据就绪(false=切换失败)。
   listOtherAccounts?: () => { name: string }[];
@@ -101,7 +98,9 @@ export interface TurnDeps {
   // 每个工具轮落盘,回合中途异常不连带丢掉已成功的工具调用。
   onCheckpoint?: () => void | Promise<void>;
   backgroundRuntime?: BackgroundRuntime;
-  // 安全边界:投递排队输入/后台结果,返回是否加入了新消息。
+  // 安全边界:异步来源(排队输入/后台结果/MCP 与环境通知)只在这里写入历史——
+  // 直接 push 可能插进未闭合的 assistant(tool_calls)/tool 之间,下一次请求会 400。
+  // 返回是否加入了需要模型回应的新消息。
   onBoundary?: () => Promise<boolean | void>;
 }
 
@@ -117,7 +116,6 @@ interface TurnCtx {
 interface RequestOpts {
   effort?: string;
   maxTokens?: number;
-  forceToolCall?: boolean;
 }
 
 interface Reply {
@@ -139,6 +137,7 @@ async function request(tc: TurnCtx, tools: ApiTools, turn: number, opts: Request
     // 提醒类内容一律 append 进历史(append-only,前缀缓存安全)。
     const sent = session.messages;
     const model = session.model;
+    session.lastSentLength = sent.length;
     const sysRaw = typeof sent[0]?.content === "string" ? sent[0].content : "";
     const toolsRaw = JSON.stringify(tools);
     session.notePrefix({ model, sys: cheapHash(sysRaw), tools: cheapHash(toolsRaw) });
@@ -151,11 +150,7 @@ async function request(tc: TurnCtx, tools: ApiTools, turn: number, opts: Request
         model,
         messages: sent,
         ...(tools.length > 0 ? { tools, parallelToolCalls: true } : {}),
-        extra: {
-          reasoning_effort: opts.effort ?? tc.effort,
-          // tool_choice=required 是否被遵守因 provider 而异(火山方舟一律 400),调用方负责兜底。
-          ...(opts.forceToolCall ? { tool_choice: "required" } : {}),
-        },
+        extra: { reasoning_effort: opts.effort ?? tc.effort },
         ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}),
         onUsage: (u) => {
           session.addUsage(u, model);
@@ -181,8 +176,9 @@ async function request(tc: TurnCtx, tools: ApiTools, turn: number, opts: Request
       if (signal?.aborted) throw e;
       if (isContextLengthError(e) && deps.compact && ctxRetries < 2) {
         ctxRetries++;
-        events.notice("\n[上下文超限,自动压缩后重试…]\n");
-        await deps.compact();
+        events.notice("\n[上下文超限,压缩后重试…]\n");
+        const note = await deps.compact("overflow");
+        if (note) events.notice(`\n[${note}]\n`);
         continue;
       }
       // 后台运行不做 loop 级重试,原样上抛给自己的调用方。
@@ -236,34 +232,18 @@ async function request(tc: TurnCtx, tools: ApiTools, turn: number, opts: Request
 
 // ───────────────────────── 空响应恢复 ─────────────────────────
 
-// 推理耗尽预算后那次强制重试允许的工具:缺的是动作不是信息,Bash 已覆盖查看能力。
-// 网关不校验 tool_calls 是否在 tools 内时(火山方舟)这只是软偏置。
-const FORCED_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
-
 const CONVERGE_HINT =
-  "[提示] 上一轮的思考过程用尽了输出预算,还没有给出最终回答或工具调用就被截断。" +
-  "这一轮的回复第一步必须是一次工具调用,不允许先输出任何推导性自由文本——" +
-  "如果是在反复心算/手工推导同一类计算(坐标偏移、字节位置、进制换算等)," +
-  "直接调用 Bash 或 Write 写一个一次性程序把它跑出来,不要在文字里重新推一遍。" +
-  "惯用的脚本语言(如 python)如果在这个环境里不可用,换一种环境里确实存在的" +
-  "语言/编译器(node、perl、awk,或任务本身已保证存在的编译器如 gcc/cc)写," +
-  "目标是自动化而不是固定某一种语言。" +
-  "更根本的是收敛方式:不要试图在文字里把完整方案想清楚、验证过一切分支后再动手——" +
-  "先写一个局部正确、哪怕明知不完整/大概率有 bug 的版本落地,跑起来看真实结果," +
-  "再根据具体反馈小步修正,比继续在脑内推演更完整的方案更接近目标;每一步只解决" +
-  "当前卡住的这一个具体问题,不要在动手前就想着一次性覆盖所有情况。";
-
-// 记住哪些会话的端点不接受 tool_choice=required,之后直接走普通重试,不再白发一次请求。
-const forcingUnsupported = new WeakSet<Session>();
+  "[提示] 上一轮的思考用尽了输出预算,没有给出回答或工具调用。这一轮先行动:" +
+  "需要计算或验证的东西,用工具写个小程序跑出来;先落地一个不完整的版本,根据真实结果小步修正,不要在思考里推演完整方案。";
 
 // 空响应(无 content 无 tool_calls)不能入库(DeepSeek 会 400),也不能当成"模型说完了":
-// 实测多是推理未收敛。普通空响应原样重发;推理耗尽预算则注入收敛提示,降 effort、
-// 加大 max_tokens、并尽量强制工具调用(网关不支持则回退普通请求)。
+// 实测多是推理未收敛。普通空响应原样重发;推理耗尽预算则注入一次收敛提示,降 effort、加大 max_tokens 重试。
 // 返回非空回复;"aborted" 表示用户取消;undefined 表示重试耗尽。
 async function recoverEmpty(tc: TurnCtx, tools: ApiTools, turn: number, first: Reply): Promise<AssistantMessage | "aborted" | undefined> {
   const { session, events, signal } = tc;
   const maxRetries = envNum("DAO_EMPTY_MAX_RETRIES", 2);
   let reply = first;
+  let hinted = false;
   for (let i = 0; i < maxRetries; i++) {
     if (signal?.aborted) return "aborted";
     if (!reply.truncated) {
@@ -271,25 +251,13 @@ async function recoverEmpty(tc: TurnCtx, tools: ApiTools, turn: number, first: R
       reply = await request(tc, tools, turn);
     } else {
       events.notice("\n[思考耗尽输出预算,提示收敛后重试…]\n");
-      session.messages.push({ role: "system", content: CONVERGE_HINT });
-      const opts: RequestOpts = { effort: "low", maxTokens: envNum("DAO_EMPTY_RETRY_MAX_TOKENS", 256000) };
-      let forcedReply: Reply | undefined;
-      if (!forcingUnsupported.has(session)) {
-        const forced = tools.filter((t) => FORCED_TOOLS.has(t.function.name));
-        try {
-          forcedReply = await request(tc, forced.length ? forced : tools, turn, { ...opts, forceToolCall: true });
-        } catch (e) {
-          if (signal?.aborted || e instanceof ModelUnavailable) throw e;
-          forcingUnsupported.add(session);
-          events.notice("\n[服务端不接受强制工具调用,回退成普通重试…]\n");
-        }
-      }
-      reply = forcedReply ?? await request(tc, tools, turn, opts);
+      if (!hinted) { session.messages.push({ role: "system", content: CONVERGE_HINT }); hinted = true; }
+      reply = await request(tc, tools, turn, { effort: "low", maxTokens: envNum("DAO_EMPTY_RETRY_MAX_TOKENS", 256000) });
     }
     if (!isEmpty(reply.message)) return reply.message;
   }
   events.notice(reply.truncated
-    ? "\n[强制工具调用+加大预算后仍是空响应,结束本轮]\n"
+    ? "\n[降低思考强度+加大预算后仍是空响应,结束本轮]\n"
     : `\n[连续 ${maxRetries + 1} 次空响应,结束本轮]\n`);
   return undefined;
 }
@@ -381,20 +349,17 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       if (!budgetWarned) { budgetWarned = true; events.notice(`\n[成本提醒] 本会话累计约 ¥${session.costCNY().toFixed(2)},已超阈值 ¥${session.budgetCNY}。\n`); }
       if (process.env.DAO_MAX_BUDGET_HARD === "1") { events.notice(`[已达硬预算上限,停止]\n`); return { kind: "failed", error: new Error("已达硬预算上限") }; }
     }
-    // 轮内主动压缩(首轮入口大小已由回合间压缩兜过)。
-    if (t > 0 && deps.compact && deps.shouldCompact?.()) {
-      events.notice("\n[轮内接近上限,自动压缩…]\n");
-      await deps.compact();
+    // 主动压缩:每次请求前检查(含第一轮)。
+    if (deps.compact && deps.shouldCompact?.()) {
+      events.notice("\n[上下文接近上限,压缩中…]\n");
+      const note = await deps.compact("pressure");
+      if (note) events.notice(`\n[${note}]\n`);
+      if (signal?.aborted) return interrupted;
     }
 
     // 边界注入:这里是唯一允许异步来源改写 session.messages 的地方。
     await deps.onBoundary?.();
     if (signal?.aborted) return interrupted;
-    for (const n of deps.drainMcpNotices?.() ?? []) {
-      events.notice(`\n[MCP] ${n}\n`);
-      session.messages.push({ role: "system", content: n });
-    }
-    for (const n of deps.drainEnvNotices?.() ?? []) session.messages.push({ role: "system", content: n });
 
     // 请求模型(空响应则恢复)。
     const tools = apiToolsForMode(deps.registry, session.mode, getLang());

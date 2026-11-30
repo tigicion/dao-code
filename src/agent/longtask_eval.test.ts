@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { runTurn } from "./loop.js";
-import { compactMessages } from "./compact.js";
+import { compactMessages, createCompactor } from "./compact.js";
 import { Session } from "../session/session.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { AssistantMessage, StreamChatOptions, ChatMessage } from "../client/types.js";
@@ -77,19 +77,21 @@ describe("长任务韧性 eval", () => {
       { role: "user", content: "继续" }, { role: "assistant", content: "ok" },
       { role: "user", content: "再继续" }, { role: "assistant", content: "ok2" },
     ];
-    const out = await compactMessages(msgs, { summarize: async () => "早期做了 X 的一部分" }, "[ ] 完成 X 的剩余部分");
+    const out = await compactMessages(msgs, { summarize: async () => "早期做了 X 的一部分", tailTokens: 0, pinned: "[ ] 完成 X 的剩余部分" });
     expect(out[0]).toEqual({ role: "system", content: "SYS" }); // 系统锚穿过压缩
     expect(out.some((m) => typeof m.content === "string" && m.content.includes("完成 X 的剩余部分"))).toBe(true); // 任务清单穿过
   });
 
-  it("压缩失败兜底:summarize 抛错 → 硬截断,任务仍可继续(不因压缩崩)", async () => {
+  it("超限压缩失败兜底:summarize 抛错 → 硬截断,任务仍可继续(不因压缩崩)", async () => {
     const msgs: ChatMessage[] = [
       { role: "system", content: "SYS" },
       { role: "user", content: "a" }, { role: "assistant", content: "1" },
       { role: "user", content: "b" }, { role: "assistant", content: "2" },
       { role: "user", content: "c" }, { role: "assistant", content: "3" },
     ];
-    const out = await compactMessages(msgs, { summarize: async () => { throw new Error("flash down"); } }, "[ ] 任务X");
+    const c = createCompactor({ summarize: async () => { throw new Error("flash down"); }, tailTokens: () => 0, pinned: () => "[ ] 任务X", isOverflow: () => false });
+    const { messages: out, status } = await c.compact(msgs, "overflow");
+    expect(status).toBe("truncated");
     expect(out[0]).toEqual({ role: "system", content: "SYS" });
     expect(out.some((m) => typeof m.content === "string" && m.content.includes("任务X"))).toBe(true);
     expect(out.length).toBeGreaterThan(1); // 没崩,产出了可继续的消息序列
