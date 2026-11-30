@@ -35,7 +35,9 @@
 
 ## 提示词
 
-只在两处说明怎么用:系统提示"可用 skill"小节一句(`skillsSection`),`Skill` 工具描述一段;加载后正文末尾附一句约束(照做、确认步骤用 AskUserQuestion 真问、不因技能换模型或事事派子代理)。
+"匹配就先加载"只在系统提示的技能目录标题里强调一次(`skillsSection`);`Skill` 工具描述只做说明,加载后正文末尾附一句约束(照做、确认步骤用 AskUserQuestion 真问、不因技能换模型或事事派子代理)。
+
+目录标题的强措辞是评测证实过必要的:弱化成一句"匹配就加载"后,debug 类提示触发率从 6/6 掉到 4/7、2/4;恢复后 4/4。改这段前先跑 `ONLY=bug,chat,explain,tiny-edit node evals/skills-trigger.mjs --runs 4` 对比。
 
 ## 会话中途新增
 

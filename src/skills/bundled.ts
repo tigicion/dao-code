@@ -129,7 +129,7 @@ export const BUNDLED_SKILLS: BundledSkill[] = [
   {
     name: "verify",
     description:
-      "要声称完成或提交前,或用户要求审查/复核改动时用。",
+      "用户要求审查/复核改动时,或自己要声称完成、提交前用。",
     body: VERIFY_BODY,
   },
   {

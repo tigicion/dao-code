@@ -160,9 +160,19 @@ export function skillCatalogLines(
 export function skillsSection(skills: Parameters<typeof skillCatalogLines>[0], lang: "zh" | "en" = "zh"): string {
   const lines = skillCatalogLines(skills);
   if (!lines) return "";
+  // 目录标题是唯一一处强调"匹配就先加载"的地方(Skill 工具描述与加载后约束只做说明)。
+  // 评测(evals/skills-trigger.mjs)显示:把这段弱化成一句"匹配就加载",debug 类触发率从 6/6 掉到 4/7 和 2/4。
   const header = lang === "en"
-    ? `\n\n# Available skills\nWhen the task matches a skill's description below, load its body with the Skill tool first, then follow it. Don't load skills that don't match.\n`
-    : `\n\n# 可用 skill\n任务匹配下面某个 skill 的描述时,先用 Skill 工具加载正文再照着做;不匹配就别加载。\n`;
+    ? `\n\n# Available Skills — scan this table before starting any task\n` +
+      `[MANDATORY] If a skill could be relevant to the current task (especially those whose description says "before…" or "must use"), ` +
+      `you MUST load it with the Skill tool and follow it before taking any other action or response — including before asking clarifying questions. ` +
+      `Don't skip it by "just doing it directly", and don't mention a skill without loading it.\n` +
+      `After loading, the skill body is a mandatory workflow (including steps like "present options / get confirmation / phase work"), not a reference; it yields only to the user's current explicit instruction and safety/evidence.\n`
+    : `\n\n# 可用 skill —— 开始任何任务前先扫这张表\n` +
+      `【强制要求】只要某个 skill 可能与当前任务相关(哪怕只有一点可能,尤其其"何时用"写明"在…之前/必须用"的——` +
+      `这类标了【触发时机】的,匹配上就该先加载),就【必须先用 skill 工具加载它、照它做,再做其它任何回应或动作】——` +
+      `包括在澄清提问之前。别凭感觉直接上手而跳过它,也别只提技能名却不调用。\n` +
+      `加载后,skill 正文是【必须照做的流程】(含其中"给用户选项/确认/分阶段"的步骤),不是参考——优先级高于你的默认习惯,仅让位于用户当前明确指令与安全/证据。\n`;
   return header + lines;
 }
 
