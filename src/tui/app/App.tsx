@@ -675,7 +675,7 @@ export function App(deps: AppDeps) {
   const procRef = useRef(false);
   async function flushLeftoverSteering() {
     if (deps.scheduler || procRef.current || busyRef.current) return;
-    // 正常情况下排队输入在上一个回合的下一个工具轮边界就被 drainPending 消费掉了(见 runAgentTurn
+    // 正常情况下排队输入在上一个回合的下一个工具轮边界就被 onBoundary 消费掉了(见 runAgentTurn
     // 里 events.userMessage),这里是兜底:极窄的竞态窗口(模型刚给出最终答案、回合已经收尾,
     // 但用户在这之间敲了回车)会让输入漏在队列里没被那个已经结束的回合消费——直接从真实队列
     // (deps.drainSteering,不是本地镜像)取走,开一个新回合补上,避免漏发也避免和已消费的重复。

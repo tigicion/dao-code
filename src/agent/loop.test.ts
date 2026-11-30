@@ -477,8 +477,8 @@ describe("runTurn", () => {
         throw new Error("模型流空闲超时(120s 未收到数据),已停止本回合");
       })();
     }) as any;
-    // ctx 无 askChoice(headless),不应抛出异常——runTurn 应正常 resolve
-    await runTurn({
+    // ctx 无 askChoice(headless),不应抛出异常——runTurn 应正常 resolve 为 failed
+    const outcome = await runTurn({
       session: s, config, registry: emptyReg(), ctx, gate: stubGate,
       streamChat: streamChatMock,
       executeToolCalls: async () => [],
@@ -486,12 +486,9 @@ describe("runTurn", () => {
     });
     delete process.env.DAO_HARD_RETRY_DELAY_MS;
     expect(call).toBe(2); // 首次 + 重试一次,不再继续
-    // 原有的 system/user 历史保留,末尾追加一条说明情况的 assistant 消息(不是裸异常)
-    expect(s.messages[0]).toEqual({ role: "system", content: "SYS" });
-    expect(s.messages[1]).toEqual({ role: "user", content: "hi" });
-    const last = s.messages.at(-1)!;
-    expect(last.role).toBe("assistant");
-    expect(typeof last.content === "string" && last.content).toContain("重试一次仍未恢复");
+    expect(outcome).toMatchObject({ kind: "failed", error: expect.objectContaining({ message: expect.stringContaining("重试一次仍未恢复") }) });
+    // 历史原样保留,不伪造一条 assistant 说明(模型下一轮会误以为是自己说的)
+    expect(s.messages).toEqual([{ role: "system", content: "SYS" }, { role: "user", content: "hi" }]);
   });
 
   it("过载/超时类(非限流):重试一次仍失败(交互场景)→ 优雅收尾的文案提示可以重新发消息继续", async () => {
@@ -503,16 +500,16 @@ describe("runTurn", () => {
     })()) as any;
     let askChoiceCalled = false;
     const interactiveCtx = { ...ctx, askChoice: async () => { askChoiceCalled = true; return ""; } };
+    const out: string[] = [];
     await runTurn({
       session: s, config, registry: emptyReg(), ctx: interactiveCtx as any, gate: stubGate,
       streamChat: streamChatMock,
       executeToolCalls: async () => [],
-      write: () => {},
+      write: (x) => out.push(x),
     });
     delete process.env.DAO_HARD_RETRY_DELAY_MS;
     expect(askChoiceCalled).toBe(false); // 不再弹菜单问用户,直接自动重试一次后收尾
-    const last = s.messages.at(-1)!;
-    expect(typeof last.content === "string" && last.content).toContain("可稍后重新发送消息继续");
+    expect(out.join("")).toContain("可稍后重新发送消息继续");
   });
 
   it("限流(429):不换模型,原样等待重试", async () => {
@@ -1183,3 +1180,42 @@ describe("sanitizeHistoryForResume", () => {
     expect(sanitizeHistoryForResume(messages)).toEqual(messages);
   });
 });
+
+describe("runTurn 简化后的行为", () => {
+  it("同一会话里服务端拒过 tool_choice 后,下一次预算耗尽直接普通重试,不再白发强制请求", async () => {
+    const s = new Session("SYS", "deepseek-v4-pro");
+    const choiceSeen: unknown[] = [];
+    let call = 0;
+    const streamChatMock = ((opts: StreamChatOptions) => {
+      call++;
+      const choice = (opts.extra as { tool_choice?: unknown } | undefined)?.tool_choice;
+      choiceSeen.push(choice);
+      if (choice === "required") throw new Error("tool_choice is not supported");
+      if (call === 1 || call === 4) { // 每个回合第一次请求都推理耗尽预算
+        opts.onEmptyTruncation?.();
+        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> { return { role: "assistant", content: "" }; })();
+      }
+      return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> { return { role: "assistant", content: "ok" }; })();
+    }) as any;
+    const run = () => runTurn({ session: s, config, registry: emptyReg(), ctx, gate: stubGate, streamChat: streamChatMock, executeToolCalls: async () => [], write: () => {} });
+    s.addUser("a"); await run();
+    s.addUser("b"); await run();
+    expect(choiceSeen).toEqual([undefined, "required", undefined, undefined, undefined]);
+  });
+
+  it("没有 durableStore 时异常中断也补齐悬空的 tool_call,下一次请求不会 400", async () => {
+    const s = new Session("SYS", "deepseek-v4-pro");
+    s.addUser("hi");
+    const streamChatMock = scripted([
+      turn([], { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "X", arguments: "{}" } }] }),
+    ]) as any;
+    const outcome = await runTurn({
+      session: s, config, registry: emptyReg(), ctx, gate: stubGate, streamChat: streamChatMock,
+      executeToolCalls: async () => { throw new Error("executor crashed"); },
+      write: () => {},
+    });
+    expect(outcome.kind).toBe("failed");
+    expect(s.messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "c1" });
+  });
+});
+

@@ -89,7 +89,7 @@ export interface AppDeps {
   // (供 App 决定要不要提示;0 = 没有前台调用在跑,静默不提示)。省略则不绑定这个快捷键。
   convertForegroundToBackground?: () => number;
   // 运行中排队的用户补充输入(steering):敲回车时调用,推进真正的队列(index 侧),
-  // 下一个工具轮边界由 runTurn 的 drainPending 消费——不用等当前这一整个回合跑完。
+  // 下一个工具轮边界由 runTurn 的 onBoundary 消费——不用等当前这一整个回合跑完。
   queueSteering?: (text: string) => void;
   // 取走并清空排队队列的全部内容:ESC 取消排队时用(丢弃返回值,不回填输入框);
   // 回合结束后仍有残留(极窄竞态窗口未被消费)时的兜底路径也用它取走内容开新回合补上。

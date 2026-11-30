@@ -56,11 +56,10 @@ describe("长任务韧性 eval", () => {
     let calls = 0;
     const streamChat = () => { calls++; return boom("DeepSeek API error 529: overloaded"); };
     const s = new Session("SYS", "pro"); s.addUser("go");
-    await runTurn(deps(s, { streamChat })); // 不再 throw,正常 resolve
+    const outcome = await runTurn(deps(s, { streamChat })); // 不再 throw,正常 resolve 为 failed
     expect(calls).toBe(2); // 首次 + 重试一次,不再继续
-    expect(s.messages[0]).toEqual({ role: "system", content: "SYS" });
-    expect(s.messages[1]).toEqual({ role: "user", content: "go" });
-    expect(s.messages.at(-1)!.role).toBe("assistant"); // 收尾消息,不是裸异常
+    expect(outcome.kind).toBe("failed");
+    expect(s.messages).toEqual([{ role: "system", content: "SYS" }, { role: "user", content: "go" }]); // 上下文原样保留
   });
 
   it("致命错误不被吞:400 bad request 返回 failed(不重试)", async () => {

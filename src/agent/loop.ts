@@ -17,20 +17,23 @@ import type { Session } from "../session/session.js";
 import { getLang } from "../i18n/i18n.js";
 import { apiToolsForMode } from "../tools/tools_for_mode.js";
 import { consumeStream, plainEvents, type TurnEvents } from "../tui/render.js";
-import { isContextLengthError, isRateLimitError } from "../client/client.js";
-import { processManager } from "../tools/process_manager.js";
+import { isContextLengthError, isRateLimitError, isTransientError } from "../client/client.js";
 
-// L1.3(2026-07-29 改版):主模型持续过载/超时/网络异常,原地重试一次仍失败 → 不再抛裸
-// 异常崩会话,而是在 runTurn 顶层捕获这个哨兵类型、走优雅收尾(保留 session/todo 上下文、
-// 取消后台任务,交互场景停下汇报进展,headless 场景正常结束)。不用普通 Error 是因为普通
-// Error 会被 runAgent.ts 的兜底链/子代理错误处理当成"任务失败"处理,这里要的是"体面地
-// 停在这里",两者需要能被上层明确区分。
-class ModelUnavailableStop extends Error {
-  constructor(public readonly originalMessage: string) {
-    super(`模型请求持续失败(疑似过载/超时/网络问题),重试一次仍未恢复:${originalMessage}`);
-    this.name = "ModelUnavailableStop";
+type ApiTools = ReturnType<typeof apiToolsForMode>;
+
+// 主模型持续不可用(过载/超时/网络,原地重试一次仍失败)的哨兵:runTurnInner 捕获后以 failed 收尾,
+// 与"真正的请求错误"区分开(后者原样上抛)。
+class ModelUnavailable extends Error {
+  constructor(original: string) {
+    super(`模型请求持续失败(疑似过载/超时/网络问题),重试一次仍未恢复:${original}`);
+    this.name = "ModelUnavailable";
   }
 }
+
+const envNum = (name: string, fallback: number): number => Number(process.env[name]) || fallback;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const hasText = (m: AssistantMessage) => typeof m.content === "string" && m.content.trim().length > 0;
+const isEmpty = (m: AssistantMessage) => !m.tool_calls?.length && !hasText(m);
 
 // 廉价稳定哈希(djb2):只用于"是否变化"的缓存归因指纹,不求抗碰撞。
 function cheapHash(s: string): string {
@@ -39,10 +42,8 @@ function cheapHash(s: string): string {
   return (h >>> 0).toString(36);
 }
 
-// 兜底防线(即便加大了 max_tokens,极端情况——单次输出仍超预算——还是可能截断):
-// tool_call 的 arguments 半截/非法 JSON 不能原样存进历史。dispatch 执行时会按原始内容
-// 报"invalid JSON arguments"(信息不变),但【落库】版本换成合法占位符"{}",防止这条坏
-// 消息在后续每一轮被重发时,被某些校验更严格的 provider(如 ARK)判定成 400 Invalid request body。
+// 半截/非法 JSON 的 tool_call arguments 落库前换成 "{}":执行仍用原始内容(报错信息不变),
+// 但历史里的坏消息会在之后每轮重发,校验严格的 provider(如 ARK)会判 400。
 function sanitizeForHistory(assistant: AssistantMessage): AssistantMessage {
   if (!assistant.tool_calls?.length) return assistant;
   const isValidJson = (s: string): boolean => { try { JSON.parse(s || "{}"); return true; } catch { return false; } };
@@ -55,11 +56,7 @@ function sanitizeForHistory(assistant: AssistantMessage): AssistantMessage {
   };
 }
 
-// 同一道防线,用于【续写/恢复】场景:这条防线只清洗"本进程接下来新生成"的消息,不覆盖
-// "续写时从磁盘加载进来的旧历史"——真实撞见过:一个跑着旧代码(无清洗逻辑)、迟迟没重启的
-// 进程最终把半截 JSON 的消息存进了 state.json,之后用修复后的新版 dao 续写这个会话,
-// 等于把这条已经写死在磁盘上的坏消息重新加载了回来,清洗对它完全不生效。索引/导出给
-// index.ts 在 resume(--continue/-c 与 /resume <id>)时对整份历史也过一遍。
+// 续写/恢复时对从磁盘加载的旧历史做同样的清洗(旧版本进程可能已把坏消息写进 state.json)。
 export function sanitizeHistoryForResume(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => (m.role === "assistant" ? sanitizeForHistory(m) : m));
 }
@@ -78,70 +75,290 @@ export interface TurnDeps {
     gate: ApprovalGate,
   ) => Promise<ToolMessage[]>;
   write: (s: string) => void;
-  // 渲染事件汇:省略则用 plainEvents(write) 复刻终端 ANSI 输出(eval/子代理/非 TTY)。
-  // Ink 路径传入自己的适配器,把流式喂进 React state。
+  // 渲染事件汇:省略则用 plainEvents(write)(eval/子代理/非 TTY);Ink 路径传自己的适配器。
   events?: TurnEvents;
   maxTurns?: number;
-  // reasoning effort 覆盖(子代理 agentDef.effort 传入);省略则用全局 DAO_REASONING_EFFORT。
+  // reasoning effort 覆盖(子代理 agentDef.effort);省略则用 DAO_REASONING_EFFORT,默认 max。
   reasoningEffort?: string;
-  // 中途取消信号(ESC/超时):透传给 streamChat 与工具 ctx;abort 后本回合优雅停止。
+  // 取消信号(ESC/超时):透传给 streamChat 与工具 ctx。
   signal?: AbortSignal;
-  // 回合边界消费的追加消息(SendMessage 给运行中子代理用):每个工具回合前注入为 user 消息。
-  drainPending?: () => string[];
-  // 回合边界注入的 MCP server 状态变化通知(system 角色):server 连接/断开/工具列表变化这类
-  // 异步事件可能在任意时刻发生,不能直接 push 进 session.messages——如果正好落在模型刚发出
-  // 一个 tool_use、还没等到对应 tool_result 的窗口期,历史里就会出现"assistant(tool_calls) 后面
-  // 不是紧跟着 tool 消息"这种结构,下一次请求会被 API 判成 400。所以
-  // 只在工具轮边界(这里)统一消费,保证不会插进一对未闭合的 tool_use/tool_result 中间。
-  drainMcpNotices?: () => string[];
-  // 回合边界注入的环境探测补充(system 角色):env_snapshot.ts 的慢字段(工具链/git/网络)
-  // 后台探测完才就绪,若比第一条请求慢,就在下一次面向模型的请求前(不限定用户轮次,同一用户
-  // 回合内的工具轮边界也算)补投递一条打了 tag 的 system 消息。只投一次。
-  // 这是主会话专属机制:index.ts 给交互态和 headless(--goal/--eval)两条主会话路径都接了它,
-  // 只有子代理不接(子代理有自己的上下文,不需要宿主机环境快照)。省略=不启用。
-  drainEnvNotices?: () => string[];
-  // L2.2 反应式压缩:streamChat 报"上下文超限"时调用它压缩后重试本轮(估算阈值之外的安全网)。
+  // 以下两个注入源只在工具轮边界消费:异步事件若直接 push,可能插进未闭合的
+  // assistant(tool_calls)/tool 之间,下一次请求会 400。
+  drainMcpNotices?: () => string[]; // MCP server 状态变化(system)
+  drainEnvNotices?: () => string[]; // 环境探测慢字段补投递(system,只主会话)
+  // 上下文超限时压缩后重试本轮(反应式);shouldCompact 为 true 时在工具轮前主动压缩。
   compact?: () => Promise<void>;
-  // §4 轮内主动压缩:每个工具轮前若返回 true 则先 compact()——防长回合中途撞上限(粒度到工具轮)。
   shouldCompact?: () => boolean;
-  // 限流菜单用:返回除当前激活账号外的全部账号名(交互场景,配合 askChoice 里的"切到账号 X"选项)。
-  // 省略/返回空数组 = 菜单不出现账号切换选项,行为同现状。
+  // 限流菜单:其它账号列表 + 切换并等凭据就绪(false=切换失败)。
   listOtherAccounts?: () => { name: string }[];
-  // 切到指定账号并【等凭据真正解析完成】才返回(不能 fire-and-forget,否则切换后立刻重试会用错 apiKey)。
-  // false = 账号不存在或凭据解析失败。
   switchAccountAndWait?: (name: string) => Promise<boolean>;
-  // P2-11 编辑后诊断:本轮有写/改文件时调用,返回非空则作为 [诊断] 系统消息回灌给模型自查自改。
+  // 本轮写/改过文件时调用,返回非空则作为 [诊断] 系统消息回灌。
   diagnose?: () => Promise<string | undefined>;
-  // 背景运行(子代理/后台任务):遇 529 过载不在客户端重试、loop 也不回退,防并行子代理级联放大。
+  // 后台运行(子代理/后台任务):不做任何 loop 级重试,防并行子代理级联放大。
   background?: boolean;
-  // 缓存审计:每次 API 调用把命中/指纹/变更落进根会话 cache.jsonl。省略=不审计。
+  // 缓存审计:每次 API 调用落进根会话 cache.jsonl。
   auditSink?: CacheAuditSink;
-  // 本 runTurn 在 agent 树中的身份(main/子/fork/后台);depth 用于 agentKey 分桶。
   auditId?: { agent: CacheAuditInput["agent"]; subId?: string; depth: number };
-  // 每个工具轮结束后调用一次(存档用):此前只在【整个用户回合】跑完才落盘一次(index.ts 的
-  // persist()),回合中途崩溃(如触发了某个未预料的 API 错误)会连带丢掉这一整个回合里此前
-  // 已经成功的所有工具调用——哪怕只有最后一步真正出了问题。省略=不额外存档(子代理/一次性
-  // 运行没有独立会话文件,不需要这层)。
+  // 每个工具轮落盘,回合中途异常不连带丢掉已成功的工具调用。
   onCheckpoint?: () => void | Promise<void>;
   backgroundRuntime?: BackgroundRuntime;
-  // 通常在安全边界投递并报告是否加入新消息；最后一个可用模型轮只检查是否还有待处理的消息。
+  // 安全边界:投递排队输入/后台结果,返回是否加入了新消息;"peek" 用于最后一个可用轮,只检查不投递。
   onBoundary?: (mode?: "peek") => Promise<boolean | void>;
 }
+
+// 一个回合内共享的只读上下文。
+interface TurnCtx {
+  deps: TurnDeps;
+  session: Session;
+  events: TurnEvents;
+  signal?: AbortSignal;
+  effort: string;
+}
+
+interface RequestOpts {
+  effort?: string;
+  maxTokens?: number;
+  forceToolCall?: boolean;
+}
+
+interface Reply {
+  message: AssistantMessage;
+  // finish_reason=length 且无 content/tool_calls:推理把输出预算烧光了。
+  truncated: boolean;
+}
+
+// ───────────────────────── 单次请求(带韧性) ─────────────────────────
+
+// 一次"请求模型":流式 + 上下文超限压缩重试 + 限流退避/换账号 + 过载原地重试一次。
+async function request(tc: TurnCtx, tools: ApiTools, turn: number, opts: RequestOpts = {}): Promise<Reply> {
+  const { deps, session, events, signal } = tc;
+  let ctxRetries = 0;
+  let transientRetried = false;
+  let rateLimitRetries = 0;
+  for (;;) {
+    // 【缓存纪律】请求体就是 session.messages 本身,绝不在尾部临时拼每轮变化的内容;
+    // 提醒类内容一律 append 进历史(append-only,前缀缓存安全)。
+    const sent = session.messages;
+    const model = session.model;
+    const sysRaw = typeof sent[0]?.content === "string" ? sent[0].content : "";
+    const toolsRaw = JSON.stringify(tools);
+    session.notePrefix({ model, sys: cheapHash(sysRaw), tools: cheapHash(toolsRaw) });
+    let truncated = false;
+    try {
+      deps.backgroundRuntime?.modelRequested();
+      const gen = deps.streamChat({
+        baseUrl: deps.config.baseUrl,
+        apiKey: deps.config.apiKey,
+        model,
+        messages: sent,
+        ...(tools.length > 0 ? { tools, parallelToolCalls: true } : {}),
+        extra: {
+          reasoning_effort: opts.effort ?? tc.effort,
+          // tool_choice=required 是否被遵守因 provider 而异(火山方舟一律 400),调用方负责兜底。
+          ...(opts.forceToolCall ? { tool_choice: "required" } : {}),
+        },
+        ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}),
+        onUsage: (u) => {
+          session.addUsage(u, model);
+          deps.auditSink?.record({
+            agent: deps.auditId?.agent ?? "main",
+            ...(deps.auditId?.subId ? { subId: deps.auditId.subId } : {}),
+            depth: deps.auditId?.depth ?? 0,
+            turn, model, usage: u, sys: sysRaw, tools: toolsRaw, tail: "",
+            // 惰性:只有审计真正开启时才序列化整段历史。
+            ...(deps.auditId?.agent === "main" ? { msgs: () => JSON.stringify(sent) } : {}),
+          });
+        },
+        // 服务端内容过滤返回的是通用拒答文案,混在正常回合里看不出来;确定性拦截,重试无意义,只提示。
+        onFinishReason: (r) => {
+          if (r === "content_filter") events.notice("\n[⚠ 本轮回复被服务端内容过滤拦截(finish_reason=content_filter),不是模型真实的回答]\n");
+        },
+        onEmptyTruncation: () => { truncated = true; },
+        signal,
+        background: deps.background,
+      });
+      return { message: await consumeStream(gen, events), truncated };
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      if (isContextLengthError(e) && deps.compact && ctxRetries < 2) {
+        ctxRetries++;
+        events.notice("\n[上下文超限,自动压缩后重试…]\n");
+        await deps.compact();
+        continue;
+      }
+      // 后台运行不做 loop 级重试,原样上抛给自己的调用方。
+      if (deps.background) throw e;
+      const msg = e instanceof Error ? e.message : String(e);
+
+      if (isRateLimitError(e)) {
+        const abortErr = () => new Error(`已中止:当前账号触发限流(请求频率/配额超限)。可运行 /account 切换到其它账号后重新发送消息。\n原始错误:${msg}`);
+        if (deps.ctx.askChoice) {
+          // 交互:问用户——等待重试 / 切账号(持久生效)/ 中止。
+          events.notice(`\n[⚠ 请求失败] ${msg}\n`);
+          const accounts = (deps.listOtherAccounts?.() ?? []).map((a) => ({ label: `切到账号「${a.name}」重试`, name: a.name }));
+          const choice = await deps.ctx.askChoice("当前账号触发限流(请求频率/配额超限)。接下来怎么办?", [
+            "等待后用当前模型重试",
+            ...accounts.map((a) => a.label),
+            "中止本轮(稍后可用 /account 切换账号)",
+          ]);
+          const account = accounts.find((a) => a.label === choice);
+          if (account && deps.switchAccountAndWait) {
+            if (await deps.switchAccountAndWait(account.name)) {
+              events.notice(`\n[已切换到账号「${account.name}」,继续重试…]\n`);
+              continue;
+            }
+            events.notice(`\n[切换到账号「${account.name}」失败(账号不存在或凭据解析失败),仍在原账号]\n`);
+          }
+          if (!choice.startsWith("等待")) throw abortErr();
+        } else if (rateLimitRetries >= envNum("DAO_RATE_LIMIT_MAX_RETRIES", 5)) {
+          throw abortErr();
+        }
+        rateLimitRetries++;
+        const waitMs = Math.min(envNum("DAO_RATE_LIMIT_WAIT_MS", 5000) * rateLimitRetries, 30000);
+        events.notice(deps.ctx.askChoice
+          ? `\n[等待 ${Math.round(waitMs / 1000)}s 后重试(仍用当前模型)…]\n`
+          : `\n[限流,等待 ${Math.round(waitMs / 1000)}s 后重试(第 ${rateLimitRetries}/${envNum("DAO_RATE_LIMIT_MAX_RETRIES", 5)} 次)…]\n`);
+        await sleep(waitMs);
+        continue;
+      }
+
+      // 过载/5xx/超时/网络(client 内部重试与非流式兜底已耗尽):原地重试一次,仍失败则体面停下。
+      if (isTransientError(e)) {
+        if (transientRetried) throw new ModelUnavailable(msg);
+        transientRetried = true;
+        events.notice(`\n[请求失败(疑似过载/超时/网络问题),重试一次…]\n`);
+        await sleep(envNum("DAO_HARD_RETRY_DELAY_MS", 1000));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
+// ───────────────────────── 空响应恢复 ─────────────────────────
+
+// 推理耗尽预算后那次强制重试允许的工具:缺的是动作不是信息,Bash 已覆盖查看能力。
+// 网关不校验 tool_calls 是否在 tools 内时(火山方舟)这只是软偏置。
+const FORCED_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
+
+const CONVERGE_HINT =
+  "[提示] 上一轮的思考过程用尽了输出预算,还没有给出最终回答或工具调用就被截断。" +
+  "这一轮的回复第一步必须是一次工具调用,不允许先输出任何推导性自由文本——" +
+  "如果是在反复心算/手工推导同一类计算(坐标偏移、字节位置、进制换算等)," +
+  "直接调用 Bash 或 Write 写一个一次性程序把它跑出来,不要在文字里重新推一遍。" +
+  "惯用的脚本语言(如 python)如果在这个环境里不可用,换一种环境里确实存在的" +
+  "语言/编译器(node、perl、awk,或任务本身已保证存在的编译器如 gcc/cc)写," +
+  "目标是自动化而不是固定某一种语言。" +
+  "更根本的是收敛方式:不要试图在文字里把完整方案想清楚、验证过一切分支后再动手——" +
+  "先写一个局部正确、哪怕明知不完整/大概率有 bug 的版本落地,跑起来看真实结果," +
+  "再根据具体反馈小步修正,比继续在脑内推演更完整的方案更接近目标;每一步只解决" +
+  "当前卡住的这一个具体问题,不要在动手前就想着一次性覆盖所有情况。";
+
+// 记住哪些会话的端点不接受 tool_choice=required,之后直接走普通重试,不再白发一次请求。
+const forcingUnsupported = new WeakSet<Session>();
+
+// 空响应(无 content 无 tool_calls)不能入库(DeepSeek 会 400),也不能当成"模型说完了":
+// 实测多是推理未收敛。普通空响应原样重发;推理耗尽预算则注入收敛提示,降 effort、
+// 加大 max_tokens、并尽量强制工具调用(网关不支持则回退普通请求)。
+// 返回非空回复;"aborted" 表示用户取消;undefined 表示重试耗尽。
+async function recoverEmpty(tc: TurnCtx, tools: ApiTools, turn: number, first: Reply): Promise<AssistantMessage | "aborted" | undefined> {
+  const { session, events, signal } = tc;
+  const maxRetries = envNum("DAO_EMPTY_MAX_RETRIES", 2);
+  let reply = first;
+  for (let i = 0; i < maxRetries; i++) {
+    if (signal?.aborted) return "aborted";
+    if (!reply.truncated) {
+      events.notice(`\n[模型返回空响应,重试(${i + 1}/${maxRetries})…]\n`);
+      reply = await request(tc, tools, turn);
+    } else {
+      events.notice("\n[思考耗尽输出预算,提示收敛后重试…]\n");
+      session.messages.push({ role: "system", content: CONVERGE_HINT });
+      const opts: RequestOpts = { effort: "low", maxTokens: envNum("DAO_EMPTY_RETRY_MAX_TOKENS", 256000) };
+      let forcedReply: Reply | undefined;
+      if (!forcingUnsupported.has(session)) {
+        const forced = tools.filter((t) => FORCED_TOOLS.has(t.function.name));
+        try {
+          forcedReply = await request(tc, forced.length ? forced : tools, turn, { ...opts, forceToolCall: true });
+        } catch (e) {
+          if (signal?.aborted || e instanceof ModelUnavailable) throw e;
+          forcingUnsupported.add(session);
+          events.notice("\n[服务端不接受强制工具调用,回退成普通重试…]\n");
+        }
+      }
+      reply = forcedReply ?? await request(tc, tools, turn, opts);
+    }
+    if (!isEmpty(reply.message)) return reply.message;
+  }
+  events.notice(reply.truncated
+    ? "\n[强制工具调用+加大预算后仍是空响应,结束本轮]\n"
+    : `\n[连续 ${maxRetries + 1} 次空响应,结束本轮]\n`);
+  return undefined;
+}
+
+// ───────────────────────── 工具执行 ─────────────────────────
+
+// plan 模式下不在本轮工具表里的调用直接拒绝(不派发、不审批);其它照常执行。结果按调用顺序返回。
+async function runTools(tc: TurnCtx, calls: ToolCall[], tools: ApiTools): Promise<ToolMessage[]> {
+  const { deps, session, events } = tc;
+  const allowed = session.mode === "plan" ? new Set(tools.map((t) => t.function.name)) : undefined;
+  const runnable = allowed ? calls.filter((c) => allowed.has(c.function.name)) : calls;
+  for (const c of calls) if (!runnable.includes(c)) events.notice(`\n[plan 模式:拒绝 ${c.function.name}]\n`);
+  const ran = runnable.length ? await deps.executeToolCalls(runnable, deps.registry, deps.ctx, deps.gate) : [];
+  const byId = new Map(ran.map((m) => [m.tool_call_id, m]));
+  const results: ToolMessage[] = [];
+  for (const c of calls) {
+    const m = byId.get(c.id) ?? (runnable.includes(c) ? undefined : {
+      role: "tool" as const,
+      tool_call_id: c.id,
+      content: `工具 ${c.function.name} 在 plan 模式下不可用(只读+提方案)。方案设计好后用 ExitPlanMode 退出规划模式再改。`,
+    });
+    if (!m) continue;
+    events.toolResult(c, m);
+    results.push(m);
+  }
+  return results;
+}
+
+// 工具结果之后要追加的消息:图片(tool role 不收 content 数组,走 user)、编辑后诊断、轮数提醒。
+async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[], turn: number, maxTurns: number): Promise<ChatMessage[]> {
+  const { deps, events, signal } = tc;
+  const out: ChatMessage[] = [];
+  const images = results
+    .filter((m) => m.imageData)
+    .map((m) => ({ type: "image_url" as const, image_url: { url: `data:${m.imageData!.mediaType};base64,${m.imageData!.base64}` } }));
+  if (images.length) out.push({ role: "user", content: [...images, { type: "text", text: "[以上图片由 Read 工具读取,请基于图片内容回答用户的问题]" }] });
+
+  const wrote = calls.some((c) => ["Write", "Edit", "NotebookEdit"].includes(c.function.name));
+  if (deps.diagnose && wrote && !signal?.aborted) {
+    const d = await deps.diagnose();
+    if (d) {
+      out.push({ role: "system", content: `[诊断:编辑后检查发现问题,请修复]\n${d}` });
+      events.notice("\n[已注入编辑后诊断]\n");
+    }
+  }
+
+  if (Number.isFinite(maxTurns) && turn === maxTurns - 5) {
+    out.push({ role: "system", content: `[轮数提醒] 接近最大轮数(${turn + 1}/${maxTurns}),请尽快收敛并收尾(必要时逐条对照任务原文核实证据、或派 verify 子代理验证,再向用户汇报现状)。` });
+    events.notice(`\n[轮数提醒:接近最大轮数 ${turn + 1}/${maxTurns}]\n`);
+  }
+  return out;
+}
+
+// ───────────────────────── 回合 ─────────────────────────
 
 // 在已有的 session.messages 上跑一个用户回合,直到模型不再请求工具。
 export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   try { return await runTurnInner(deps); }
   catch (error) {
-    if (deps.ctx.durableStore) {
-      const scope = deps.ctx.toolScope ?? "root";
-      try {
-        deps.session.messages = repairToolPairs(deps.session.messages, deps.ctx.durableStore, scope);
-      } catch {
-        deps.session.messages = repairToolPairs(deps.session.messages);
-      }
-      // Only this turn has stopped; background agents may still be executing tools.
-      try { deps.ctx.durableStore.markInterruptedTools(scope); } catch { /* retain the original failure */ }
-      try { await deps.onCheckpoint?.(); } catch { /* keep repaired history in memory if storage is unavailable */ }
+    // 补齐悬空的 tool_call,否则下一次请求 400。有 durable 日志时按记录还原结果。
+    const store = deps.ctx.durableStore;
+    const scope = deps.ctx.toolScope ?? "root";
+    try { deps.session.messages = repairToolPairs(deps.session.messages, store, scope); }
+    catch { deps.session.messages = repairToolPairs(deps.session.messages); }
+    if (store) {
+      // 只有本回合停了;后台代理可能仍在执行工具。
+      try { store.markInterruptedTools(scope); } catch { /* 保留原始错误 */ }
+      try { await deps.onCheckpoint?.(); } catch { /* 存储不可用时修复后的历史仍留在内存 */ }
     }
     return deps.signal?.aborted
       ? { kind: "interrupted", reason: "user" }
@@ -152,477 +369,86 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
 async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   const { session, signal } = deps;
   const events = deps.events ?? plainEvents(deps.write);
-  // 工具 ctx:直接在调用方长期持有的 deps.ctx 上原地补 signal + 当前模型名,不再 spread 出一份
-  // 临时副本。之前的 spread 曾导致工具用赋值方式写状态(如 EnterWorktree/ExitWorktree 的
-  // ctx.cwd=/ctx.activeWorktree=)只改到这份一次性副本上,回合结束就跟着丢弃——用户发下一条
-  // 消息、index.ts 再次调用 runTurn 时又会从没被污染过的原始 ctx 重新开始,worktree 状态悄悄
-  // 消失。signal 每回合都要按当前值覆盖(没有就删掉),否则上一回合的旧 signal(已经不会再被
-  // abort,但语义上已经过期)会残留到下一回合,被 Bash/fetch 等工具误当成"这一回合也可能被取消"。
-  const toolCtx = deps.ctx;
-  toolCtx.sessionModel = session.model;
-  if (signal) toolCtx.signal = signal;
-  else delete toolCtx.signal;
-  // 边界保护参考:纯量化——主会话不限轮数(undefined→Infinity,靠 token 预算触发 compact),
-  // 子代理传 200。DAO_MAX_TURNS 仍作硬上限覆盖(eval/自动化用)。无质化卡死检测。
+  const tc: TurnCtx = { deps, session, events, signal, effort: deps.reasoningEffort ?? process.env.DAO_REASONING_EFFORT ?? "max" };
+  const interrupted: TurnOutcome = { kind: "interrupted", reason: "user" };
+  // 原地更新长期持有的 ctx(工具会对它赋值,如 EnterWorktree 改 cwd);signal 每回合按当前值覆盖。
+  deps.ctx.sessionModel = session.model;
+  if (signal) deps.ctx.signal = signal;
+  else delete deps.ctx.signal;
+  // 主会话默认不限轮数(靠压缩控制规模),子代理由调用方传入;DAO_MAX_TURNS 为硬上限。
   const maxTurns = deps.maxTurns ?? (Number(process.env.DAO_MAX_TURNS) || Infinity);
-
-  // 预算耗尽后那一次强制重试里,允许模型选的工具。此刻的状态按定义就是"整个输出预算烧在推理上
-  // 却没动手",缺的不是信息是动作;Bash 在功能上已经涵盖读文件/搜索(cat/grep/ls),所以排除
-  // Read/Grep/Glob 并不剥夺查看能力,只是要求这个动作走一条同时也能产出东西的通道。
-  // 局限(2026-07-27 真实重放确认,见下方 requestAssistant extra 里的说明):这道收窄在网关
-  // 不校验 tool_calls 是否落在本次请求 tools 数组内时不是硬墙——补测过"不强制但收窄"这一档,
-  // 5 个样本里 3 个模型仍吐出了不在这份名单里的 TodoWrite,根源是系统提示词的叙事文本
-  // (messages[0],不随某一次请求的 tools 数组收窄)明确写着"多步任务转成 TodoWrite 清单",
-  // 模型凭这段记忆调用,火山网关未拦截。当前留着这道收窄是因为它零成本、且在 tool_choice
-  // 真被接受的 provider 上仍是有意义的信号,不是因为它已被证实能挡住网关不校验的情况。
-  const FORCED_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
-  // 空响应重试直接用的预算(2026-07-28 起不再先按会话默认重试一次,见下方 wasEmptyTruncation
-  // 分支的注释)。2026-08-01 基线预算(client.ts 的 DAO_MAX_OUTPUT_TOKENS 默认值)从 64000
-  // 再上调到 128000 后,重试档同步翻倍到 256000,保持"重试档相对基线留出翻倍余量"这个比例
-  // 不塌缩——如果重试档和基线撞同一个数字,空响应重试就等于原地重发同样的预算,没有实际
-  // 意义。仍保持只有一档、不循环(同样的逻辑此前也验证过:两档设计里那个"中间档"从未真正
-  // 兑现过价值,见下方 wasEmptyTruncation 分支注释)。
-  const ESCALATED_MAX_TOKENS = Number(process.env.DAO_EMPTY_RETRY_MAX_TOKENS) || 256000;
-
-  // 一次"请求模型"的韧性封装:封装流式 + 反应式压缩重试 + 模型回退,失败才上抛(error withholding)。
-  const reasoningEffort = deps.reasoningEffort ?? process.env.DAO_REASONING_EFFORT ?? "max";
-  const requestAssistant = async (tools: ReturnType<typeof apiToolsForMode>, turn: number, effortOverride?: string, maxTokensOverride?: number, forceToolCall?: boolean): Promise<AssistantMessage> => {
-    let ctxRetries = 0; // 本轮反应式压缩次数上限,防压不动时死循环
-    let genericRetried = false; // 过载/超时/网络类异常:原地重试一次的次数上限(不换模型)
-    let rateLimitRetries = 0; // 限流后"等待重试"选了几次(非交互场景下也当退避上限用)
-    const rateLimitMaxRetries = Number(process.env.DAO_RATE_LIMIT_MAX_RETRIES) || 5;
-    for (;;) {
-      // 【缓存纪律】绝不在请求尾部追加每轮变化的内容(发现提示/进度提醒等)。原因:这些是 role:"system"
-      // 消息,被当作前置指令块——尾部一变就把其后【整段对话】的前缀缓存全废掉(实测命中率从 95% 塌到 ~14%)。
-      // 提醒/激活类内容一律【append 进 session.messages】(append-only 增长,缓存安全),而不是这里临时拼。
-      const sent = session.messages;
-      if (deps.auditId?.agent === "main") session.lastSentLength = sent.length; // 记已缓存前缀边界,供蒸馏对齐(只主会话)
-      const model = session.model;
-      // P1-47 缓存归因 + 缓存审计:先算原始内容,notePrefix 与审计共用。tail 恒为空(已无尾部临时注入)。
-      const sysRaw = typeof session.messages[0]?.content === "string" ? (session.messages[0]!.content as string) : "";
-      const toolsRaw = JSON.stringify(tools);
-      const tailRaw = "";
-      session.notePrefix({
-        model,
-        sys: cheapHash(sysRaw),
-        tools: cheapHash(toolsRaw),
-        tail: cheapHash(tailRaw),
-      });
-      try {
-        deps.backgroundRuntime?.modelRequested();
-        const gen = deps.streamChat({
-          baseUrl: deps.config.baseUrl,
-          apiKey: deps.config.apiKey,
-          model,
-          messages: sent,
-          ...(tools.length > 0 ? { tools, parallelToolCalls: true } : {}),
-          // agent 类客户端默认最高思考强度;DAO_REASONING_EFFORT 可覆盖。思考模式下 temperature/top_p 无效。
-          // effortOverride/maxTokensOverride:单次调用级别的临时覆盖(目前只用于 onEmptyTruncation
-          // 重试,见下方),不影响 reasoningEffort/会话默认 maxTokens——那些是整个会话固定的档位,
-          // 这里只压这一次请求。
-          extra: {
-            reasoning_effort: effortOverride ?? reasoningEffort,
-            // 文字层那条"第一步必须是工具调用"管不住 reasoning 阶段(三次真实观测都精确
-            // 撞满同一个 max_tokens 上限,提示注入了但没改变行为),tool_choice 是 API 层
-            // 想要的硬约束,但【是否真被网关遵守因 provider 而异】——2026-07-27 直接探测
-            // 确认火山方舟(评测实际在用的 provider)对 tool_choice=required 一律 400,只认
-            // auto/none;同一请求打 DeepSeek 原生 API 则 200 通过。下方 catch 分支就是给这种
-            // 不支持的网关准备的,在火山上是每次都会走到的主路径,不是罕见兜底。只在那一次
-            // 重试上加,正常回合不受影响。
-            ...(forceToolCall ? { tool_choice: "required" } : {}),
-          },
-          ...(maxTokensOverride ? { maxTokens: maxTokensOverride } : {}),
-          onUsage: (u) => {
-            session.addUsage(u, model); // B-2 按模型记账
-            deps.auditSink?.record({
-              agent: deps.auditId?.agent ?? "main",
-              ...(deps.auditId?.subId ? { subId: deps.auditId.subId } : {}),
-              depth: deps.auditId?.depth ?? 0,
-              turn, model, usage: u, sys: sysRaw, tools: toolsRaw, tail: tailRaw,
-              // msgs=本次实发消息体 → 进缓存指纹 fp.msgs。
-              ...(deps.auditId?.agent === "main" ? { msgs: JSON.stringify(sent) } : {}),
-            });
-          },
-          // finish_reason=content_filter:服务端内容过滤拦截,返回一句通用拒答文案("作为一个
-          // 人工智能语言模型，我还没学习如何回答这个问题...")——语义上是"被拦截了",不是"模型
-          // 真的不知道怎么答",混在正常回合里完全看不出区别。真实撞见过 terminal-bench
-          // password-recovery/protein-assembly 两个任务命中,当时毫无痕迹,只能靠事后手工
-          // replay 复现才查出真相(见 evolution-log.md)。这里加一条明确可见的提示,不改变
-          // 任何裁决/重试逻辑——这类拦截是服务端策略决定的,同样的输入原样重发也是同样结果
-          // (已用 replay 验证过是确定性的,不是偶发抖动),重试没有意义,只做可观测性。
-          onFinishReason: (r) => {
-            if (r === "content_filter") events.notice("\n[⚠ 本轮回复被服务端内容过滤拦截(finish_reason=content_filter),不是模型真实的回答]\n");
-          },
-          onEmptyTruncation: () => { emptyTruncation = true; },
-          signal,
-          background: deps.background, // 背景查询 529 不重试
-        });
-        return await consumeStream(gen, events);
-      } catch (e) {
-        if (signal?.aborted) throw e; // 用户取消:不重试
-        // L2.2 反应式压缩:上下文超限 → 压缩后重试本轮(最多 2 次)。
-        if (isContextLengthError(e) && deps.compact && ctxRetries < 2) {
-          ctxRetries++;
-          events.notice("\n[上下文超限,自动压缩后重试…]\n");
-          await deps.compact();
-          continue;
-        }
-        const msg = e instanceof Error ? e.message : String(e);
-        const rateLimited = isRateLimitError(e);
-        // 过载/5xx/超时/网络类:client.ts 自己的流式重试+非流式兜底已经耗尽才会到这里,
-        // 包成"连接…失败"/"非流式…均失败"这类文案。跟限流互斥(限流走下面单独的分支)。
-        const genericRecoverable = !rateLimited && /5\d\d|overload|529|timeout|超时|连接.*失败|网络|非流式/i.test(msg);
-
-        // 限流:交互场景问用户(等待原地重试/切账号/中止),headless 自动退避重试——这部分
-        // 逻辑不受 2026-07-29 这次改动影响,配额/频率问题跟"模型请求本身有没有响应"是两类
-        // 不同的故障,解法也不同(换账号能救限流,换账号救不了网络/服务端异常)。
-        if (!deps.background && rateLimited && deps.ctx.askChoice) {
-          events.notice(`\n[⚠ 请求失败] ${msg}\n`);
-          const accountOptions = (deps.listOtherAccounts?.() ?? []).map((a) => ({ label: `切到账号「${a.name}」重试`, name: a.name }));
-          const options = [
-            "等待后用当前模型重试",
-            ...accountOptions.map((o) => o.label),
-            "中止本轮(稍后可用 /account 切换账号)",
-          ];
-          const choice = await deps.ctx.askChoice("当前账号触发限流(请求频率/配额超限)。接下来怎么办?", options);
-          if (choice.startsWith("等待")) {
-            rateLimitRetries++;
-            const rateLimitBaseWaitMs = Number(process.env.DAO_RATE_LIMIT_WAIT_MS) || 5000;
-            const waitMs = Math.min(rateLimitBaseWaitMs * rateLimitRetries, 30000);
-            events.notice(`\n[等待 ${Math.round(waitMs / 1000)}s 后重试(仍用当前模型)…]\n`);
-            await new Promise((r) => setTimeout(r, waitMs));
-            continue;
-          }
-          // 切账号是持久的(等同手动 /account),不是"仅本轮"——账号被限流之后没理由下一轮切回去。
-          const matchedAccount = accountOptions.find((o) => o.label === choice);
-          if (matchedAccount && deps.switchAccountAndWait) {
-            const ok = await deps.switchAccountAndWait(matchedAccount.name);
-            if (ok) {
-              events.notice(`\n[已切换到账号「${matchedAccount.name}」,继续重试…]\n`);
-              continue;
-            }
-            // 失败不静默吞掉、不重试同账号(会立刻再撞同一个 429)——落到下面的 throw,把切换失败的原因和
-            // 原始限流错误一起交给用户,而不是悄悄回到等待/中止的选项让用户自己再猜一次发生了什么。
-            events.notice(`\n[切换到账号「${matchedAccount.name}」失败(账号不存在或凭据解析失败),仍在原账号]\n`);
-          }
-          throw new Error(`已中止:当前账号触发限流(请求频率/配额超限)。可运行 /account 切换到其它账号后重新发送消息。\n原始错误:${msg}`);
-        }
-        // 限流(headless/子代理,没人能回答问题):自动等待退避重试,超过上限才放弃——不无限等待。
-        if (!deps.background && rateLimited) {
-          if (rateLimitRetries < rateLimitMaxRetries) {
-            rateLimitRetries++;
-            const rateLimitBaseWaitMs = Number(process.env.DAO_RATE_LIMIT_WAIT_MS) || 5000;
-            const waitMs = Math.min(rateLimitBaseWaitMs * rateLimitRetries, 30000);
-            events.notice(`\n[限流,等待 ${Math.round(waitMs / 1000)}s 后重试(第 ${rateLimitRetries}/${rateLimitMaxRetries} 次)…]\n`);
-            await new Promise((r) => setTimeout(r, waitMs));
-            continue;
-          }
-          throw new Error(`已中止:当前账号触发限流(请求频率/配额超限)。可运行 /account 切换到其它账号后重新发送消息。\n原始错误:${msg}`);
-        }
-
-        // L1.3(2026-07-29 改版):过载/超时/网络类异常——不问、不换备用模型,主模型原地重试
-        // 一次;仍失败就不再往上抛裸异常崩掉整个 episode,交给 runTurn 顶层的 ModelUnavailableStop
-        // 处理做优雅收尾(保留上下文/代办清单、取消后台任务,交互场景停下汇报,headless 场景
-        // 正常结束)。旧版在这里先换备用模型、备用也失败再整轮硬重试最多 2 轮,链路长且每一
-        // 环节都可能引入"备用模型给出跟主模型不一致的判断"这类噪声;新版更简单也更诚实——
-        // 模型端持续故障时,继续套娃重试不会比停下来告诉用户更有价值。
-        if (!deps.background && genericRecoverable) {
-          if (!genericRetried) {
-            genericRetried = true;
-            events.notice(`\n[请求失败(疑似过载/超时/网络问题),重试一次…]\n`);
-            const genericRetryDelayMs = Number(process.env.DAO_HARD_RETRY_DELAY_MS) || 1000;
-            await new Promise((r) => setTimeout(r, genericRetryDelayMs));
-            continue;
-          }
-          throw new ModelUnavailableStop(msg);
-        }
-        throw e; // 其它不可恢复错误(如子代理遇到的任何异常——子代理不重试/不回退,见 background 分支说明)原样上抛
-      }
-    }
-  };
-
   let budgetWarned = false;
-  let emptyTruncation = false; // 本次 requestAssistant 是否命中"reasoning 耗尽预算、content 全程为空"
+
   for (let t = 0; t < maxTurns; t++) {
-    if (signal?.aborted) return { kind: "interrupted", reason: "user" }; // 上一轮工具执行后被取消,直接收尾
-    // P3-17 预算【可选提醒】:设了 budgetCNY 且累计成本超过它 → 提醒一次(不停);
-    // 仅当显式 DAO_MAX_BUDGET_HARD=1 才硬停。默认不拦,把决定权留给用户。
+    if (signal?.aborted) return interrupted;
+
+    // 成本超阈值:提醒一次;DAO_MAX_BUDGET_HARD=1 才硬停。
     if (session.overBudget()) {
       if (!budgetWarned) { budgetWarned = true; events.notice(`\n[成本提醒] 本会话累计约 ¥${session.costCNY().toFixed(2)},已超阈值 ¥${session.budgetCNY}。\n`); }
       if (process.env.DAO_MAX_BUDGET_HARD === "1") { events.notice(`[已达硬预算上限,停止]\n`); return { kind: "failed", error: new Error("已达硬预算上限") }; }
     }
-    // §4 轮内主动压缩:长回合中途逼近上限 → 先压再进下一轮(粒度到工具轮,不等回合末)。
-    // t>0:首轮的入口大小已由回合间压缩兜过,只处理本回合内增长。
+    // 轮内主动压缩(首轮入口大小已由回合间压缩兜过)。
     if (t > 0 && deps.compact && deps.shouldCompact?.()) {
       events.notice("\n[轮内接近上限,自动压缩…]\n");
       await deps.compact();
     }
-    // SendMessage/运行中排队输入:回合边界消费追加的指令(注入为 user 消息)。userMessage 事件让渲染层
-    // 在真正注入的这一刻(而不是用户敲回车排队的那一刻)才展示,时间点对得上模型实际看到它的时机。
+
+    // 边界注入:这里是唯一允许异步来源改写 session.messages 的地方。
     await deps.onBoundary?.();
-    if (signal?.aborted) return { kind: "interrupted", reason: "user" };
-    if (deps.drainPending) {
-      for (const m of deps.drainPending()) {
-        session.messages.push({ role: "user", content: `[追加指令] ${m}` });
-        events.userMessage?.(m);
-      }
+    if (signal?.aborted) return interrupted;
+    for (const n of deps.drainMcpNotices?.() ?? []) {
+      events.notice(`\n[MCP] ${n}\n`);
+      session.messages.push({ role: "system", content: n });
     }
-    // MCP server 状态变化通知:同样放工具轮边界统一消费,不在事件发生的任意时刻直接改
-    // session.messages——避免插进一对还没闭合的 assistant(tool_calls)/tool 消息中间。
-    if (deps.drainMcpNotices) {
-      for (const n of deps.drainMcpNotices()) {
-        events.notice(`\n[MCP] ${n}\n`);
-        session.messages.push({ role: "system", content: n });
-      }
-    }
-    // 环境探测补充:不发 events.notice——这是背景元信息,不像 MCP 状态变化/审视者介入那样
-    // 需要用户立刻关注,静默注入即可,模型看到 tag 自然知道怎么用。
-    if (deps.drainEnvNotices) {
-      for (const n of deps.drainEnvNotices()) {
-        session.messages.push({ role: "system", content: n });
-      }
-    }
-    let assistant: AssistantMessage;
-    let toolCalls: ToolCall[];
-    let hasContent: boolean;
+    for (const n of deps.drainEnvNotices?.() ?? []) session.messages.push({ role: "system", content: n });
+
+    // 请求模型(空响应则恢复)。
     const tools = apiToolsForMode(deps.registry, session.mode, getLang());
+    let assistant: AssistantMessage;
     try {
-      emptyTruncation = false;
-      assistant = await requestAssistant(tools, t);
-      toolCalls = assistant.tool_calls ?? [];
-      hasContent = typeof assistant.content === "string" && assistant.content.trim().length > 0;
-      // 用户中途取消(ESC)、且这一轮确实空手而归(无 content 无 tool_calls):client.ts 对
-      // "abort 时尚无产出"故意不抛错,优雅返回一个空 assistant 消息(见 client.ts isAbort 分支),
-      // 避免半截工具调用把历史搞崩。但这意味着下面的空响应重试逻辑会误把"被打断"当成
-      // "模型真答不出",在用户已经按了 ESC 之后又真的发一次网络请求(该请求同样立刻被 abort
-      // 返回空),白等一轮往返,还甩出两条"模型空响应/连续两次空响应"的误导性提示——这里直接
-      // 收尾。注意:只在真空手时提前退出;若这一轮已经有 content/tool_calls(答完/工具调用后
-      // 才 abort),必须继续走下面的正常入库 + 补齐取消态 tool 结果流程,不能跳过。
-      if (signal?.aborted && toolCalls.length === 0 && !hasContent) return { kind: "interrupted", reason: "user" };
-      // 空内容且无工具调用的回合(只有 reasoning、或被打断)不能直接入库——否则下一轮
-      // DeepSeek 会 400「content or tool_calls must be set」直接崩会话。但也不能悄悄当成
-      // "模型主动决定收尾了"就地结束:蒸馏过 iteration 4 两道题(large-scale-text-editing、
-      // winning-avg-corewars)发现,这种情况实际是模型陷入了长时间未收敛的推理(反复
-      // "wait,这不对…让我重新想想"那种),最后一轮没能收敛出结论或动作,返回了空响应——
-      // 不是真的没有更多要做的了。之前直接 return 会把"没说完"悄悄当成"说完了",且没有
-      // 任何可观测的痕迹,一次性/eval 场景下这类情况会被误判成模型"想清楚了但做错了"的
-      // 干净失败,掩盖了真实问题。改成重试(不入库这次的空响应,原样重发相同的
-      // session.messages);仍是空的才真正结束,但留一条可见提示,不再无声无息消失。
-      // 2026-09 起重试上限从 1 次提到 2 次(累计 3 次空响应才放弃),给 E2004 max_concurrency
-      // 等服务端瞬时故障更多恢复机会。
-      if (toolCalls.length === 0 && !hasContent) {
-        const MAX_EMPTY_RETRIES = Number(process.env.DAO_EMPTY_MAX_RETRIES) || 2;
-        let emptyRetries = 0;
-        let wasEmptyTruncation = emptyTruncation;
-        while (toolCalls.length === 0 && !hasContent && emptyRetries < MAX_EMPTY_RETRIES) {
-          if (signal?.aborted) return { kind: "interrupted", reason: "user" };
-          if (wasEmptyTruncation) {
-            events.notice("\n[思考耗尽输出预算,提示收敛后重试…]\n");
-            session.messages.push({
-              role: "system",
-              content: "[提示] 上一轮的思考过程用尽了输出预算,还没有给出最终回答或工具调用就被截断。" +
-                "这一轮的回复第一步必须是一次工具调用,不允许先输出任何推导性自由文本——" +
-                "如果是在反复心算/手工推导同一类计算(坐标偏移、字节位置、进制换算等)," +
-                "直接调用 Bash 或 Write 写一个一次性程序把它跑出来,不要在文字里重新推一遍。" +
-                "惯用的脚本语言(如 python)如果在这个环境里不可用,换一种环境里确实存在的" +
-                "语言/编译器(node、perl、awk,或任务本身已保证存在的编译器如 gcc/cc)写," +
-                "目标是自动化而不是固定某一种语言。" +
-                "更根本的是收敛方式:不要试图在文字里把完整方案想清楚、验证过一切分支后再动手——" +
-                "先写一个局部正确、哪怕明知不完整/大概率有 bug 的版本落地,跑起来看真实结果," +
-                "再根据具体反馈小步修正,比继续在脑内推演更完整的方案更接近目标;每一步只解决" +
-                "当前卡住的这一个具体问题,不要在动手前就想着一次性覆盖所有情况。",
-            });
-          } else {
-            events.notice(`\n[模型返回空响应,重试(${emptyRetries + 1}/${MAX_EMPTY_RETRIES})…]\n`);
-          }
-          emptyTruncation = false;
-          // reasoning 耗尽预算这一支,文字提示管不住模型在 reasoning 阶段重新完整推导一遍
-          // (317b130+上面这条结构性提示词复测仍然复现:提示确实注入了,但模型的 reasoning
-          // 本身不受"回复内容"层面的指令约束,重试请求同样把预算耗在心算上,再次空响应)。
-          // 单独调低 reasoning_effort 到"low"复测(regex-chess__wEqpsZA)也不够:探测脚本
-          // 证实"low"在正常场景下确实会让模型更早收敛(completion从16001降到8660),但对
-          // 已经陷入具体反复重算循环的这一次重试,completion两次都精确撞满同一个 max_tokens
-          // 上限——说明 reasoning_effort 只是"目标预算"的软提示,遇到强反模式会被压过去。
-          //
-          // 2026-07-27 复盘推翻了当时基于这个观察做出的第三档(把重试预算压到 6000):
-          //  · 压预算是自我实现的失败——上面这段注释自己记录的探测值就是"low 档自然收敛在
-          //    8660",6000 比它还小,等于保证这次重试也被截断;
-          //  · 文字约束本身没有硬保证——同一份真实 trace 里,模型在撞上限之前(不是作为对
-          //    这条重试提示的反应)调用过 Skill(make-plan) 这类不产出任何东西的元工具,
-          //    说明"愿意先调用工具"和"调用的是能真正推进任务的工具"是两件事,文字管不了
-          //    第二件;
-          //  · 代价被量化了:难度受控的前后对比里,这条死法在本家族从 0% 涨到 48.7%,
-          //    这样收尾的 trial 平均只用掉 32.9% 预算就自杀,丢弃 67.1%。
-          // 现在改成:不再压预算,改用 API 层 tool_choice=required 硬性要求吐出工具调用,并把
-          // 可选工具收敛到能产出/能执行的那几个;第一档仍为空再加大预算强制一次。
-          //
-          // 2026-07-27 五组真实重放(同一决策点,只改请求参数)补充了两点原计划没预料到的现实,
-          // 都不需要改动这段逻辑本身(下面的 catch 兜底和这里的分层设计已经把两者都接住了),
-          // 但会改变"这条修复到底靠什么起效"的因果叙述,记录下来避免以后误判:
-          //  · tool_choice=required 在火山方舟(ARK,当前评测实际在用的 provider)被直接 400 拒绝
-          //    ——直接探测确认 auto/none 都是 200,required 和具名函数强制都是 400,与
-          //    parallel_tool_calls 无关,是网关的 API 面限制。同一个请求打 DeepSeek 原生 API
-          //    (api.deepseek.com)则 200 通过、真吐出工具调用——机制本身没问题,卡在网关这层。
-          //    也就是说在 ARK 上,下面的 forced 分支【每次都会走进 catch】,真正生效的其实是
-          //    "加大预算+退回原始全量工具集"这条兜底路径,不是 tool_choice 本身;这条兜底路径
-          //    单独真实测过命中率(小样本,n=3~5)比旧的 6000+无强制基线明显更高。
-          //  · 收窄工具集(forcedTools)在网关不校验 tool_calls 是否落在本次请求 tools 数组内时
-          //    不是硬约束:补测过"不强制但收窄"这一档,模型仍然吐出了不在当次 tools 数组里的
-          //    TodoWrite(5 个样本里 3 个)——根源是系统提示词的叙事文本(messages[0],不受
-          //    某一次请求 tools 数组收窄的约束)明确写着"多步任务转成 TodoWrite 清单",模型
-          //    凭这段记忆调用,网关未拦截。工具集收窄在这类网关上是软偏置,不是可信赖的防线。
-          // 2026-07-28 真实复测(write-compressor,两次独立trial)推翻了"先在默认预算重试一次,
-          //  仍空再加大"这个两档设计:两次真实数据里,第一档(维持默认预算)重试都【同样撞满】,
-          //  各自白白搭进去约200-280秒才轮到加大预算那一档;而加大预算那次,完成时只用了
-          //  7668/4329 token——远低于基线上限,不是"给多少用多少"。这说明"先按兵不动
-          //  试一次默认预算"这个中间档从未兑现过(理论依据是"low档可能自然收敛在更短",但两次
-          //  真实观测里都没发生),而"给更大空间"也没有让模型输出更啰嗦——直接铺开预算反而收敛
-          //  更快。故只保留一次重试,直接用 ESCALATED_MAX_TOKENS,不再分两档;2026-08-01 基线
-          //  预算本身再翻倍到 128000 后,重试档(256000)也只此一档,不再叠加第二档——基线已经
-          //  够大,不需要"重试档=2×基线"之外再留一层"重试档的重试档"。
-          if (wasEmptyTruncation) {
-            const forced = tools.filter((tl) => FORCED_TOOLS.has(tl.function.name));
-            const forcedTools = forced.length > 0 ? forced : tools;
-            // tool_choice 此前在 src/ 里零使用。被拒时必须退回普通重试——否则异常直接上抛、
-            // 整个会话崩掉,比修复前更糟(这条兜底在火山方舟上不是"以防万一",是每次真实评测
-            // 都会走到的主路径,见上方说明)。
-            let forcingUnsupported = false;
-            const attempt = async (maxTokensOverride?: number): Promise<AssistantMessage> => {
-              if (!forcingUnsupported) {
-                try {
-                  return await requestAssistant(forcedTools, t, "low", maxTokensOverride, true);
-                } catch (e) {
-                  if (signal?.aborted) throw e;
-                  forcingUnsupported = true;
-                  events.notice("\n[服务端不接受强制工具调用,回退成普通重试…]\n");
-                }
-              }
-              return await requestAssistant(tools, t, "low", maxTokensOverride);
-            };
-            assistant = await attempt(ESCALATED_MAX_TOKENS);
-            toolCalls = assistant.tool_calls ?? [];
-            hasContent = typeof assistant.content === "string" && assistant.content.trim().length > 0;
-          } else {
-            assistant = await requestAssistant(tools, t);
-            toolCalls = assistant.tool_calls ?? [];
-            hasContent = typeof assistant.content === "string" && assistant.content.trim().length > 0;
-          }
-          emptyRetries++;
-          wasEmptyTruncation = emptyTruncation;
-        }
-        if (toolCalls.length === 0 && !hasContent) {
-          events.notice(wasEmptyTruncation
-            ? "\n[强制工具调用+加大预算后仍是空响应,结束本轮]\n"
-            : `\n[连续 ${emptyRetries + 1} 次空响应,结束本轮]\n`);
-          return { kind: "failed", error: new Error("模型持续空响应") };
-        }
+      const reply = await request(tc, tools, t);
+      assistant = reply.message;
+      if (isEmpty(assistant)) {
+        // abort 时 client 会优雅返回空消息,不能当成"模型空响应"去重试。
+        if (signal?.aborted) return interrupted;
+        const recovered = await recoverEmpty(tc, tools, t, reply);
+        if (recovered === "aborted") return interrupted;
+        if (!recovered) return { kind: "failed", error: new Error("模型持续空响应") };
+        assistant = recovered;
       }
     } catch (e) {
-      // 优雅收尾:保留 session.messages(已有上下文/对话历史不受影响)和 todoStore(TodoWrite
-      // 状态完全独立,这里不碰);取消后台子代理/后台 shell 进程(主会话退出后它们没有
-      // 存在意义,子代理自己遇到这个异常不会走到这里——见 requestAssistant 内 !deps.background
-      // 判据,子代理本就不重试、直接把原始异常上抛给它自己的调用方处理)。
-      if (e instanceof ModelUnavailableStop) {
-        if (!deps.background) {
-          deps.ctx.taskManager?.cancelAll();
-          processManager.reset();
-        }
-        const interactive = !deps.background && !!deps.ctx.askChoice;
-        const note = interactive
-          ? "[模型请求持续失败(疑似过载/超时/网络问题),重试一次仍未恢复。已停止本轮——已有的进展、对话上下文和任务清单都保留,可稍后重新发送消息继续,或用 /account 切换账号。]"
-          : "[模型请求持续失败(疑似过载/超时/网络问题),重试一次仍未恢复。本次运行到此结束,已保留的上下文和任务清单不受影响。]";
-        session.messages.push({ role: "assistant", content: note });
-        events.notice(`\n${note}\n`);
-        return { kind: "failed", error: e };
-      }
-      throw e;
+      if (!(e instanceof ModelUnavailable)) throw e;
+      // 体面停下:上下文、todo、后台任务都保留,由调用方展示错误(交互态暂停会话,headless 结束)。
+      events.notice(`\n[${e.message}。已停止本轮,已有进展和上下文都保留,可稍后重新发送消息继续,或用 /account 切换账号。]\n`);
+      return { kind: "failed", error: e };
     }
-    // 执行仍用原始 assistant/toolCalls(dispatch 报错信息不受影响);落库换成清洗过的版本。
+
+    // 执行用原始 assistant(dispatch 报错信息不变),落库用清洗后的版本。
+    const calls = assistant.tool_calls ?? [];
     session.messages.push(sanitizeForHistory(assistant));
-    if (deps.ctx.durableStore && toolCalls.length) await deps.onCheckpoint?.();
-    if (toolCalls.length === 0) {
+
+    if (calls.length === 0) {
       await deps.onCheckpoint?.();
-      if (signal?.aborted) return { kind: "interrupted", reason: "user" };
-      const newMessages = await deps.onBoundary?.(t + 1 < maxTurns ? undefined : "peek");
-      if (signal?.aborted) return { kind: "interrupted", reason: "user" };
-      if (newMessages) continue;
+      if (signal?.aborted) return interrupted;
+      // 收尾前再过一次边界:有新输入/后台结果就继续;最后一个可用轮只 peek。
+      const more = await deps.onBoundary?.(t + 1 < maxTurns ? undefined : "peek");
+      if (signal?.aborted) return interrupted;
+      if (more) continue;
       return { kind: "completed" };
     }
-    // 取消发生在记录 assistant(tool_calls) 之后、执行之前(模型已答完、用户随即 ESC):
-    // 必须为每个 tool_call 补一条 tool 结果,否则下一轮历史里 assistant(tool_calls) 悬空,
-    // DeepSeek 会 400「assistant message with 'tool_calls' must be followed by tool messages」直接崩会话。
+
+    // durable 模式下执行前先落盘(崩溃后可按日志判断哪些工具已执行)。
+    if (deps.ctx.durableStore) await deps.onCheckpoint?.();
+    // 模型答完、执行前被取消:每个 tool_call 必须配一条结果,否则下次请求 400。
     if (signal?.aborted) {
-      session.messages.push(
-        ...toolCalls.map((tc): ToolMessage => ({ role: "tool", tool_call_id: tc.id, content: "[已取消] 用户中断本回合,未执行该工具。" })),
-      );
+      session.messages.push(...calls.map((c): ToolMessage => ({ role: "tool", tool_call_id: c.id, content: "[已取消] 用户中断本回合,未执行该工具。" })));
       await deps.onCheckpoint?.();
-      return { kind: "interrupted", reason: "user" };
+      return interrupted;
     }
 
-    let turnToolMessages: ToolMessage[] = []; // 本轮工具结果
-    if (session.mode === "plan") {
-      // plan 模式的结构性强制:系统 prompt 仍列出全部工具,模型可能调用写/执行工具,
-      // 但它们不在本轮允许表里——直接拒绝执行(不派发、不弹审批),回一条"不可用"消息。
-      const allowed = new Set(tools.map((t) => t.function.name));
-      const runnable = toolCalls.filter((tc) => allowed.has(tc.function.name));
-      for (const tc of toolCalls) {
-        if (!allowed.has(tc.function.name)) events.notice(`\n[plan 模式:拒绝 ${tc.function.name}]\n`);
-      }
-      const ran = runnable.length
-        ? await deps.executeToolCalls(runnable, deps.registry, toolCtx, deps.gate)
-        : [];
-      const byId = new Map(ran.map((m) => [m.tool_call_id, m]));
-      const toolMessages = toolCalls.map((tc) =>
-        byId.get(tc.id) ?? {
-          role: "tool" as const,
-          tool_call_id: tc.id,
-          content: `工具 ${tc.function.name} 在 plan 模式下不可用(只读+提方案)。方案设计好后用 ExitPlanMode 退出规划模式再改。`,
-        },
-      );
-      for (const tc of toolCalls) {
-        const m = toolMessages.find((tm) => tm.tool_call_id === tc.id);
-        if (m) events.toolResult(tc, m);
-      }
-      turnToolMessages = toolMessages;
-      session.messages.push(...toolMessages);
-    } else {
-      const toolMessages = await deps.executeToolCalls(toolCalls, deps.registry, toolCtx, deps.gate);
-      for (const tc of toolCalls) {
-        const m = toolMessages.find((tm) => tm.tool_call_id === tc.id);
-        if (m) events.toolResult(tc, m);
-      }
-      turnToolMessages = toolMessages;
-      session.messages.push(...toolMessages);
-    }
-
-    // 工具返回了图片 → 在 tool messages 后注入一条 user message 携带 image_url。
-    // 千帆等 OpenAI 兼容 API 的 tool role 不接受 content 数组,故图片走 user message(对标 Kimi 文档的多模态格式)。
-    const imageParts = turnToolMessages
-      .filter((m) => m.imageData)
-      .map((m) => ({ type: "image_url" as const, image_url: { url: `data:${m.imageData!.mediaType};base64,${m.imageData!.base64}` } }));
-    if (imageParts.length > 0) {
-      session.messages.push({ role: "user", content: [...imageParts, { type: "text", text: "[以上图片由 Read 工具读取,请基于图片内容回答用户的问题]" }] });
-    }
-
-    // P2-11 编辑后诊断回灌:本轮改了文件 → 跑诊断命令,有报错就注入 [诊断],模型当轮自查自改。
-    if (deps.diagnose) {
-      const wrote = toolCalls.some((tc) => ["Write", "Edit", "NotebookEdit"].includes(tc.function.name));
-      if (wrote && !signal?.aborted) {
-        const d = await deps.diagnose();
-        if (d) { session.messages.push({ role: "system", content: `[诊断:编辑后检查发现问题,请修复]\n${d}` }); events.notice("\n[已注入编辑后诊断]\n"); }
-      }
-    }
-
-    // 提醒【追加】进对话(append-only,缓存安全),而非每轮拼到请求尾部又撤(那会反复废缓存)。
-    const advisories: string[] = [];
-    if (Number.isFinite(maxTurns) && t === maxTurns - 5) { // 仅在跨入"最后 5 轮"那一刻提醒一次(不每轮刷)
-      advisories.push(`[轮数提醒] 接近最大轮数(${t + 1}/${maxTurns}),请尽快收敛并收尾(必要时逐条对照任务原文核实证据、或派 verify 子代理验证,再向用户汇报现状)。`);
-      events.notice(`\n[轮数提醒:接近最大轮数 ${t + 1}/${maxTurns}]\n`);
-    }
-    if (advisories.length) session.messages.push({ role: "system", content: advisories.join(" ") });
-    // 每个工具轮落一次盘:即便下一轮请求异常上抛(如触发了未预料的 API 错误)导致整个回合
-    // 没能跑完,这一轮及之前已经成功的工具调用也不会连带作废——回合末的 persist() 只是
-    // 再确认一次最终状态,不是唯一一次存档。
+    const results = await runTools(tc, calls, tools);
+    session.messages.push(...results);
+    session.messages.push(...await afterTools(tc, calls, results, t, maxTurns));
     await deps.onCheckpoint?.();
   }
   events.notice("\n[已达最大轮数,停止]\n");
