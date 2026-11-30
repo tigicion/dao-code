@@ -223,6 +223,7 @@ async function main() {
     if (!source) { process.stderr.write("用法:dao skill add <git-url|本地路径> [--user|--project]\n"); process.exit(1); }
     try {
       await installSkills(source, scope, process.cwd(), (s) => process.stdout.write(s));
+      process.stdout.write("(新开的 dao 会话生效;已在运行的会话需重启)\n");
     } catch (e) {
       process.stderr.write(`安装失败:${(e as Error).message}\n`);
       process.exit(1);
