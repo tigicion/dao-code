@@ -65,7 +65,7 @@ export interface AppDeps {
   // Shift+Tab 循环权限模式(CC 风格);返回切换后的模式标签用于提示。省略则不绑定。
   cycleMode?: () => string;
   // App 挂载后注册自己的审批/提问模态,供 index 的 gate 与 ctx.ask 委派。
-  register: (ui: { approvalPrompt: ApprovalPrompt; askUser: (q: string) => Promise<string>; askChoice: (q: string, options: string[], multi?: boolean) => Promise<string> }) => void;
+  register: (ui: { approvalPrompt: ApprovalPrompt; askUser: (q: string) => Promise<string>; askChoice: (q: string, options: string[], multi?: boolean, meta?: import("../../tools/types.js").ChoiceMeta) => Promise<string> }) => void;
   // 桌面通知(标题, 正文);省略则不通知。审批/提问弹窗展示时调用一次,让切走的用户知道 dao 在等确认。
   notify?: (title: string, message: string) => void;
   // 标签标题圆点:需要输入或回合完成时点亮,查看/输入后清除。

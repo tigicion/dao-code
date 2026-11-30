@@ -5,6 +5,13 @@ import type { LspManager } from "../lsp/manager.js";
 export type Capability = "read" | "write" | "exec" | "network";
 export type Approval = "auto" | "suggest" | "required";
 
+// 选择器的附加展示信息:header 标签、"2/3" 进度、每个选项下方的说明(与 options 按下标对齐)。
+export interface ChoiceMeta {
+  header?: string;
+  progress?: string;
+  details?: (string | undefined)[];
+}
+
 export interface ToolContext {
   durableStore?: import("../session/durable_store.js").DurableStore;
   toolScope?: string;
@@ -46,7 +53,7 @@ export interface ToolContext {
   ask?: (question: string) => Promise<string>;
   // 结构化选择(AskUserQuestion 带 options 时用):单选 ↑↓/数字 选 + Enter;多选(multi)用 checkbox(空格/数字切换 + Enter 确认)。
   // 自动附"其他(自己输入)"与"先讨论一下"两项;返回选中项文本(多选逗号分隔)/自填内容/讨论标记。
-  askChoice?: (question: string, options: string[], multi?: boolean) => Promise<string>;
+  askChoice?: (question: string, options: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>;
   // 网络抓取(WebSearch/WebFetch 用);注入,默认全局 fetch。
   fetchImpl?: typeof fetch;
   // WebFetch 智能提取(prompt 参数)用:按 prompt 从抓到的页面原文里提取相关内容;注入,便于测试打桩。

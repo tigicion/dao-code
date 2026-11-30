@@ -104,7 +104,7 @@ import { VERSION } from "./version.js";
 import { createCompactor, compactThreshold, estimateTokens, type CompactReason } from "./agent/compact.js";
 import { todoStore, formatTodos } from "./tools/todo_store.js";
 import type { ChatMessage } from "./client/types.js";
-import type { ToolContext } from "./tools/types.js";
+import type { ToolContext, ChoiceMeta } from "./tools/types.js";
 import type { TranscriptItem } from "./tui/app/types.js";
 
 // 续跑时,把历史消息重建成可见的 transcript(只回放 user/assistant 文本;工具细节在日志里)。
@@ -773,7 +773,7 @@ async function main() {
   // Ink 交互态注册的审批/提问模态(App 挂载后填入);未填则回退 readline。
   let inkApprovalPrompt: ApprovalPrompt | null = null;
   let inkAsk: ((q: string) => Promise<string>) | null = null;
-  let inkAskChoice: ((q: string, opts: string[], multi?: boolean) => Promise<string>) | null = null;
+  let inkAskChoice: ((q: string, opts: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>) | null = null;
 
   // MCP elicitation → ask 层(运行时 server 中途要结构化输入):无字段=确认;有字段=逐项收字符串,留空即取消。
   mcpElicit = async (message, requestedSchema) => {
@@ -897,10 +897,11 @@ async function main() {
     // 只在真正交互式会话里提供——非交互场景不给这个函数,让 AskUserQuestion 工具退回 ctx.ask()(已有
     // 优雅降级:读到空就回"(用户未回答)"),loop.ts 的异常恢复逻辑也据此正确落到 headless 分支。
     ...(interactiveSession ? {
-      askChoice: async (q: string, opts: string[], multi?: boolean) => {
-        if (inkAskChoice) return inkAskChoice(q, opts, multi);
+      askChoice: async (q: string, opts: string[], multi?: boolean, meta?: ChoiceMeta) => {
+        if (inkAskChoice) return inkAskChoice(q, opts, multi, meta);
         const hint = multi ? "(回逗号分隔的多个序号,或直接作答)" : "(回序号选择,或直接作答)";
-        const question = `${q}\n${opts.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}\n${hint}`;
+        const line = (o: string, i: number) => `  ${i + 1}. ${o}${meta?.details?.[i] ? ` — ${meta.details[i]}` : ""}`;
+        const question = `${q}\n${opts.map(line).join("\n")}\n${hint}`;
         const raw = (await ctx.ask!(question)).trim();
         const pick = (s: string) => { const n = Number(s.trim()); return Number.isInteger(n) && n >= 1 && n <= opts.length ? opts[n - 1]! : null; };
         if (multi && /[,，]/.test(raw)) {

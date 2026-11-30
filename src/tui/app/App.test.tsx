@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { App } from "./App.js";
 import type { AppDeps } from "./types.js";
+import type { ChoiceMeta } from "../../tools/types.js";
+
+type AskChoiceFn = (q: string, options: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>;
 import type { ContentPart } from "../../client/types.js";
 import type { ApprovalDecision, ApprovalPrompt } from "../../approval/types.js";
 import { setLang } from "../../i18n/i18n.js";
@@ -733,6 +736,33 @@ describe("App", () => {
     expect(f).toContain("1. 拖拽模式"); // 界面编号保留,模型自带的 "A) " 被剥离
     expect(f).toContain("2. 先选后放");
     expect(f).not.toContain("A)"); // 不再出现 "1. A) …" 这种叠加
+  });
+
+  it("选择器:选项说明显示在 label 下一行,选中只回传 label", async () => {
+    let ask: AskChoiceFn | null = null;
+    const { lastFrame, stdin } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);
+    await delay();
+    const answer = ask!("认证方式?", ["OAuth", "API Key"], false, { details: ["第三方授权登录", undefined] });
+    let f = "";
+    for (let i = 0; i < 20 && !(f = lastFrame()!).includes("第三方授权登录"); i++) await delay(20);
+    const lines = f.split("\n");
+    const labelRow = lines.findIndex((l) => l.includes("1. OAuth"));
+    expect(labelRow).toBeGreaterThanOrEqual(0);
+    expect(lines[labelRow + 1]).toContain("第三方授权登录");
+    expect(f).not.toContain("OAuth - ");
+    stdin.write("\r");
+    expect(await answer).toBe("OAuth");
+  });
+
+  it("选择器:显示 header 与进度", async () => {
+    let ask: AskChoiceFn | null = null;
+    const { lastFrame } = render(<App {...makeDeps({ register: ({ askChoice }) => { ask = askChoice; } })} />);
+    await delay();
+    void ask!("用什么语言?", ["TS", "JS"], false, { header: "语言", progress: "2/3" });
+    let f = "";
+    for (let i = 0; i < 20 && !(f = lastFrame()!).includes("2/3"); i++) await delay(20);
+    expect(f).toContain("语言");
+    expect(f).toContain("2/3");
   });
 
   it("Edit 工具结果渲染红绿 diff(路径 + 增删行)", async () => {
