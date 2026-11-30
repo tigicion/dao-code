@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createDeckBridge } from "./agent/deck_bridge.js";
 import { decideRecovery, recoverBackground, repairToolPairs } from "./session/recovery.js";
 import type { SessionStore } from "./session/log.js";
 import { runShellRunner } from "./tools/shell_runner.js";
@@ -10,7 +9,6 @@ import type { TurnOutcome } from "./agent/background_types.js";
 import { plainEvents, type TurnEvents } from "./tui/render.js";
 import { createInterface, type Interface } from "node:readline/promises";
 import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
-import { promises as fs } from "node:fs";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
@@ -69,7 +67,6 @@ import { loadCustomCommands, expandCommand, type CustomCommand } from "./command
 import { loadSkills, findUserInvocableSkill, skillCatalogLines } from "./skills/skills.js";
 import { BUNDLED_SKILLS, toggleBundled } from "./skills/bundled.js";
 import { loadUsage, saveUsage, recordUsage } from "./skills/usage.js";
-import { makeSkillAdapter } from "./skills/convert.js";
 import { skillTool } from "./tools/skill.js";
 import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
@@ -89,7 +86,6 @@ import { repoMapTool } from "./tools/repo_map.js";
 import { buildRepoMap, wrapRepoMapNotice, repoMapTokenBudget } from "./repomap/index.js";
 import { processManager } from "./tools/process_manager.js";
 import { agentTool } from "./tools/agent.js";
-import { CHALLENGER_PROMPT, REFOCUSER_PROMPT } from "./agent/reflect_prompts.js";
 import type { ApprovalGate } from "./approval/types.js";
 import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
 import { PermissionGate } from "./permissions/gate.js";
@@ -104,7 +100,6 @@ import { auditEnabled } from "./session/audit_switch.js";
 import { createToolAuditSink, type ToolAuditSink, summarizeToolTrace, formatToolReport } from "./tools/tool_audit.js";
 import { createPermAuditSink, type PermAuditSink, summarizePermTrace, formatPermReport } from "./permissions/perm_audit.js";
 import { createSkillAuditSink, type SkillAuditSink, readAllSkillTraces, summarizeSkillTrace, formatSkillReport } from "./skills/skill_audit.js";
-import { createCheckpointer } from "./session/checkpoint.js";
 import { runRepl } from "./repl.js";
 import { dispatchCommand, type CommandResult } from "./commands/commands.js";
 import { runBuiltinCommand } from "./commands/builtin.js";
@@ -134,20 +129,6 @@ function transcriptFromMessages(messages: ChatMessage[]): TranscriptItem[] {
       out.push({ id: id++, kind: "assistant", text: m.content });
   }
   return out;
-}
-
-// 读 settings.json 的 checkpoint.enabled:项目级 > 用户级;缺失/损坏 → false(默认关闭)。
-async function readCheckpointEnabled(userFile: string, projectFile: string | null): Promise<boolean> {
-  const readVal = async (file: string): Promise<boolean | undefined> => {
-    try {
-      const raw = await fs.readFile(file, "utf8");
-      const v = (JSON.parse(raw) as { checkpoint?: { enabled?: unknown } }).checkpoint?.enabled;
-      return typeof v === "boolean" ? v : undefined;
-    } catch { return undefined; }
-  };
-  const projectVal = projectFile ? await readVal(projectFile) : undefined;
-  const userVal = await readVal(userFile);
-  return projectVal ?? userVal ?? false;
 }
 
 async function main() {
@@ -259,10 +240,6 @@ async function main() {
   const continueArgRaw = continueFlagIdx >= 0 ? rawArgs[continueFlagIdx + 1] : undefined;
   const cliResumeId = continueArgRaw && !continueArgRaw.startsWith("-") ? continueArgRaw : undefined;
   const taskFlag = rawArgs.includes("--goal") || rawArgs.includes("--task") || rawArgs.includes("--coordinator"); // --task/--coordinator 为旧别名,均进长任务自主模式(已并入)
-  // 轮内"确定性卡住检测"(assessTurn→挑战者/纠偏者 fork)同样默认关闭,--reflect-challenger 才开。
-  // 这是独立机制,之前一直无条件跑(仅一次性 headless 因
-  // argvPrompt 而被跳过),交互态/非 TTY 多轮管道下每轮都在算 + 命中阈值就 fork 一次 LLM 调用。
-  const reflectChallengerFlag = rawArgs.includes("--reflect-challenger");
   // --eval:评测模式糖,等价于同时 --no-memory --no-skills --no-mcp --no-project-instructions --no-web。
   // 每个子开关也可单独使用。--no-skills 的隔离范围覆盖"磁盘/插件自定义"通道:
   // 磁盘/插件技能 + 自定义子代理定义(.dao/agents)+ 自定义 slash 命令(.dao/commands)——三者都是同一类
@@ -276,18 +253,6 @@ async function main() {
   // 结果。这两个工具会连公网抓取任意内容,污染风险和 MCP server 是同一类,理应和 MCP 一起归入
   // "评测保持纯净"的默认关闭范围。
   const evalFlag = rawArgs.includes("--eval");
-  // 进度提醒(noProgress 计数器,连续 N 轮无实质推进就追加静态提醒)【仅 headless 默认开启】,
-  // --no-progress-advice 显式关;交互式会话(TTY 且非一次性调用)默认不启用——有人盯着,
-  // 卡没卡用户自己看得见,提醒只会打断正常工作流。它保护的是无人值守场景(headless/eval/长任务)。
-  // 和上面 reflectChallengerFlag 是两套独立机制(这个是纯本地计数器,不 fork LLM 调用),互不影响。
-  // 2026-07-19 的 f939ddf 曾把它改成需要显式 --progress-advice 才开,而真实评测从未传过这个参数,
-  // 等于在所有无人值守长任务里静默失去了这道保险(真实案例:一道题的历史通过 trace 里提醒在第 5 轮
-  // 触发、触发后模型立刻收敛写完,回归后同一题再没通过过)。同时判据已修正为"改动文件或执行命令"
-  // (见 loop.ts 的 PROGRESS_TOOLS),误触发率比当初关掉它的时候低得多。
-  // 交互式会话(TTY 且非一次性 prompt)默认不开进度提醒——有人盯着,卡没卡用户看得见,
-  // 提醒只会打断正常工作流。真正的判定见下方 progressAdviceFlag(要等 argvPrompt 解析完,
-  // 才能准确区分交互式与 headless;此处 rawArgs 里 -c/--model 等的【值】不以 - 开头,
-  // 天真地扫位置参数会把 `dao -c <session-id>` 的 id 误当 prompt → 交互式下误开提醒)。
   const noMemory = evalFlag || rawArgs.includes("--no-memory");
   // 只管磁盘/插件技能 + 自定义子代理/命令,不管内置技能(见下面 noBuiltinSkills)。
   const noSkills = evalFlag || rawArgs.includes("--no-skills");
@@ -306,7 +271,7 @@ async function main() {
   const providerIdx = rawArgs.indexOf("--provider");
   const cliProviderRaw = providerIdx >= 0 ? rawArgs[providerIdx + 1] : undefined;
   const cliProvider = (cliProviderRaw === "deepseek" || cliProviderRaw === "volcengine" || cliProviderRaw === "qianfan" || cliProviderRaw === "zhipu" || cliProviderRaw === "anthropic" || cliProviderRaw === "openai") ? cliProviderRaw : undefined;
-  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--obs", "--reflect-challenger", "--progress-advice", "--no-progress-advice", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
+  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--obs", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
   // 同时把每个 flag 后面的参数值也加进 flags(避免被拼成 prompt)
   if (cliApiKey) flags.add(cliApiKey);
   if (cliProviderRaw) flags.add(cliProviderRaw);
@@ -687,9 +652,9 @@ async function main() {
   const lspManager = new LspManager(lspConfig, pathToFileURL(workspaceRoot).href);
   if (Object.keys(lspConfig.servers ?? {}).length > 0) registry.register(lspTool);
 
-  // 代码库地图(aider 风格 repo map):tree-sitter 提取符号 + PageRank 排序。无条件注册
-  // (shouldDefer,模型用 ToolSearch 才展开 schema);构建是否在后台跑见下方 repoMap 预算判断。
-  registry.register(repoMapTool);
+  // 代码库地图(aider 风格 repo map):tree-sitter 提取符号 + PageRank 排序。默认关闭,
+  // 设 DAO_REPO_MAP_TOKENS=<预算> 才注册工具并在启动时后台构建(见下方 repoMap 预算判断)。
+  if (repoMapTokenBudget() > 0) registry.register(repoMapTool);
 
   const lang = getLang();
   const toolSummaries = registry
@@ -834,11 +799,7 @@ async function main() {
 
   // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
   // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
-  const interactiveSession = (process.stdin.isTTY === true || process.env.DAO_DECK_MANAGED === "1") && !argvPrompt;
-  // 进度提醒(noProgress 计数器,连续 N 轮无实质推进就追加静态提醒):仅 headless/一次性场景默认开,
-  // 交互式默认关(有人盯着,卡没卡看得见,提醒只会打断)。用权威的 interactiveSession(基于解析后的
-  // argvPrompt)判定,避免 `dao -c <session-id>` 的 id 被误当 prompt 而在交互式下误开。--no-progress-advice 显式关。
-  const progressAdviceFlag = !rawArgs.includes("--no-progress-advice") && !interactiveSession;
+  const interactiveSession = process.stdin.isTTY === true && !argvPrompt;
   // 快字段(顶层目录/内存)同步瞬时,直接拼进不可变 system prompt。慢字段(工具链/git/网络)
   // 不再同步 await——见下方 envNoticeQueue,避免网络探测拖慢 Ink 挂载(index.ts 里的 runInkApp)。
   const envSnapshot = formatFastEnvFields(probeTopLevelDir(workspaceRoot), probeMemory(), lang === "en");
@@ -857,7 +818,6 @@ async function main() {
       // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
       projectInstructions: projectInstructionsText,
       lang,
-      reflectChallengerEnabled: reflectChallengerFlag,
       interactive: interactiveSession,
     }) + agentTypesSection + skillsSection;
 
@@ -873,7 +833,7 @@ async function main() {
 
   // 代码库地图:后台构建(不阻塞 Ink 挂载;实测 ~500 文件 <1s,大仓库靠 MAX_FILES 截断保护),
   // 构建完作为尾部 system 消息走同一条 drainEnvNotices 通道注入——不进固定前缀,不破 prefix cache。
-  // DAO_REPO_MAP_TOKENS=0 显式禁用。失败静默(repo map 是增强,绝不能拖垮启动)。
+  // 默认关闭,DAO_REPO_MAP_TOKENS=<预算> 开启。失败静默(repo map 是增强,绝不能拖垮启动)。
   // 不跟 --no-project-instructions/--eval 绑定:repo map 是产品内置能力(同 LSP 工具性质),
   // 不是用户注入的内容;aider 的 benchmark 也全程开着 repo map。
   const repoMapBudget = repoMapTokenBudget();
@@ -940,10 +900,7 @@ async function main() {
   const gate: ApprovalGate = new PermissionGate({
     getMode,
     getRules,
-    prompt: async (reqs) => {
-      const clear = deck?.attention("approval", reqs.map(r => r.summary).join("\n"));
-      try { return await (process.env.DAO_DECK_MANAGED === "1" && deck ? deck.approve(reqs) : (inkApprovalPrompt ?? readlinePrompt)(reqs)); } finally { clear?.(); }
-    }, // Ink 态用模态,否则 readline
+    prompt: (reqs) => (inkApprovalPrompt ?? readlinePrompt)(reqs), // Ink 态用模态,否则 readline
     getWorkspaceRoot: () => workspaceRoot,
     getMemoryDir: () => (noMemory ? undefined : memoryDir), // 记忆目录在边界内,编辑免审批
     persistRule: (rule) => { appendPermissionSync(localSettingsFile, "allow", rule); ruleSources.set(`allow:${rule}`, localSettingsFile); },
@@ -1010,13 +967,13 @@ async function main() {
     readMeta: new Map<string, { mtime: number; size: number }>(),
     pendingUnverifiedWrites: new Set<string>(),
     todoWriteRequired: argvPrompt ? { done: false } : undefined,
-    ask: (q: string) => (process.env.DAO_DECK_MANAGED === "1" && deck ? deck.question(q) : inkAsk ? inkAsk(q) : ask(`\n${q}\n> `)),
+    ask: (q: string) => (inkAsk ? inkAsk(q) : ask(`\n${q}\n> `)),
     // 结构化选择:Ink 用 数字/↑↓+Enter 选择器(多选 checkbox);非交互(stdin/eval)退回"编号 + 自由作答"。
     // 只在真正交互式会话里提供——非交互场景不给这个函数,让 AskUserQuestion 工具退回 ctx.ask()(已有
     // 优雅降级:读到空就回"(用户未回答)"),loop.ts 的异常恢复逻辑也据此正确落到 headless 分支。
     ...(interactiveSession ? {
       askChoice: async (q: string, opts: string[], multi?: boolean) => {
-        if (process.env.DAO_DECK_MANAGED !== "1" && inkAskChoice) return inkAskChoice(q, opts, multi);
+        if (inkAskChoice) return inkAskChoice(q, opts, multi);
         const hint = multi ? "(回逗号分隔的多个序号,或直接作答)" : "(回序号选择,或直接作答)";
         const question = `${q}\n${opts.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}\n${hint}`;
         const raw = (await ctx.ask!(question)).trim();
@@ -1090,22 +1047,7 @@ async function main() {
       }
     } catch { /* 激活失败不影响文件操作 */ }
   };
-  // 外来技能适配：按当前端点选择辅助模型，转换指令默认继承主模型。
   const apiTools = registry.toApiTools(undefined, lang);
-  const daoTools = new Set(apiTools.map((t) => t.function.name));
-  const toolCatalog = apiTools.map((t) => `${t.function.name} — ${t.function.description.split(/[。\n]/)[0]!.slice(0, 60)}`).join("\n");
-  const callFlash = async (system: string, user: string): Promise<string> => {
-    const gen = streamChat({
-      baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: defaultAuxiliaryModel({ model: session.model, provider: cfg.provider, baseUrl: cfg.baseUrl }),
-      messages: [{ role: "system", content: system }, { role: "user", content: user }],
-      extra: { thinking: { type: "disabled" }, temperature: 0 },
-    });
-    let out = ""; let r = await gen.next();
-    while (!r.done) { if (r.value?.kind === "content") out += r.value.text; r = await gen.next(); }
-    if (!out && typeof r.value?.content === "string") out = r.value.content;
-    return out;
-  };
-  ctx.adaptSkill = makeSkillAdapter({ daoTools, catalog: toolCatalog, callFlash, homeDir: os.homedir() });
 
   // 生命周期钩子(.dao/hooks.json + 用户级):工具前/后、用户提交、会话起止。
   // 只有显式 --no-hooks 才跳过;--eval 不再隐含关闭 hooks(hooks 视为 DAO 正常能力的一部分)。
@@ -1149,23 +1091,6 @@ async function main() {
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;
-  // Agent Deck:观察与输入复用本地调度器,不依赖面板进程。
-  let deck: ReturnType<typeof createDeckBridge>;
-  const connectDeck = (scheduler: SessionScheduler) => {
-    deck?.close();
-    deck = createDeckBridge({ scheduler, session, runtime: backgroundRuntime, cwd: workspaceRoot,
-      version: VERSION, writable: !argvPrompt,
-      tasks: () => taskManager.all().map(t => ({ taskId: t.id, runId: t.runId, kind: t.kind,
-        description: t.description, status: t.status, progress: t.summary, result: (t.result ?? t.error)?.slice(0, 8000) })),
-      todos: () => todoStore.get(),
-      // 面板权限切换与原生 PermissionGate 使用同一份运行状态。
-      getPermissionMode: () => displayMode(),
-      setPermissionMode: (mode) => {
-        session.mode = mode === "plan" ? "plan" : "normal";
-        yolo = mode === "bypassPermissions";
-      },
-    });
-  };
   let keepBackgroundOnExit = false;
   const bindStore = async (store: SessionStore) => {
     activeStore=store;ctx.durableStore=store.durable;ctx.toolScope="root";
@@ -1335,14 +1260,9 @@ async function main() {
       streamChat,
       executeToolCalls,
       write,
-      events: deck?.events(plainEvents(write)),
       compact: runCompaction, // L2.2 反应式压缩
       shouldCompact: () => contextTokens() >= CONTEXT_WINDOW * 0.85, // §4 轮内主动压缩
       diagnose: makeDiagnose(), // P2-11 编辑后诊断
-      reflect: (argvPrompt || !reflectChallengerFlag) ? undefined : reflect, // 轮内卡住检测(assessTurn→挑战者);一次性/eval 不反思,默认关闭需 --reflect-challenger
-      progressAdvice: progressAdviceFlag, // 进度提醒(noProgress 计数器);仅 headless 默认开,交互式默认关;--no-progress-advice 显式关
-      interactive: interactiveSession, // 进度提醒里"卡住了用 AskUserQuestion"这条只在真交互态才建议
-      longTask,
       backgroundRuntime, signal, onBoundary,
       drainMcpNotices: () => mcpChangeQueue.splice(0), // MCP server 状态变化:回合边界回灌,不插进 tool_use/result 中间
       drainEnvNotices: () => envNoticeQueue.splice(0), // 环境探测补充:回合边界回灌(Task 5 新增)
@@ -1369,28 +1289,6 @@ async function main() {
     return { before, after };
   };
 
-  // 反思层 fork:同模型(命中主对话热缓存)对进展做精简复核,返回结论(由 loop 作 advisory 注入参考)。
-  // DAO_REFLECT=0 关闭。失败静默返回 null,绝不影响主流程。
-  const reflect = async (kind: "challenger" | "refocuser"): Promise<string | null> => {
-    if (process.env.DAO_REFLECT === "0") return null;
-    try {
-      const tail = kind === "challenger" ? CHALLENGER_PROMPT : REFOCUSER_PROMPT;
-      const gen = streamChat({
-        baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: session.model,
-        messages: [...session.messages, { role: "user", content: tail }],
-        extra: { temperature: 0 },
-        onUsage: (u) => session.addUsage(u as never, session.model),
-      });
-      let out = ""; let r = await gen.next();
-      while (!r.done) { if (r.value?.kind === "content") out += r.value.text; r = await gen.next(); }
-      if (!out && typeof r.value?.content === "string") out = r.value.content;
-      return out.trim() || null;
-    } catch {
-      return null;
-    }
-  };
-
-  // (原"路径① reply-challenger"已废弃:用户重提的检测由每回合统一反思器天然覆盖。)
 
   let exitSessionId: string | undefined; // 交互会话 id(供退出时打印 resume 提示;一次性路径无 store)
   try {
@@ -1424,7 +1322,6 @@ async function main() {
         store.saveState({ cwd: workspaceRoot, model: session.model, mode: session.mode, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
       activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
         run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
-      connectDeck(activeScheduler);
       activeScheduler.recover();
       activeScheduler.submit(argvPrompt);
       await activeScheduler.finished();
@@ -1441,7 +1338,7 @@ async function main() {
       return;
     }
     // caps / gitBranch / welcomeInfo / welcome 束已在首启分支之前构造(与 onboarding 共用);此处直接复用。
-    if (process.stdout.isTTY && process.env.DAO_DECK_MANAGED !== "1") {
+    if (process.stdout.isTTY) {
       // 交互态:Ink REPL(inline)。常见路径下从未创建 readline(stdin 干净),Ink 的 useInput 直接接管;
       // 仅当首次运行做过 key 引导才存在 rl,此时关掉让出 stdin。
       subagentWrite = () => {}; // Ink 态静默子代理直接输出
@@ -1502,14 +1399,6 @@ async function main() {
         }
       } catch { /* 快照失败不影响 */ }
       skillSink = createSkillAuditSink(store.dir);
-      // 影子 git 默认关闭;读 settings.json 的 checkpoint.enabled(项目级 > 用户级)决定是否开启。
-      // DAO_NO_CHECKPOINT / DAO_CHECKPOINT 环境变量在 createCheckpointer 内部处理,优先级更高。
-      const checkpointEnabled = await readCheckpointEnabled(
-        path.join(os.homedir(), ".dao", "settings.json"),
-        trustProject ? path.join(workspaceRoot, ".dao", "settings.json") : null,
-      );
-      const ckpt = createCheckpointer(workspaceRoot, { enabled: checkpointEnabled });
-      const turnCheckpoints: (string | null)[] = []; // 第 k 项 = 第 k 条用户消息【之前】的影子 git 快照 sha,供 /rewind 联动回滚文件
       let sessionTitle = store.durable?.state()?.title ?? initialSessionTitle; // /rename 设置
       let taskTitle = store.durable?.state()?.taskTitle ?? initialTaskTitle ?? firstUserExcerpt(session.messages);
       if (longTask && !continueFlag) session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
@@ -1533,9 +1422,7 @@ async function main() {
           const textStr = typeof text === "string" ? text : text.filter(p => p.type === "text").map(p => (p as { text: string }).text).join(" ");
           // UserPromptSubmit 钩子:可阻断本次提交、或把命令输出注入为上下文。
           const up = await gateUserPrompt(textStr);
-          if (deck?.input(textStr, !up.blocked) && !up.blocked) uiEvents.userMessage?.(textStr);
           if (up.blocked) { uiEvents.notice(`[提交被 hook 阻止] ${up.reason || ""}`); return false; }
-          turnCheckpoints.push(ckpt.snapshot(`回合前: ${textStr.slice(0, 60)}`)); // 回合前快照(供 /restore 与 /rewind code 回退)
           store.append({ t: "user", text: textStr });
           session.addUser(text);
           taskTitle ??= firstUserExcerpt([{ role: "user", content: textStr }]);
@@ -1558,16 +1445,13 @@ async function main() {
             compact: inkCompact, // L2.2 反应式压缩
             shouldCompact: () => contextTokens() >= CONTEXT_WINDOW * 0.85, // §4 轮内主动压缩
             diagnose: makeDiagnose(signal), // P2-11 编辑后诊断
-            reflect: reflectChallengerFlag ? reflect : undefined, // 轮内卡住检测(assessTurn→挑战者);默认关闭,--reflect-challenger 才开
-            progressAdvice: progressAdviceFlag, // 进度提醒(noProgress 计数器);仅 headless 默认开,交互式默认关;--no-progress-advice 显式关
-            interactive: interactiveSession, // 进度提醒里"卡住了用 AskUserQuestion"这条只在真交互态才建议
-            longTask,
+                              longTask,
             drainMcpNotices: () => mcpChangeQueue.splice(0), // MCP server 状态变化:回合边界回灌,不插进 tool_use/result 中间
             drainEnvNotices: () => envNoticeQueue.splice(0), // 环境探测补充:回合边界回灌(Task 5 新增)
             backgroundRuntime, onBoundary: boundary,
             listOtherAccounts: () => listAccounts().filter((a) => !a.active).map((a) => ({ name: a.name })), // 限流菜单用
             switchAccountAndWait,
-            events: deck?.events(logEvents(uiEvents, store)) ?? logEvents(uiEvents, store), // 渲染的同时写日志
+            events: logEvents(uiEvents, store), // 渲染的同时写日志
             // 主会话不限轮数:靠 token 预算触发自动 compact;DAO_MAX_TURNS 可设硬上限(eval 用)。
             signal,
             onCheckpoint: persist, // 每个工具轮落一次盘,回合中途异常上抛也不连带丢掉此前已成功的步骤
@@ -1585,7 +1469,6 @@ async function main() {
         },
       });
       activeScheduler = scheduler;
-      connectDeck(scheduler);
       scheduler.recover();
       await runInkApp({
         welcome,
@@ -1892,24 +1775,12 @@ async function main() {
                 const c = session.messages[idx]!.content;
                 return `  ${n + 1}. ${(typeof c === "string" ? c : "").replace(/\n/g, " ").slice(0, 60)}`;
               });
-              return { handled: true, output: `回退节点(到第几条用户消息【之前】):\n${list.join("\n")}\n用 /rewind <序号> 截断对话;/rewind <序号> code 同时回滚文件(影子 git,不动你的真实提交)` };
+              return { handled: true, output: `回退节点(到第几条用户消息【之前】):\n${list.join("\n")}\n用 /rewind <序号> 截断对话` };
             }
-            const rest = line.trim().split(/\s+/).slice(1);
-            const n = Number(rest[0]);
-            const withCode = rest.includes("code");
+            const n = Number(arg);
             if (!Number.isInteger(n) || n < 1 || n > userIdx.length) return { handled: true, output: `序号越界(1–${userIdx.length})` };
             session.messages = session.messages.slice(0, userIdx[n - 1]); // 丢弃该用户消息及其后
-            let codeMsg = "";
-            if (withCode) {
-              const sha = turnCheckpoints[n - 1];
-              if (!ckpt.enabled) codeMsg = " 文件未回滚(影子 git 未开启,可在 settings.json 设 checkpoint.enabled = true)。";
-              else if (!sha) codeMsg = " 文件未回滚(该节点无快照)。";
-              else {
-                ckpt.snapshot("回退前自动快照"); // 先存当前状态,回退可逆
-                codeMsg = ckpt.restore(sha) ? " 文件已回滚到该节点(真实 git 提交未动;回退前状态已存为\"回退前自动快照\")。" : " 文件回滚失败。";
-              }
-            }
-            return { handled: true, output: `已回退到第 ${n} 条用户消息之前(现 ${session.messages.length} 条消息)。${codeMsg || "(对话回退;加 code 可同时回滚文件)"}`, clearTranscript: true };
+            return { handled: true, output: `已回退到第 ${n} 条用户消息之前(现 ${session.messages.length} 条消息)。只回退对话,不改文件。`, clearTranscript: true };
           }
           if (name === "export") {
             const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -2086,15 +1957,6 @@ async function main() {
             const args = line.trim().slice(1).split(/\s+/).slice(1).join(" ");
             return { handled: true, prompt: expandCommand(customCommands.get(name)!.body, args) };
           }
-          if (name === "restore") {
-            if (!ckpt.enabled) return { handled: true, output: "检查点不可用(影子 git 未开启)。可在 settings.json 设置 checkpoint.enabled = true 开启。" };
-            const snaps = ckpt.list();
-            const target = snaps[1] ?? snaps[0]; // 回退到上一个回合前的快照
-            if (!target) return { handled: true, output: "暂无可回退的检查点" };
-            ckpt.snapshot("回退前自动快照"); // 先存当前状态,使回退本身可逆(防丢未快照的手动改动)
-            const ok = ckpt.restore(target.ref);
-            return { handled: true, output: ok ? `已回退工作区到检查点:${target.label}(回退前状态已存为"回退前自动快照",可再 /restore 找回)` : "回退失败" };
-          }
           // 通用技能手动调用(对齐 CC 的 /skill-name):/<slug> → 把 user-invocable 技能正文当 prompt 跑一回合。
           // 放在最后(已知命令之后);排除保留命令名,避免遮蔽。
           if (name && !["model", "clear", "compact", "cost", "help", "exit"].includes(name)) {
@@ -2132,14 +1994,8 @@ async function main() {
         },
         register: ({ approvalPrompt, askUser, askChoice }) => {
           inkApprovalPrompt = approvalPrompt;
-          inkAsk = async (q) => {
-            const clear = deck?.attention("question", q);
-            try { return await askUser(q); } finally { clear?.(); }
-          };
-          inkAskChoice = async (q, options, multi) => {
-            const clear = deck?.attention("question", q + "\n" + options.join(" / "));
-            try { return await askChoice(q, options, multi); } finally { clear?.(); }
-          };
+          inkAsk = askUser;
+          inkAskChoice = askChoice;
         },
         completeFiles: (prefix) =>
           (prefix ? fileCache.filter((f) => f.includes(prefix)) : fileCache).slice(0, 8),
@@ -2211,11 +2067,6 @@ async function main() {
       permAudit = createPermAuditSink(store.dir, getMode);
       ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
       const readLine = async (): Promise<string | null> => {
-        // 托管模式由桥接接收输入,面板重启不会结束当前 Agent。
-        if (process.env.DAO_DECK_MANAGED === "1") return await new Promise<null>((resolve) => {
-          const stop = () => { activeScheduler?.pause(); process.removeListener("SIGTERM", stop); process.removeListener("SIGINT", stop); resolve(null); };
-          process.once("SIGTERM", stop); process.once("SIGINT", stop);
-        });
         write("\n> ");
         return nextLine();
       };
@@ -2230,7 +2081,6 @@ async function main() {
         user: async (text) => {
           const input = typeof text === "string" ? text : JSON.stringify(text);
           const up = await gateUserPrompt(input);
-          deck?.input(input, !up.blocked);
           if (up.blocked) { write(`[提交被 hook 阻止] ${up.reason || ""}\n`); return false; }
           session.addUser(text);
           if (up.additionalContext) session.messages.push({ role: "system", content: up.additionalContext });
@@ -2239,7 +2089,6 @@ async function main() {
         run: (signal, boundary) => runOneTurn(persistRepl, signal, boundary),
       });
       activeScheduler = scheduler;
-      connectDeck(scheduler);
       scheduler.recover();
       await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: runCompaction, getProvider: () => cfg.provider,
         command: async(line)=>{
@@ -2273,7 +2122,6 @@ async function main() {
     if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
     if (exitSessionId) write(`会话 ${exitSessionId} · 续写:dao -c ${exitSessionId}(或省略 id 续写最近一个)或启动后 /resume ${exitSessionId}\n`);
   } finally {
-    deck?.close();
     activeScheduler?.close();
     taskManager.cancelAll();
     backgroundRuntime.dispose();

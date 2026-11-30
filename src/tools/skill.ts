@@ -33,15 +33,15 @@ export const skillTool = defineTool({
       skills.find((x) => nsName(x) === want) ?? // 带命名空间精确(plugin:slug)
       skills.find((x) => x.name === args.name) ??
       skills.find((x) => x.name.toLowerCase() === want) ??
-      skills.find((x) => x.slug?.toLowerCase() === want); // 裸 slug:撞名时取列表里的(已按优先级)
+      skills.find((x) => x.slug?.toLowerCase() === want) ?? // 裸 slug:撞名时取列表里的(已按优先级)
+      // 其它生态的跨引用写法(如 superpowers:brainstorming)但技能不是按插件装的:去掉前缀按裸名找。
+      (want.includes(":") ? skills.find((x) => x.slug?.toLowerCase() === want.slice(want.lastIndexOf(":") + 1)) : undefined);
     if (!s) {
       const avail = skills.map((x) => x.name).join(", ") || "(无)";
       return `未找到 skill「${args.name}」。可用:${avail}。`;
     }
     ctx.recordSkillUse?.(s.name); // 记使用频率(用于发现/列表加权)
-    // 为其它 agent(CC/Codex/Gemini…)所写的技能:装载时检测+用模型按用途转换工具名(无翻译字典,
-    // 按源 hash 缓存,源文件不动);dao 原生技能原样返回。flash 不可用则退回原文+通用提示。
-    const text = ctx.adaptSkill ? await ctx.adaptSkill(s.body) : s.body;
+    const text = s.body;
     const loc = s.dir ? `(目录:${s.dir},正文中引用的相对资源以此为根)\n` : ""; // 内置技能无目录
     const argsNote = args.args ? `\n(用户参数:${args.args})\n` : "";
 

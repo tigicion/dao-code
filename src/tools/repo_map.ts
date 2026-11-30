@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "./types.js";
-import { buildRepoMap, repoMapTokenBudget, wrapRepoMapNotice } from "../repomap/index.js";
+import { buildRepoMap, DEFAULT_TOKEN_BUDGET, repoMapTokenBudget, wrapRepoMapNotice } from "../repomap/index.js";
 import { getLang } from "../i18n/i18n.js";
 
 // 代码库地图(aider 风格 repo map):tree-sitter 提取全仓库定义签名,PageRank 排重要性,
@@ -23,11 +23,11 @@ export const repoMapTool = defineTool({
   shouldDefer: true,
   schema: z.object({
     refresh: z.boolean().optional().describe("强制重新扫描(默认 false 复用缓存;未变更的文件按 mtime 跳过重解析)"),
-    max_tokens: z.number().int().min(256).max(16384).optional().describe("token 预算覆盖(默认 DAO_REPO_MAP_TOKENS 或 2048)"),
+    max_tokens: z.number().int().min(256).max(16384).optional().describe("token 预算覆盖(默认 DAO_REPO_MAP_TOKENS)"),
   }),
   handler: async (args, ctx) => {
     const root = ctx.cwd ?? ctx.workspaceRoot;
-    const budget = args.max_tokens ?? repoMapTokenBudget();
+    const budget = args.max_tokens ?? (repoMapTokenBudget() || DEFAULT_TOKEN_BUDGET);
     const result = await buildRepoMap(root, budget);
     if (!result.text) {
       return getLang() === "en"

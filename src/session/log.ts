@@ -22,7 +22,6 @@ export type SessionEvent =
   | { t: "notice"; text: string }
   | { t: "usage"; usage: Usage }
   | { t: "compaction"; before: number; after: number }
-  | { t: "checkpoint"; ref: string; label: string }
   | { t: "turn_end" };
 
 export interface PersistedState {

@@ -244,7 +244,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
           write: (s) => buf.push(s),
           signal: agentAbortController.signal,
           background: true, // 子代理:遇 529 不重试/不回退
-          selfChallenge: true, // 子代理跑确定性卡住检测
           maxTurns: subagentMaxTurns(maxTurnsOverride),
           ...(auditSink ? { auditSink, auditId: { agent: "sub" as const, subId: agentId, depth: subDepth } } : {}),
         });

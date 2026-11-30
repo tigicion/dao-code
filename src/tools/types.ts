@@ -104,9 +104,6 @@ export interface ToolContext {
   // 文件操作(read/write/edit/multiEdit)后触发:动态发现 .dao/skills/ + 条件 skill 路径匹配。
   // fire-and-forget;新 skill 通过尾部 system 消息注入,不碰固定前缀。未注入(如子代理)=不触发。
   onFileAccessed?: (filePath: string) => Promise<void>;
-  // 外来技能(为 CC/Codex/Gemini 等所写)正文 → DAO 适配:检测+按用途转换工具名(无字典,缓存)。
-  // dao 原生技能原样返回。skill 工具加载正文时调用。注入便于测试。
-  adaptSkill?: (body: string) => Promise<string>;
   // 子代理嵌套深度(防递归);主 agent 为 0/undefined,子代理内为 1。
   subagentDepth?: number;
   // 当前会话模型名(Read 读图片时检查是否支持多模态)。

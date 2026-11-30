@@ -4,7 +4,7 @@
  * 提示词类命令经调度器排队,开关只影响之后的请求。
  */
 const PAUSING_COMMANDS = new Set([
-  "clear", "compact", "rewind", "restore", "branch", "btw", "goal", "coordinator",
+  "clear", "compact", "rewind", "branch", "btw", "goal", "coordinator",
   "model", "account", "accounts", "task",
   // 退出前先停下当前回合,工具批次不会写进已关闭的存储,等待状态也按暂停保存。
   "exit", "quit",

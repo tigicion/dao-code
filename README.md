@@ -11,7 +11,7 @@
 
 ![Dao Code demo](docs/assets/demo-en.gif)
 
-Dao Code (command `dao`) is a terminal-native AI coding assistant: it reads code, writes code, runs commands, and fixes bugs right in your terminal — streaming its reasoning and tool calls while executing safely behind an approval gate, until the task is done. It targets **DeepSeek V4** (1M context), is Chinese-first, and is inspired by Claude Code — but takes a different road: **rather than buying experience with an expensive model, it builds on DeepSeek's strong price-performance and ultra-cheap cache pricing, engineering byte-stable prefixes and cache-reusing forks so cross-session memory and a continuous self-correction layer add almost no token cost.**
+Dao Code (command `dao`) is a terminal-native AI coding assistant: it reads code, writes code, runs commands, and fixes bugs right in your terminal — streaming its reasoning and tool calls while executing safely behind an approval gate, until the task is done. It targets **DeepSeek V4** (1M context), is Chinese-first, and is inspired by Claude Code — but takes a different road: **rather than buying experience with an expensive model, it builds on DeepSeek's strong price-performance and ultra-cheap cache pricing, engineering byte-stable prefixes so cross-session memory adds almost no token cost.**
 
 ---
 
@@ -28,7 +28,7 @@ A coding agent is only useful if you can actually run it.
 ### 💰 Cost
 
 - **Low unit price** — DeepSeek sits at the lowest price tier among mainstream capable models; both input and output prices are far below the top-tier closed models.
-- **Cache cuts it further** — DeepSeek's prefix-cache *hit* price is ≈ **1/120** of a miss (~two orders of magnitude). Dao Code keeps the system prefix / tool table / memory index **byte-stable** within a session, and runs reflection on cache-reusing forks, so the hit rate keeps climbing.
+- **Cache cuts it further** — DeepSeek's prefix-cache *hit* price is ≈ **1/120** of a miss (~two orders of magnitude). Dao Code keeps the system prefix / tool table / memory index **byte-stable** within a session, so the hit rate keeps climbing.
 - **Measured on real OSS bug-fixes (not toy demos)** — 7 SWE-bench-style tasks (valibot / date-fns / es-toolkit / sqlglot / hono), **3.89M input tokens** total, **95.8% aggregate cache hit** (85.4%–97.7% per task). At DeepSeek V4 Pro current pricing, a full feature (read + edit + test + self-review) runs **¥0.07–0.21, avg ¥0.15**; all 7 total **¥1.07**. Every figure traces back to `evals/runs/<task>/run-1/agent.log`; replay any time with `/cost`.
 - **Cost vs Claude Code** — pricing the **same token trace** of these 7 tasks under each vendor's official rates (and crediting Dao Code's high hit rate to Claude too, in its favor), total cost is still **~30× cheaper than Claude Opus 4.8, ~18× cheaper than Sonnet 4.6**.
 
@@ -48,8 +48,8 @@ A coding agent is only useful if you can actually run it.
 
 ### 🧠 Experience
 
-- **Memory you can see + a reflection layer** — remembers your preferences, corrections, and project context across sessions as **plain Markdown files you can open and edit**; every write and delete is an ordinary, visible tool call, with no hidden background extraction. Self-reviews when stuck and pulls back when drifting, on **forks that reuse the main prefix cache** — better quality at almost no extra spend.
-- **Long tasks don't drift or hit the wall** — auto-compaction carries context past the limit, and periodic refocusing curbs scope creep, so it stays on track even running autonomously for a long time.
+- **Memory you can see** — remembers your preferences, corrections, and project context across sessions as **plain Markdown files you can open and edit**; every write and delete is an ordinary, visible tool call, with no hidden background extraction.
+- **Long tasks don't hit the wall** — auto-compaction carries context past the limit and the todo list survives compaction, so it stays on track even running autonomously for a long time.
 - **Constitution-style priority** — safety & truth > your current instruction > Dao Code's core policy (model / cache discipline) > skills / memory. A third-party skill you install can change *how work is done*, but never the safety and cache bottom line.
 
 ### ✅ Verified
@@ -65,25 +65,21 @@ See [Testing & evaluation](#-testing--evaluation).
 
 ### 🗜️ Context & cache engineering
 
-A **byte-stable** system prefix rides DeepSeek's prefix cache to the max; reflection runs on **forks that reuse the main cache** (without breaking the prefix); near the limit it auto-compacts (reactive retry + in-place clearing of stale tool results + incremental summary + hard-truncate fallback if the summarizer fails); oversized output spills to disk, leaving only a pointer in context. `/cost` shows hit rate & spend; `/audit cache` pinpoints "what broke the cache" via a four-dimension fingerprint.
+A **byte-stable** system prefix rides DeepSeek's prefix cache to the max; near the limit it auto-compacts (reactive retry + in-place clearing of stale tool results + incremental summary + hard-truncate fallback if the summarizer fails); oversized output spills to disk, leaving only a pointer in context. `/cost` shows hit rate & spend.
 
 ### 🧠 Cross-session memory (plain files)
 
 When you correct it, state a preference, or explain context the code doesn't show, it writes a one-fact Markdown file to `~/.dao/projects/<repo>/memory/` and adds a line to `MEMORY.md`. The index is loaded at the start of each session; details are read on demand. Say "forget …" and it deletes the file. `/memory` shows the directory and index.
 
-### 🔍 Reflection layer (self-correct when stuck / drifting)
-
-**Challenger**: on a failure streak or recurring error, a skeptical independent review that questions the premise. **Refocuser**: every N turns on a long task, restate the original goal and catch scope creep. **Reply-challenger**: kicks in when you re-raise the same problem. All three run as cache-reusing forks — at almost no extra spend.
-
 ### 🪢 Long-task robustness
 
-Session log + crash recovery (`dao -c`); **shadow-git checkpoints** (`/restore` `/rewind`, a separate snapshot that never touches your `.git`); todo list survives compaction to prevent goal drift; Definition-of-Done verification (`/dod` + `verify_done`); stuck detection with a circuit breaker; background subagents (always async; results arrive as a new message, inspect/stop via `JobOutput`/`JobStop`); `--goal` autonomous long-task mode.
+Session log + crash recovery (`dao -c`); `/rewind` rewinds the conversation; todo list survives compaction to prevent goal drift; background subagents (always async; results arrive as a new message, inspect/stop via `JobOutput`/`JobStop`); `--goal` autonomous long-task mode.
 
 ### 🎐 A Taoist-aesthetic terminal experience
 
 Rich Ink rendering + a Taiji splash + light/dark adaptation; `@` file references, slash-command Tab completion, **steering (type while a turn is running, queued)**, diffs with line numbers + syntax highlighting, thinking blocks, todo checklists, a Taoist-verb spinner; **ESC interrupts** (model stream and shell stop together); non-TTY auto-fallback to a plain-text REPL.
 
-> **Basics (mirror CC, all shipped):** 24 tools · boundary-based permissions (workspace allowed + catastrophic-command hardline) + defense-in-depth (secret scanning / SSRF / sandbox / keychain) · Skills (incl. **auto-adapting foreign skills'** tool names & model tiers) · MCP (stdio + HTTP/SSE, tools/resources/prompts) · Hooks (5 lifecycle events) · custom subagents / slash commands / plugins · multi-account profiles (`/account`) · OS cron scheduling (`/schedule`). See [Extension system](#-extension-system) and the tool overview below.
+> **Basics (mirror CC, all shipped):** 24 tools · boundary-based permissions (workspace allowed + catastrophic-command hardline) + defense-in-depth (secret scanning / SSRF / sandbox / keychain) · Skills (Claude Code skill format compatible) · MCP (stdio + HTTP/SSE, tools/resources/prompts) · Hooks (5 lifecycle events) · custom subagents / slash commands / plugins · multi-account profiles (`/account`) · OS cron scheduling (`/schedule`). See [Extension system](#-extension-system) and the tool overview below.
 
 ---
 
@@ -196,16 +192,13 @@ You ──▶ Ink TUI ──▶ agent loop ──▶ DeepSeek V4
 
 ## 🪢 Long-task robustness
 
-Built for long tasks that "run autonomously for a long time without drifting, are recoverable, and can be verified":
+Built for long tasks that "run autonomously for a long time without drifting and are recoverable":
 
 - **Session log + crash recovery**: each turn writes events to `.dao/sessions/<id>/events.jsonl` and a state snapshot to `state.json`; after a crash/abnormal exit, `dao -c` resumes the last session (`src/session/log.ts`).
-- **Shadow git checkpoints**: a separate `.dao/shadow.git` snapshots the working tree (never touches your `.git` / never rewrites your history); `/restore` reverts the last turn's changes in one step (`src/session/checkpoint.ts`).
 - **Todo list survives compaction**: the list maintained by `todo_write` is re-injected as a system message after compaction, preventing goal drift on long tasks.
-- **Definition-of-Done verification**: `/dod <command>` (or `DAO_VERIFY_CMD`) sets an executable acceptance command; `verify_done` runs it — only success (exit 0) counts as done; if unset, the model self-judges from evidence.
-- **Stuck detection + circuit breaker**: repeating the same tool call / hitting the same error past a threshold → first a nudge to change approach, then a stop, so it doesn't spin and burn budget (`src/agent/stuck.ts`).
 - **Large output spilled to disk**: when tool output exceeds a threshold it's spilled in full to `.dao/spill/`; the context keeps only a truncation + pointer, fetched back on demand via `read_file`.
 - **Background subagents + event wake-up**: `Agent` always runs the subagent in the background (call it several times in one message to parallelize; at most 10 run at once, the rest queue). The main agent finishes what doesn't depend on the result and ends its turn; when a subagent or background shell finishes, the result is injected as a new message and a new turn starts automatically — interactive and headless alike (`src/agent/session_scheduler.ts`).
-- **Long-task autonomous mode**: `dao --goal` (legacy `--task` / `--coordinator` still accepted) or `/goal <objective>` at runtime — auto-approve + autonomous continuous progress + higher turn cap; large tasks auto-stage (parallel research → synthesize → implement → `verify_done`), asking you only when truly stuck.
+- **Long-task autonomous mode**: `dao --goal` (legacy `--task` / `--coordinator` still accepted) or `/goal <objective>` at runtime — auto-approve + autonomous continuous progress + higher turn cap; large tasks auto-stage (parallel research → synthesize → implement → verify), asking you only when truly stuck.
 
 ---
 
@@ -244,7 +237,6 @@ Registry in `src/index.ts`, implementations in `src/tools/`.
 | `ask_user` | Ask the user one clarifying question and wait |
 | `fetch_url` / `web_search` | Fetch web page as text / DuckDuckGo web search |
 | `todo_write` | Maintain a single-level task list (whole-table replace) |
-| `verify_done` | Run the DoD acceptance command to decide if the task is complete |
 | `skill` / `skill_install` | Load a skill body / install an external skill |
 | `Agent` / `JobOutput` / `JobStop` | Dispatch a background subagent / inspect background jobs (subagents, shells, monitors) / stop one |
 | `schedule` | Create an OS crontab scheduled task |
@@ -303,17 +295,12 @@ The remaining failures are triaged into named root-cause categories (real engine
 | `DAO_SUBAGENT_MAX_TURNS` | Max subagent model iterations (positive integer; call override > environment) | `500` |
 | `DAO_EXPLORE_MODEL` | Explore model; use an exact gateway-supported ID, or inherit the current main model | `inherit` |
 | `DAO_AUTO_APPROVE` | Skip all approvals (**sandbox/eval only**) | off |
-| `DAO_REFOCUS_EVERY` | Refocuser: re-check direction every N turns on long tasks (`0`=off; only in `--goal` long-task mode) | `3` |
-| `DAO_FAIL_STREAK` | Challenger: review progress after this many consecutive failed turns (interactive only) | `3` |
-| `DAO_REPEAT_ERR` | Challenger: review progress after the same error recurs this many times (interactive only) | `2` |
-| `DAO_CHALLENGE_REPEAT_SIM` | Challenger: similarity threshold for "user re-raising the same problem" → async challenger (`0`=off; interactive only) | `0.1` |
-| `DAO_REFLECT` | Set `0` to globally disable the reflection layer (challenger + refocuser) | on |
 
 ---
 
 ## 🗺️ Status
 
-Released **v0.3.0** (npm `dao-code` + multi-platform binaries on Releases). Core is complete: Ink TUI and Taiji splash, streaming agent loop, 24 tools, layered permissions, persistent memory, cache engineering, the reflection layer, long-task robustness, Skills/MCP/Hooks/subagent extensions, and a real OSS evaluation harness. Actively iterating — issues/PRs welcome.
+Released **v0.3.0** (npm `dao-code` + multi-platform binaries on Releases). Core is complete: Ink TUI and Taiji splash, streaming agent loop, 24 tools, layered permissions, persistent memory, cache engineering, long-task robustness, Skills/MCP/Hooks/subagent extensions, and a real OSS evaluation harness. Actively iterating — issues/PRs welcome.
 
 ---
 

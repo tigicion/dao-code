@@ -785,183 +785,6 @@ describe("runTurn", () => {
     expect(compactCalls).toBe(0);
   });
 
-  it("进度提醒【append】进 session(append-only,缓存安全),而非每轮拼到请求尾部", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    // 连续 5 个非推进回合(只读),第 5 个触发进度提醒;第 6 回合收尾。
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    const turns = [readTurn, readTurn, readTurn, readTurn, readTurn, () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })()];
-    let i = 0;
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "r", content: "R" }],
-      write: () => {},
-      maxTurns: 10,
-      progressAdvice: true,
-    });
-    // 提醒持久化在历史里(append-only),不是用完即弃的尾部临时注入
-    expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("进度提醒"))).toBe(true);
-  });
-
-  it("进度提醒触发时同步 events.notice,而不是只悄悄进 session.messages(无用户可见痕迹)", async () => {
-    // 根因:之前这条 advisory 只 push 进 session.messages,没有对应的 events.notice 调用——
-    // 模型能在下一轮请求里看到提醒,但 dao_stdout.txt/transcript 里完全没有任何痕迹,导致
-    // eval 复盘时无法确认这条安全网到底有没有触发过(真实撞见:terminal-bench 3 道题连续
-    // 空转 20+ 轮,但 dao_stdout.txt 里一次"进度提醒"都搜不到,一度误判成机制没生效)。
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    const turns = [readTurn, readTurn, readTurn, readTurn, readTurn, () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })()];
-    let i = 0;
-    const written: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "r", content: "R" }],
-      write: (t) => written.push(t),
-      maxTurns: 10,
-      progressAdvice: true,
-    });
-    expect(written.join("")).toContain("进度提醒");
-  });
-
-  it("第1次进度提醒就要带具体动作指令,不能等第2次才给——只陈述状态的提醒拦不住已经在惯性里的模型", async () => {
-    // 根因(内省复盘 schemelike-metacircular-eval 反模式#30 时发现):旧版第1次提醒只是
-    // "回看todo/不要空转"这种陈述状态的通用措辞,没给具体下一步动作;这道题只触发过1次
-    // 提醒就被模型无视、继续空转了几千行才真正动笔——等第2次升级措辞根本没等到,同一次
-    // 卡住的窗口已经浪费了。第1次就要直接给"写脚本/跑命令/哪怕写不完整版本也要落地"这条。
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    const turns = [
-      ...Array.from({ length: 5 }, () => readTurn),
-      () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
-    ];
-    let i = 0;
-    const written: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "r", content: "R" }],
-      write: (t) => written.push(t),
-      maxTurns: 15,
-      progressAdvice: true,
-    });
-    const sys = s.messages.filter((m) => m.role === "system").map((m) => String(m.content));
-    const first = sys.find((c) => c.includes("[进度提醒]") && !c.includes("第2次"));
-    expect(first).toBeDefined();
-    expect(first).toContain("写脚本算出来、跑命令查、或读文档确认"); // 具体动作,不是泛泛的"回看todo"
-    expect(first).toContain("哪怕设计还没完全想清楚,也先写一个不完整的最小版本落地"); // 对症内省发现的"写比想更安全"这条
-    expect(written.join("")).toContain("进度提醒");
-  });
-
-  it("同一次卡住连续两次触发进度提醒 → 第2次强调'已经提醒过仍没推进',同样带具体动作", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    // 连续 10 个非推进回合:第5轮触发第1次提醒,第10轮触发第2次(应升级措辞)。
-    const turns = [
-      ...Array.from({ length: 10 }, () => readTurn),
-      () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
-    ];
-    let i = 0;
-    const written: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "r", content: "R" }],
-      write: (t) => written.push(t),
-      maxTurns: 15,
-      progressAdvice: true,
-    });
-    const sys = s.messages.filter((m) => m.role === "system").map((m) => String(m.content));
-    expect(sys.some((c) => c.includes("[进度提醒]") && !c.includes("第2次"))).toBe(true); // 第1次
-    expect(sys.some((c) => c.includes("[进度提醒·第2次]") && c.includes("前面提醒过") && c.includes("写脚本算出来"))).toBe(true); // 第2次:强调已提醒过
-    expect(written.join("")).toContain("进度提醒·第2次");
-  });
-
-  it("卡住期间中途真的推进过一次 → 计数清零,后续再卡住重新从通用措辞开始", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    const writeTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "w", type: "function", function: { name: "Write", arguments: "{}" } }] })();
-    // 5轮空转(触发第1次提醒)→ 1轮真实推进(清零)→ 再5轮空转(应该又是"第1次",不是"第2次")。
-    const turns = [
-      ...Array.from({ length: 5 }, () => readTurn),
-      writeTurn,
-      ...Array.from({ length: 5 }, () => readTurn),
-      () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
-    ];
-    let i = 0;
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async (calls) => calls.map((c) => ({ role: "tool" as const, tool_call_id: c.id, content: "R" })),
-      write: () => {},
-      maxTurns: 15,
-      progressAdvice: true,
-    });
-    const sys = s.messages.filter((m) => m.role === "system").map((m) => String(m.content));
-    // 两次触发都应该是"第1次"(通用措辞),因为中途的 Write 把 stuckAdviceCount 清零了。
-    expect(sys.filter((c) => c.includes("[进度提醒]") && !c.includes("第")).length).toBe(2);
-    expect(sys.some((c) => c.includes("第2次"))).toBe(false);
-  });
-
-  it("同一会话反复卡住又被零星编辑清零 → 第3次即使是'新的一次卡住'也要升级措辞,不能无限靠清零规避", async () => {
-    // 根因(内省复盘 make-mips-interpreter 时发现):模型卡在同一个printf/内存字节问题上
-    // 反复假设了两个多小时,期间进度提醒确实触发过3次,但每次都被穿插的零星Edit清零了
-    // stuckAdviceCount,导致每次都只拿到"第1次"的通用措辞,从未真正升级——跟raman-fitting
-    // 那次发现的检测盲区同一个根因。totalStuckEvents不受清零影响,累计到3次就该升级,
-    // 不管当前这次"卡住"是不是刚重新开始计数的。
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    const writeTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "w", type: "function", function: { name: "Write", arguments: "{}" } }] })();
-    // 3轮"5轮空转+1轮零星编辑清零"循环,第3次卡住触发时 totalStuckEvents 应达到3、需要升级。
-    const cycle = [...Array.from({ length: 5 }, () => readTurn), writeTurn];
-    const turns = [
-      ...cycle, ...cycle, ...cycle,
-      () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
-    ];
-    let i = 0;
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async (calls) => calls.map((c) => ({ role: "tool" as const, tool_call_id: c.id, content: "R" })),
-      write: () => {},
-      maxTurns: 25,
-      progressAdvice: true,
-    });
-    const sys = s.messages.filter((m) => m.role === "system").map((m) => String(m.content));
-    // 第1、2次仍是通用措辞(totalStuckEvents=1,2,不够3);第3次即使stuckAdviceCount又是1,
-    // 也应该因totalStuckEvents=3而升级,带具体的"写脚本/加调试打印"动作指令。
-    expect(sys.filter((c) => c.includes("[进度提醒]") && !c.includes("第")).length).toBe(2);
-    expect(sys.some((c) => c.includes("本会话第3次卡住") && c.includes("最小验证脚本或加一行调试打印"))).toBe(true);
-  });
-
-  it("默认不传 progressAdvice → 进度提醒机制不触发,即使连续多轮无推进(默认关闭)", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const readTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "r", type: "function", function: { name: "Read", arguments: "{}" } }] })();
-    const turns = [
-      ...Array.from({ length: 10 }, () => readTurn), // 远超 ADVISE_EVERY(默认5)的两倍
-      () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
-    ];
-    let i = 0;
-    const written: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "r", content: "R" }],
-      write: (t) => written.push(t),
-      maxTurns: 15,
-      // 不传 progressAdvice
-    });
-    expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("进度提醒"))).toBe(false);
-    expect(written.join("")).not.toContain("进度提醒");
-  });
-
   it("查询不隐式推断等待,纯查询回合照常继续", async () => {
     const s = new Session("SYS", "m");
     s.addUser("go");
@@ -979,10 +802,7 @@ describe("runTurn", () => {
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "仍在运行" }],
       write: (t) => written.push(t),
       maxTurns: 10,
-      progressAdvice: true,
     });
-    expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("进度提醒"))).toBe(false);
-    expect(written.join("")).not.toContain("进度提醒");
     expect(i).toBe(6); // 查询保持读取语义,不让出控制
     expect(s.messages.filter((m) => m.role === "tool")).toHaveLength(5);
     expect(written.join("")).not.toContain("等待通知后继续");
@@ -1008,27 +828,6 @@ describe("runTurn", () => {
     });
     expect(calls).toBe(4);
     expect(s.messages.at(-1)?.content).toBe("done");
-  });
-
-  it("轮询但后台其实什么都没在跑 → 仍然算卡住(不能靠反复调用 BashOutput/TaskOutput 刷新计数器绕过反空转检测)", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    const pollTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "p", type: "function", function: { name: "BashOutput", arguments: "{}" } }] })();
-    const turns = [
-      pollTurn, pollTurn, pollTurn, pollTurn, pollTurn,
-      () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })(),
-    ];
-    let i = 0;
-    const ctxNoRunningTask = { ...ctx, taskManager: { running: () => [] } as any };
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx: ctxNoRunningTask, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "无此进程" }],
-      write: () => {},
-      maxTurns: 10,
-      progressAdvice: true,
-    });
-    expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("进度提醒"))).toBe(true);
   });
 
   it("轮数提醒(接近 maxTurns)触发时同步 events.notice", async () => {
@@ -1068,22 +867,6 @@ describe("runTurn", () => {
       write: (t) => written.push(t),
     });
     expect(written.join("")).toContain("content_filter");
-  });
-
-  it("drainAdvisories:回合边界把结论注入为 system 消息 + 发审视者介入提示", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    let drained = false;
-    const out: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }) as any,
-      executeToolCalls: async () => [],
-      write: (sx) => out.push(sx),
-      drainAdvisories: () => (drained ? [] : (drained = true, ["[审视者]\n根因可能是 X"])),
-    });
-    expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("[审视者]"))).toBe(true);
-    expect(out.join("")).toContain("审视者介入"); // 注入时给用户可见提示(与失败式挑战者一致)
   });
 
   it("drainEnvNotices:回合边界把环境探测补充注入为 system 消息(不发可见提示)", async () => {
@@ -1319,52 +1102,6 @@ describe("runTurn", () => {
     const lines = readFileSync(path.join(dir, "cache.jsonl"), "utf8").trim().split("\n");
     expect(lines.length).toBeGreaterThanOrEqual(1);
     expect(JSON.parse(lines[0]!).agent).toBe("main");
-  });
-
-  // #3 子代理自挑战:不传 reflect(=子代理),仅 selfChallenge。同错连发 → 确定性检测 → 注入静态自省 nudge。
-  it("selfChallenge:同错复发触发自省 nudge(不 fork)", async () => {
-    const s = new Session("SYS", "deepseek-v4-pro");
-    s.addUser("go");
-    const toolCall = (id: string): AssistantMessage => ({
-      role: "assistant", content: null,
-      tool_calls: [{ id, type: "function", function: { name: "Bash", arguments: "{}" } }],
-    });
-    const calls = scripted([
-      turn([], toolCall("c0")),
-      turn([], toolCall("c1")),
-      turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }),
-    ]);
-    let round = 0;
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => calls()) as any,
-      executeToolCalls: async () => {
-        round++;
-        return [{ role: "tool", tool_call_id: round === 1 ? "c0" : "c1", content: "Error: 同一个错反复出现" }];
-      },
-      write: () => {},
-      selfChallenge: true,
-    });
-    const sys = s.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
-    expect(sys).toContain("[自检·必读]");
-  });
-
-  it("selfChallenge:全程无失败 → 不注入 nudge", async () => {
-    const s = new Session("SYS", "deepseek-v4-pro");
-    s.addUser("go");
-    const calls = scripted([
-      turn([], { role: "assistant", content: null, tool_calls: [{ id: "c0", type: "function", function: { name: "Read", arguments: "{}" } }] }),
-      turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }),
-    ]);
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => calls()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "c0", content: "OK 成功" }],
-      write: () => {},
-      selfChallenge: true,
-    });
-    const sys = s.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
-    expect(sys).not.toContain("[自检·必读]");
   });
 
   it("工具通过赋值写入 ctx 的字段(如 EnterWorktree 的 cwd/activeWorktree)在下一次 runTurn(下一个用户轮次)里仍然可见", async () => {

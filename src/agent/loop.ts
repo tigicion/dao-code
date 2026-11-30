@@ -18,10 +18,7 @@ import { getLang } from "../i18n/i18n.js";
 import { apiToolsForMode } from "../tools/tools_for_mode.js";
 import { consumeStream, plainEvents, type TurnEvents } from "../tui/render.js";
 import { isContextLengthError, isRateLimitError } from "../client/client.js";
-import { looksFailed } from "../tools/execute.js";
 import { processManager } from "../tools/process_manager.js";
-import { assessTurn, initHealth, errSignature, defaultHealthConfig } from "./turn_health.js";
-import { SELF_CHALLENGE_NUDGE } from "./reflect_prompts.js";
 
 // L1.3(2026-07-29 改版):主模型持续过载/超时/网络异常,原地重试一次仍失败 → 不再抛裸
 // 异常崩会话,而是在 runTurn 顶层捕获这个哨兵类型、走优雅收尾(保留 session/todo 上下文、
@@ -91,8 +88,6 @@ export interface TurnDeps {
   signal?: AbortSignal;
   // 回合边界消费的追加消息(SendMessage 给运行中子代理用):每个工具回合前注入为 user 消息。
   drainPending?: () => string[];
-  // 回合边界注入的 advisory(system 角色);用于异步挑战者结论"本回合内尽量接住"。省略=不注入。
-  drainAdvisories?: () => string[];
   // 回合边界注入的 MCP server 状态变化通知(system 角色):server 连接/断开/工具列表变化这类
   // 异步事件可能在任意时刻发生,不能直接 push 进 session.messages——如果正好落在模型刚发出
   // 一个 tool_use、还没等到对应 tool_result 的窗口期,历史里就会出现"assistant(tool_calls) 后面
@@ -109,13 +104,6 @@ export interface TurnDeps {
   compact?: () => Promise<void>;
   // §4 轮内主动压缩:每个工具轮前若返回 true 则先 compact()——防长回合中途撞上限(粒度到工具轮)。
   shouldCompact?: () => boolean;
-  // 进度提醒(noProgress 计数器,连续 N 轮无实质推进就追加静态提醒):默认关闭,--progress-advice 才开。
-  // 和 reflect/selfChallenge(挑战者/纠偏者,LLM fork)是完全独立的机制,不依赖它们。
-  progressAdvice?: boolean;
-  // 当前是否真正交互式会话(有人在场、能回答 AskUserQuestion)。默认 true(省略按交互态处理,
-  // 不影响交互态提醒文案字节)。headless/一次性调用应显式传 false——进度提醒文案里"卡住了
-  // 用 AskUserQuestion 求助"这条在无人值守场景没有意义(同 system_prompt.ts 的会话特定指引口径)。
-  interactive?: boolean;
   // 限流菜单用:返回除当前激活账号外的全部账号名(交互场景,配合 askChoice 里的"切到账号 X"选项)。
   // 省略/返回空数组 = 菜单不出现账号切换选项,行为同现状。
   listOtherAccounts?: () => { name: string }[];
@@ -130,13 +118,6 @@ export interface TurnDeps {
   auditSink?: CacheAuditSink;
   // 本 runTurn 在 agent 树中的身份(main/子/fork/后台);depth 用于 agentKey 分桶。
   auditId?: { agent: CacheAuditInput["agent"]; subId?: string; depth: number };
-  // 反思层:卡住(连续失败/同错复发)→ 挑战者;长任务周期 → 纠偏者。返回精简结论,作为 advisory 注入参考。
-  // 省略则不反思(子代理/eval 不传)。impl 在 index.ts(fork 调用,复用热缓存)。
-  reflect?: (kind: "challenger" | "refocuser") => Promise<string | null>;
-  longTask?: boolean; // 长任务模式(纠偏者仅在此模式按周期触发)
-  // 子代理自挑战:子代理不传 reflect(不另起 fork,避免嵌套加深/翻倍成本/废前缀缓存),
-  // 但仍跑廉价的确定性卡住检测——卡住时注入一段静态自省 nudge,让子代理在自己下一轮里反省。
-  selfChallenge?: boolean;
   // 每个工具轮结束后调用一次(存档用):此前只在【整个用户回合】跑完才落盘一次(index.ts 的
   // persist()),回合中途崩溃(如触发了某个未预料的 API 错误)会连带丢掉这一整个回合里此前
   // 已经成功的所有工具调用——哪怕只有最后一步真正出了问题。省略=不额外存档(子代理/一次性
@@ -184,25 +165,6 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   // 边界保护参考:纯量化——主会话不限轮数(undefined→Infinity,靠 token 预算触发 compact),
   // 子代理传 200。DAO_MAX_TURNS 仍作硬上限覆盖(eval/自动化用)。无质化卡死检测。
   const maxTurns = deps.maxTurns ?? (Number(process.env.DAO_MAX_TURNS) || Infinity);
-  // L4.2/L4.3 进度追踪 + advisor 提醒:长任务空转/临近上限时,把提醒【追加】进 session.messages(append-only)。
-  // 三档提醒的等待间隔:第1次卡住等4轮,第2次再等3轮,第3次起每次再等2轮——同一次卡住反复
-  // 提醒过还没缓解,说明情况比first look更糟,催的间隔应该收紧,不该一直按固定节奏干等。
-  // DAO_ADVISE_GAPS 可覆盖(逗号分隔,如 "2,2,2"),测试/调参用;不设则用默认档位。
-  const ADVISE_GAPS = (() => {
-    const raw = process.env.DAO_ADVISE_GAPS;
-    const parsed = raw ? raw.split(",").map(Number).filter((n) => Number.isFinite(n) && n > 0) : [];
-    return parsed.length ? parsed : [4, 3, 2];
-  })();
-  // 判据要回答的是"这一轮有没有真的动工程",不是"工具名在不在白名单里"。两处修正(2026-07-27):
-  // 加 Bash——模型大量用 `cat > file <<EOF` 走 shell 落盘,真实 trace 里 43 次调用被判成 0 次
-  // 推进,而交付物其实写了两次、外加 6 个脚本;况且提醒文案要求的就是"写脚本算出来、跑命令查",
-  // 不把跑命令计入等于和自己的措辞打架。去 TodoWrite——纯记账的元动作什么也不产出,却能把
-  // "卡住"计数器清零——用一个不产出任何东西的元动作满足判据,是同一类漏洞的另一面
-  // (真实 trace 里模型面对"该动手了"的压力时也调用过 Skill(make-plan) 这类元工具,
-  // 但那发生在撞上限、触发强制重试之前,不是对强制约束本身的观测规避)。
-  const PROGRESS_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
-  // 单次后台进度检查允许;连续纯查询则交还控制给通知驱动的 UI/REPL,避免模型空转。
-  const POLL_TOOLS = new Set(["JobOutput"]);
 
   // 预算耗尽后那一次强制重试里,允许模型选的工具。此刻的状态按定义就是"整个输出预算烧在推理上
   // 却没动手",缺的不是信息是动作;Bash 在功能上已经涵盖读文件/搜索(cat/grep/ls),所以排除
@@ -221,31 +183,6 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   // 意义。仍保持只有一档、不循环(同样的逻辑此前也验证过:两档设计里那个"中间档"从未真正
   // 兑现过价值,见下方 wasEmptyTruncation 分支注释)。
   const ESCALATED_MAX_TOKENS = Number(process.env.DAO_EMPTY_RETRY_MAX_TOKENS) || 256000;
-  let noProgress = 0;
-  let nextAdviceAt = ADVISE_GAPS[0]!;
-  // 同一次"卡住"期间已经提过几次醒(progressed 一旦为真就跟 noProgress 一起清零)。
-  // 动机:蒸馏过 4 道 terminal-bench 超时题(dna-assembly/llm-inference-batching-scheduler/
-  // raman-fitting/rstan-to-pystan)后发现同一个反模式——遇到不确定的点(某个坐标/公式/参数)
-  // 反复用文字重新推导,而不是写一段脚本/跑一条命令直接算出确定答案。首次提醒用通用措辞就够;
-  // 但如果同一次卡住反复触发(提醒过还是没推进),说明通用措辞没起作用,该换成更具体地
-  // 点破"停止文字循环、换成能拿到确定结果的动作"这条,而不是一直重复同一句没用的话。
-  let stuckAdviceCount = 0;
-  // 全会话累计"通用档提醒"触发次数,不随 progressed 清零(与 stuckAdviceCount 的区别就在这里)。
-  // 动机(真实撞见:terminal-bench make-mips-interpreter,反复推理反模式):模型卡在同一个
-  // printf/内存字节问题上反复假设了两个多小时,期间进度提醒确实触发过 3 次,但每次都恰好被
-  // 穿插的零星 Edit 调用清零了 stuckAdviceCount,导致每次都只拿到"第1次"的通用措辞,
-  // 从未真正升级——跟 raman-fitting 那次发现的检测盲区同一个根因("该轮是否调用过写类工具"
-  // 不代表核心问题真的被解决了)。这个计数器不看"当前这次卡住连续了几次",看"这整个会话
-  // 里已经卡住又被复位过几次",复位掩盖不了这个累计数字。
-  let totalStuckEvents = 0;
-  // todo_write enforcement 历史(2026-07-28~07-31):曾是一条运行时阈值机制(8次工具调用或
-  // 5轮未调用TodoWrite就追加提醒),对交互式/headless一视同仁。2026-07-31改为按模式分流:
-  // 交互式完全不强制(信任模型自己判断要不要拆解);headless(无人盯着,没有中途纠偏的机会)
-  // 在系统提示词里从会话开始就直接要求先建计划,不再等到跑了几轮/几次工具调用才追加提醒——
-  // 见 system_prompt.ts 的 buildSessionGuidanceSection。阈值触发的运行时提醒机制已移除。
-  // 反思层:确定性回合监控状态(跨本 runTurn 的各模型回合累积)。
-  let health = initHealth();
-  const healthCfg = defaultHealthConfig();
 
   // 一次"请求模型"的韧性封装:封装流式 + 反应式压缩重试 + 模型回退,失败才上抛(error withholding)。
   const reasoningEffort = deps.reasoningEffort ?? process.env.DAO_REASONING_EFFORT ?? "max";
@@ -428,14 +365,6 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       for (const m of deps.drainPending()) {
         session.messages.push({ role: "user", content: `[追加指令] ${m}` });
         events.userMessage?.(m);
-      }
-    }
-    // 异步挑战者结论:回合边界 drain 注入为 system advisory(本回合内接住即当轮生效)。
-    // 注入时给用户可见提示(与失败式挑战者的 events.notice 一致),否则路径①静默、无从感知。
-    if (deps.drainAdvisories) {
-      for (const a of deps.drainAdvisories()) {
-        events.notice("\n[反思:审视者介入…]\n");
-        session.messages.push({ role: "system", content: a });
       }
     }
     // MCP server 状态变化通知:同样放工具轮边界统一消费,不在事件发生的任意时刻直接改
@@ -630,7 +559,7 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       return { kind: "interrupted", reason: "user" };
     }
 
-    let turnToolMessages: ToolMessage[] = []; // 本轮工具结果(供反思层算失败信号)
+    let turnToolMessages: ToolMessage[] = []; // 本轮工具结果
     if (session.mode === "plan") {
       // plan 模式的结构性强制:系统 prompt 仍列出全部工具,模型可能调用写/执行工具,
       // 但它们不在本轮允许表里——直接拒绝执行(不派发、不弹审批),回一条"不可用"消息。
@@ -684,67 +613,11 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       }
     }
 
-    // L4.2/L4.3 进度评估:本轮有无"实质推进"(写文件/改文件/推进任务清单)。
-    // 连续空转或临近上限 → 下一轮注入一次性 advisor 提醒,促其回看目标/收尾/求助,防长程漂移与空耗。
-    // 合规的后台 checkpoint 轮询(这一轮全是 POLL_TOOLS,且确实还有后台工作在跑)同样算推进,
-    // 不细分是子代理还是 shell 后台——两者都走这同一套"等通知"叙事,模型没必要也不该区分。
-    const runningBackground = (processManager.runningCount() > 0) || ((deps.ctx.taskManager?.running().length ?? 0) > 0);
-    const isCheckpointPolling = toolCalls.length > 0 && toolCalls.every((tc) => POLL_TOOLS.has(tc.function.name)) && runningBackground;
-    const progressed = toolCalls.some((tc) => PROGRESS_TOOLS.has(tc.function.name)) || isCheckpointPolling;
-    if (progressed) { noProgress = 0; stuckAdviceCount = 0; nextAdviceAt = ADVISE_GAPS[0]!; } else { noProgress++; }
     // 提醒【追加】进对话(append-only,缓存安全),而非每轮拼到请求尾部又撤(那会反复废缓存)。
     const advisories: string[] = [];
-    if (deps.progressAdvice && noProgress > 0 && noProgress === nextAdviceAt) {
-      stuckAdviceCount++;
-      totalStuckEvents++;
-      // 下一次提醒的等待间隔:第1次(现在)5轮,第2次起4轮,第3次起3轮——同一次卡住反复
-      // 提醒过还没缓解,就该催得更紧,不再按固定节奏干等。
-      nextAdviceAt = noProgress + ADVISE_GAPS[Math.min(stuckAdviceCount, ADVISE_GAPS.length - 1)]!;
-      // 首次(且本会话此前也没反复卡住过):通用措辞。第2次起同一次卡住还没缓解,或者
-      // 虽然这次是"第1次"但本会话已经因零星编辑被清零过好几回(totalStuckEvents 够高)
-      // → 说明通用措辞没用或者一直在被规避检测,换成直接点破"別再文字循环、换成能拿到
-      // 确定结果的动作"这条更具体的建议。
-      const escalate = stuckAdviceCount > 1 || totalStuckEvents >= 3;
-      // headless/一次性运行没人会回答 AskUserQuestion(同 system_prompt.ts 的会话特定
-      // 指引口径),这里不建议它当卡住时的出路,换成"按合理判断继续、如实汇报现状"。
-      const stuckFallback = deps.interactive === false
-        ? "按你此刻最合理的判断继续推进,并在最终汇报里如实说明卡在哪、你做了什么取舍"
-        : "用 AskUserQuestion 向用户求助";
-      advisories.push(
-        !escalate
-          ? `[进度提醒] 已连续 ${noProgress} 轮没有改动文件、也没有执行命令。如果你在反复用文字重新推导同一个不确定的点(某个数值/坐标/参数/配置该怎么定),现在就停下来,换成一个能给出确切答案的动作代替继续假设——写脚本算出来、跑命令查、或读文档确认,拿到确定结果再往下走,不要继续在文字里循环论证同一个问题;哪怕设计还没完全想清楚,也先写一个不完整的最小版本落地,让验证暴露剩下的问题。如果已经完成,先逐条对照任务原文核实证据后再收尾(非琐碎改动另派 verify 子代理);如果确实卡住了,${stuckFallback},不要空转。`
-          : stuckAdviceCount > 1
-            ? `[进度提醒·第${stuckAdviceCount}次] 已连续 ${noProgress} 轮没有改动文件、也没有执行命令,前面提醒过 ${stuckAdviceCount - 1} 次仍没有推进——这通常意味着你还在原地用文字重新论证同一个问题。现在必须切换成具体动作:写脚本算出来、跑命令查、或读文档确认,拿到确定结果再往下走,不要继续在文字里循环论证;哪怕设计还没完全想清楚,也先写一个不完整的最小版本落地。如果确实卡住了,${stuckFallback}。`
-            : `[进度提醒·本会话第${totalStuckEvents}次卡住] 已连续 ${noProgress} 轮没有改动文件、也没有执行命令。本次会话此前已经出现过类似的"卡住"状态、中途靠零星的文件修改把计数器复位过——复位不代表核心问题真的解决了,如果你还在对同一个具体问题(某个字节/寄存器/配置的实际值)反复假设,现在必须写一个最小验证脚本或加一行调试打印直接拿到确定答案,不要满足于"又推进了一点"就继续用文字重新假设。如果确实卡住了,${stuckFallback}。`,
-      );
-      const label = stuckAdviceCount > 1 ? `·第${stuckAdviceCount}次` : escalate ? `·本会话第${totalStuckEvents}次卡住` : "";
-      events.notice(`\n[进度提醒${label}:已连续 ${noProgress} 轮无实质推进]\n`);
-    }
     if (Number.isFinite(maxTurns) && t === maxTurns - 5) { // 仅在跨入"最后 5 轮"那一刻提醒一次(不每轮刷)
       advisories.push(`[轮数提醒] 接近最大轮数(${t + 1}/${maxTurns}),请尽快收敛并收尾(必要时逐条对照任务原文核实证据、或派 verify 子代理验证,再向用户汇报现状)。`);
       events.notice(`\n[轮数提醒:接近最大轮数 ${t + 1}/${maxTurns}]\n`);
-    }
-    // 反思层:确定性监控判定 → 卡住叫挑战者、长任务漂移叫纠偏者。检测(廉价纯函数)与应对(贵的 LLM)解耦:
-    //   · 主回合(有 reflect)→ 起一个 fork 独立复核,结论作 advisory(命中热缓存)。
-    //   · 子代理(无 reflect、selfChallenge=true)→ 不 fork,注入静态自省 nudge,让它就地反省。
-    if ((deps.reflect || deps.selfChallenge) && !signal?.aborted) {
-      const fails = turnToolMessages.filter((m) => looksFailed(typeof m.content === "string" ? m.content : ""));
-      const outcome = {
-        progressed,
-        toolFailures: fails.length,
-        errSig: fails.length ? errSignature(typeof fails[fails.length - 1]!.content === "string" ? fails[fails.length - 1]!.content as string : "") : undefined,
-      };
-      const d = assessTurn(health, outcome, healthCfg, { longTask: !!deps.longTask });
-      health = d.next;
-      if (deps.reflect && (d.challenger || d.refocuser)) {
-        events.notice(`\n[反思:${d.challenger ? "审视当前进展" : "纠偏长任务方向"}…]\n`);
-        const verdict = await deps.reflect(d.challenger ? "challenger" : "refocuser");
-        if (verdict) advisories.push(`[${d.challenger ? "审视者" : "纠偏者"}]\n${verdict}`);
-      } else if (deps.selfChallenge && d.challenger) {
-        // 子代理只对"卡住"(失败/同错)自省;纠偏(长任务漂移)对单一受限子任务无意义,不触发。
-        events.notice(`\n[子代理自检:连续失败,促其反省前提…]\n`);
-        advisories.push(SELF_CHALLENGE_NUDGE);
-      }
     }
     if (advisories.length) session.messages.push({ role: "system", content: advisories.join(" ") });
     // 每个工具轮落一次盘:即便下一轮请求异常上抛(如触发了未预料的 API 错误)导致整个回合
