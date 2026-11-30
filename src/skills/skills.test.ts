@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadSkills, findSkill, skillCatalogLines, userSkillPrompt, slashMatches } from "./skills.js";
+import { loadSkills, findSkill, skillCatalogLines, userSkillPrompt, slashMatches, readSkillBody } from "./skills.js";
 import { skillTool } from "../tools/skill.js";
 
 describe("skillCatalogLines", () => {
@@ -182,5 +182,30 @@ describe("slashMatches(斜杠补全)", () => {
     expect(slashMatches("superpowers:brainstorming", "/superpowers:b")).toBe(true);
     expect(slashMatches("pdf", "/pd")).toBe(true);
     expect(slashMatches("pdf", "/x")).toBe(false);
+  });
+});
+
+describe("readSkillBody(正文调用时现读)", () => {
+  it("文件改过就返回新正文;文件没了退回缓存;内置(无文件)用缓存", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "dao-body-"));
+    mkdirSync(path.join(root, "pdf"));
+    const f = path.join(root, "pdf", "SKILL.md");
+    writeFileSync(f, "---\nname: pdf\ndescription: d\n---\n旧正文");
+    const [s] = await loadSkills(root);
+    writeFileSync(f, "---\nname: pdf\ndescription: d\n---\n新正文");
+    expect(readSkillBody(s!)).toBe("新正文");
+    rmSync(f);
+    expect(readSkillBody(s!)).toBe("旧正文");
+    expect(readSkillBody({ body: "内置正文", dir: "", slug: "x", name: "x" })).toBe("内置正文");
+  });
+  it("Skill 工具与 /技能名 都用现读的正文", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "dao-body-"));
+    const f = path.join(root, "pdf.md");
+    writeFileSync(f, "---\nname: pdf\ndescription: d\n---\n旧正文");
+    const skills = await loadSkills(root);
+    writeFileSync(f, "---\nname: pdf\ndescription: d\n---\n新正文");
+    const out = await skillTool.handler({ name: "pdf" }, { workspaceRoot: root, skills } as never);
+    expect(out).toContain("新正文");
+    expect(userSkillPrompt(skills[0]!, "")).toBe("新正文");
   });
 });

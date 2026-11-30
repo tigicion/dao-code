@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "./types.js";
-import { callName, findSkill } from "../skills/skills.js";
+import { callName, findSkill, readSkillBody } from "../skills/skills.js";
 
 // 按名加载一个 skill 的正文指令(渐进式披露:启动只列 name+description,需要时用本工具取正文)。
 export const skillTool = defineTool({
@@ -25,7 +25,7 @@ export const skillTool = defineTool({
       return `未找到 skill「${args.name}」。可用:${avail}。`;
     }
     ctx.recordSkillUse?.(s.name); // 记加载审计
-    const text = s.body;
+    const text = readSkillBody(s);
     const loc = s.dir ? `(目录:${s.dir},正文中引用的相对资源以此为根)\n` : ""; // 内置技能无目录
     const argsNote = args.args ? `\n(用户参数:${args.args})\n` : "";
 

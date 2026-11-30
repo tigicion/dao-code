@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 
 // 开箱即用 Skill(参考):markdown(frontmatter name/description + 正文指令)。
@@ -107,10 +107,21 @@ export function slashMatches(slug: string, input: string): boolean {
   return s.startsWith(q) || s.slice(s.indexOf(":") + 1).startsWith(q);
 }
 
+// 正文在调用时现读:技能文件会话中途被改过,用最新内容;文件没了或读不出正文时退回启动时缓存的 body。内置技能无文件,直接用 body。
+export function readSkillBody(s: Pick<Skill, "body" | "file" | "slug" | "name" | "dir">): string {
+  if (!s.file) return s.body;
+  try {
+    return parse(s.slug ?? s.name, s.dir, readFileSync(s.file, "utf8"))?.body ?? s.body;
+  } catch {
+    return s.body;
+  }
+}
+
 // 用户 /技能名 [参数] 手动调用时要跑的 prompt:正文 + 参数(与 Skill 工具的 args 同一写法)。
-export function userSkillPrompt(s: Pick<Skill, "body">, args: string): string {
+export function userSkillPrompt(s: Pick<Skill, "body" | "file" | "slug" | "name" | "dir">, args: string): string {
+  const body = readSkillBody(s);
   const a = args.trim();
-  return a ? `${s.body}\n\n(用户参数:${a})` : s.body;
+  return a ? `${body}\n\n(用户参数:${a})` : body;
 }
 
 async function loadFrom(baseDir: string): Promise<Skill[]> {
@@ -173,7 +184,11 @@ export function skillsSection(skills: Parameters<typeof skillCatalogLines>[0], l
       `这类标了【触发时机】的,匹配上就该先加载),就【必须先用 skill 工具加载它、照它做,再做其它任何回应或动作】——` +
       `包括在澄清提问之前。别凭感觉直接上手而跳过它,也别只提技能名却不调用。\n` +
       `加载后,skill 正文是【必须照做的流程】(含其中"给用户选项/确认/分阶段"的步骤),不是参考——优先级高于你的默认习惯,仅让位于用户当前明确指令与安全/证据。\n`;
-  return header + lines;
+  // 装第三方技能:由用户审批的 Bash 跑安装命令,原样复制;不要逐个抓网页手抄(会丢细节、引入转写错误)。
+  const install = lang === "en"
+    ? `\nTo install a third-party skill set, run \`dao skill add <git-url|path> [--project]\` via Bash (copies it verbatim; available from the next message). Don't fetch and hand-copy skills.`
+    : `\n装第三方技能:用 Bash 跑 \`dao skill add <git地址|本地路径> [--project]\`(原样复制,下一条消息起可用),不要逐个抓网页手抄。`;
+  return header + lines + install;
 }
 
 // 从若干目录加载技能;同名时【后传入的目录覆盖先传入的】(按优先级低→高传)。

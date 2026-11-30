@@ -8,7 +8,7 @@ import { BUNDLED_SKILLS } from "./bundled.js";
 const exec = promisify(execFile);
 
 // 安装技能:从 git URL 或本地路径,把含 SKILL.md 的技能目录复制到目标层(user 跨项目 / project 仅本项目),
-// 校验 frontmatter,报告跳过项与覆盖内置的同名技能。操作员命令 `dao skill add` 与 SkillInstall 工具共用。
+// 校验 frontmatter,报告跳过项与覆盖内置的同名技能。操作员命令 `dao skill add` 用。
 export async function installSkills(
   source: string,
   scope: "user" | "project",

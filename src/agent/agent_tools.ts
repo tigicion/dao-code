@@ -12,7 +12,7 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   "JobOutput", "JobStop", // 子代理不管理后台任务;结果只回给派发它的主代理
   // 会话级/交互类工具:改主会话状态或直接面向用户,子代理不该用
   "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree",
-  "CronCreate", "CronDelete", "CronList", "Schedule", "Config", "SkillInstall",
+  "CronCreate", "CronDelete", "CronList", "Schedule", "Config",
   "Monitor", "SendUserMessage",
 ]);
 

@@ -95,12 +95,9 @@ export interface ToolContext {
   // (由 loop.ts 的 toolCtx 浅拷贝下发)。未注入 = 不支持转后台(如子代理自己的 ToolContext、测试环境)。
   foregroundRegistry?: import("../tui/foreground_registry.js").ForegroundRegistry;
   // 可用 skill(名字+描述+触发条件+slug+正文+目录),供 skill 工具按需加载正文。
-  skills?: { name: string; description: string; whenToUse?: string; slug?: string; namespace?: string; userInvocable?: boolean; body: string; dir: string }[];
+  skills?: { name: string; description: string; whenToUse?: string; slug?: string; namespace?: string; userInvocable?: boolean; body: string; dir: string; file?: string }[];
   // skill 工具加载某技能后回调:记加载审计。注入便于测试。
   recordSkillUse?: (name: string) => void;
-  // SkillInstall 装完后:把新装技能加载进【当前会话】(追加式,便宜、无需重启)。返回新加载的技能名。
-  // 交互/headless 都可(纯追加)。未注入(如子代理)=不支持,装完仍需重启生效。
-  loadInstalledSkills?: (scope: "user" | "project") => Promise<string[]>;
   // 子代理嵌套深度(防递归);主 agent 为 0/undefined,子代理内为 1。
   subagentDepth?: number;
   // 当前会话模型名(Read 读图片时检查是否支持多模态)。
