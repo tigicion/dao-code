@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { z } from "zod";
 import { ToolRegistry } from "./registry.js";
 import { defineTool } from "./types.js";
+import { scheduleTool } from "./schedule_tool.js";
 
 function reg() {
   const r = new ToolRegistry();
@@ -52,5 +53,13 @@ describe("ToolRegistry.visibleApiTools", () => {
     for (const name of before) expect(after).toContain(name);
     // 新连的第 6 个默认不可见(需要 ToolSearch)
     expect(after).not.toContain("mcp__srv2__tool_a");
+  });
+
+  it("原先延迟加载的内置工具(如 Schedule)直接带完整参数常驻可见", () => {
+    const r = reg();
+    r.register(scheduleTool);
+    const sched = r.visibleApiTools().find((t) => t.function.name === "Schedule");
+    expect(sched).toBeDefined();
+    expect(Object.keys((sched!.function.parameters as { properties: object }).properties)).toContain("action");
   });
 });

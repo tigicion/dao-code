@@ -5,11 +5,11 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ToolRegistry } from "../src/tools/registry.js";
-import { apiToolsForMode } from "../src/tools/tools_for_mode.js";
 import type { Tool } from "../src/tools/types.js";
 
 const toolsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "tools");
-const CONFIG_GATED = new Set(["LSP", "lsp", "RepoMap", "repo_map"]);
+// 按配置/条件注册的不计入默认口径:LSP/RepoMap 需配置开启,ToolSearch 仅在配置了 MCP 时注册。
+const CONFIG_GATED = new Set(["LSP", "lsp", "RepoMap", "repo_map", "ToolSearch"]);
 const lang = process.argv[2] === "en" ? "en" : "zh";
 
 const registry = new ToolRegistry();
@@ -24,7 +24,7 @@ for (const f of readdirSync(toolsDir).sort()) {
   }
 }
 
-const visible = apiToolsForMode(registry, "normal", lang);
+const visible = registry.visibleApiTools(lang);
 // 字符数是设计目标的口径(≤7000);字节数供参考(中文 3 字节)。
 let chars = 0;
 let bytes = 0;

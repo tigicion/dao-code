@@ -126,9 +126,6 @@ export interface Tool {
   // 工具自身的参数级权限自检(参考 tool.checkPermissions):仅能【收紧】——返回 "deny"/"ask"
   // 覆盖更宽的判定(如 exec 检出 download-execute),返回 null = 不干预。规则引擎判 allow 后才咨询它。
   checkPermissions?: (argsJson: string) => "deny" | "ask" | null;
-  // 延迟加载(参考 shouldDefer):true 时初始只发 name+简短描述(不发完整 parameters),
-  // 模型需用 ToolSearch 查询后才返回完整 schema 并激活。减少低频工具的 token 开销。
-  shouldDefer?: boolean;
 }
 
 // 定义单个工具时用,保留 handler 参数的精确类型(z.infer<S>)。
@@ -142,7 +139,6 @@ export interface ToolDefinition<S extends ZodTypeAny> {
   approval: Approval;
   handler: (args: z.infer<S>, ctx: ToolContext) => Promise<string>;
   checkPermissions?: (argsJson: string) => "deny" | "ask" | null;
-  shouldDefer?: boolean;
 }
 
 export function defineTool<S extends ZodTypeAny>(def: ToolDefinition<S>): Tool {
