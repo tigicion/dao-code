@@ -134,6 +134,11 @@ describe("skill 工具", () => {
     const byCase = await skillTool.handler({ name: "brainstorming ideas into designs" }, { workspaceRoot: base, skills });
     expect(byCase).toContain("头脑风暴正文");
   });
+  it("带外来命名空间前缀(superpowers:xxx)但技能不是按插件装的 → 去前缀按裸 slug 命中", async () => {
+    const skills = [{ name: "Brainstorming Ideas Into Designs", slug: "brainstorming", description: "", body: "头脑风暴正文", dir: base }];
+    const out = await skillTool.handler({ name: "superpowers:brainstorming" }, { workspaceRoot: base, skills });
+    expect(out).toContain("头脑风暴正文");
+  });
   it("命名空间调用 plugin:slug 命中插件技能", async () => {
     const skills = [
       { name: "Test-Driven Development", slug: "test-driven-development", namespace: "superpowers", description: "", body: "TDD 正文", dir: base },

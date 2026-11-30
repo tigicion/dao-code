@@ -264,7 +264,7 @@ export const en: Record<string, string> = {
 export const enTips: string[] = [
   "Type / for all commands · @ to reference files · Shift+Tab to switch permission mode · Esc to interrupt",
   "New project? Run /init — it scans the repo into DAO.md, auto-loaded every session afterward",
-  "/skills lists available skills; dao skill add <git> installs a set (e.g. superpowers), tool names auto-adapted",
+  "/skills lists available skills; dao skill add <git> installs a set (e.g. superpowers)",
   "dao plugin add <git> installs a plugin — one plugin can bundle several skills",
   "/context shows context usage; it auto-compacts near the limit, or run /compact manually",
   "/rewind rewinds the conversation to an earlier message",

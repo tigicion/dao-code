@@ -36,11 +36,9 @@
 
 对应 `dao skill add` 命令。`source` 可以是 git URL(`git clone --depth 1` 到临时目录)或本地路径;递归扫描含 `SKILL.md` 的目录,逐个校验 frontmatter,复制到 `~/.dao/skills`(scope=user)或 `<workspace>/.dao/skills`(scope=project);若安装名与内置 core 技能同名会提示"覆盖内置",建议用 `/skills off` 处理。安装完需重启 dao 生效。
 
-## 外来技能适配(`convert.ts` / `adapt.ts`)
+## 外来技能
 
-- `adapt.ts` 的 `isForeignSkill`(8-19 行)做无字典的结构性检测——通过是否出现 CamelCase 工具名(Read/Bash 等 Claude Code 风格)、非 dao 的 snake_case 工具名(`apply_patch`/`run_shell_command` 等 Codex/Gemini 风格)、或 `namespace:skill` 跨引用(如 `superpowers:xxx`),判断该 skill 是否为其它 agent 所写。
-- `convert.ts` 的 `makeSkillAdapter`(43-60 行)对判定为"外来"的技能,用一次 flash 模型调用按用途把工具名/模型档位/subagent 表述改写成 dao 自己的工具与模型(`deepseek-v4-flash`/`pro`),按内容 hash 缓存到 `~/.dao/skill-adapted/`(同版本只转一次);flash 不可用时退化为原文 + 通用适配提示。
-- 本质:把 Claude Code/Codex/Gemini/Cursor 风格 skill 转成 dao-code 可用格式。
+技能正文原样加载,不做改写。其它生态的跨引用写法(如 `superpowers:xxx`)在技能不是按插件安装时,`Skill` 工具会去掉前缀按裸 slug 查找。
 
 ## 使用轨迹审计(`skill_audit.ts:5-8, 18-28`)
 

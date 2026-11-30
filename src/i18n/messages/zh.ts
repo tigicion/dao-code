@@ -264,7 +264,7 @@ export const zh: Record<string, string> = {
 export const zhTips: string[] = [
   "输入 / 看全部命令 · @ 引用文件 · Shift+Tab 切权限模式 · Esc 打断",
   "新项目先 /init —— 扫描仓库生成 DAO.md,以后每次会话自动加载项目约定",
-  "/skills 看可用技能;dao skill add <git> 装一套(如 superpowers),会自动适配工具名",
+  "/skills 看可用技能;dao skill add <git> 装一套(如 superpowers)",
   "dao plugin add <git> 装插件 —— 一个插件可打包多个技能",
   "/context 看上下文占用;接近上限会自动压缩,也可手动 /compact",
   "/rewind 回退对话到之前某条消息",

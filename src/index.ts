@@ -67,7 +67,6 @@ import { loadCustomCommands, expandCommand, type CustomCommand } from "./command
 import { loadSkills, findUserInvocableSkill, skillCatalogLines } from "./skills/skills.js";
 import { BUNDLED_SKILLS, toggleBundled } from "./skills/bundled.js";
 import { loadUsage, saveUsage, recordUsage } from "./skills/usage.js";
-import { makeSkillAdapter } from "./skills/convert.js";
 import { skillTool } from "./tools/skill.js";
 import { notifyUserTool } from "./tools/notify_user.js";
 import { toolSearchTool } from "./tools/tool_search.js";
@@ -1048,22 +1047,7 @@ async function main() {
       }
     } catch { /* 激活失败不影响文件操作 */ }
   };
-  // 外来技能适配：按当前端点选择辅助模型，转换指令默认继承主模型。
   const apiTools = registry.toApiTools(undefined, lang);
-  const daoTools = new Set(apiTools.map((t) => t.function.name));
-  const toolCatalog = apiTools.map((t) => `${t.function.name} — ${t.function.description.split(/[。\n]/)[0]!.slice(0, 60)}`).join("\n");
-  const callFlash = async (system: string, user: string): Promise<string> => {
-    const gen = streamChat({
-      baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: defaultAuxiliaryModel({ model: session.model, provider: cfg.provider, baseUrl: cfg.baseUrl }),
-      messages: [{ role: "system", content: system }, { role: "user", content: user }],
-      extra: { thinking: { type: "disabled" }, temperature: 0 },
-    });
-    let out = ""; let r = await gen.next();
-    while (!r.done) { if (r.value?.kind === "content") out += r.value.text; r = await gen.next(); }
-    if (!out && typeof r.value?.content === "string") out = r.value.content;
-    return out;
-  };
-  ctx.adaptSkill = makeSkillAdapter({ daoTools, catalog: toolCatalog, callFlash, homeDir: os.homedir() });
 
   // 生命周期钩子(.dao/hooks.json + 用户级):工具前/后、用户提交、会话起止。
   // 只有显式 --no-hooks 才跳过;--eval 不再隐含关闭 hooks(hooks 视为 DAO 正常能力的一部分)。
