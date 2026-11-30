@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { BUNDLED_SKILLS } from "./bundled.js";
+import { BUNDLED_AGENTS } from "../agent/bundled_agents.js";
 
 describe("BUNDLED_SKILLS", () => {
   it("内置技能齐全:simplify/debug/plan/code-review/deep-research/fewer-permission-prompts(tdd 已移除)", () => {
@@ -34,10 +35,13 @@ describe("BUNDLED_SKILLS", () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it("技能引用已有子代理(make-plan→plan/explore、verify→verify 子代理),做集成而非重复", () => {
-    const plan = BUNDLED_SKILLS.find((b) => b.name === "make-plan")!;
-    const verify = BUNDLED_SKILLS.find((b) => b.name === "verify")!;
-    expect(plan.body).toContain("plan");
-    expect(verify.body).toContain("verify 子代理");
+  it("正文只引用真实存在的子代理类型,不引用已删除的 Agent 参数", () => {
+    const real = new Set(BUNDLED_AGENTS.map((a) => a.agentType));
+    for (const b of BUNDLED_SKILLS) {
+      for (const m of b.body.matchAll(/`?([a-z-]+)`?\s*子代理/g)) {
+        expect(real.has(m[1]!), `${b.name} 引用了不存在的子代理 ${m[1]}`).toBe(true);
+      }
+      expect(b.body, `${b.name} 引用了已删除的 tasks[] 参数`).not.toMatch(/tasks\[\]/);
+    }
   });
 });

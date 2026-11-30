@@ -64,7 +64,7 @@ import { maybeCheckUpdate } from "./config/update_check.js";
 import { notify } from "./tui/notifier.js";
 import { acquireWakeLock } from "./tui/wakelock.js";
 import { loadCustomCommands, expandCommand, type CustomCommand } from "./commands/custom.js";
-import { loadSkills, findUserInvocableSkill, skillCatalogLines } from "./skills/skills.js";
+import { loadSkills, findUserInvocableSkill, skillCatalogLines, userSkillPrompt } from "./skills/skills.js";
 import { BUNDLED_SKILLS, toggleBundled } from "./skills/bundled.js";
 import { loadUsage, saveUsage, recordUsage } from "./skills/usage.js";
 import { skillTool } from "./tools/skill.js";
@@ -217,7 +217,7 @@ async function main() {
     return;
   }
   // 操作员命令:dao skill add <git-url|本地路径> [--user|--project]。不连 API,装完即退。
-  if (rawArgs[0] === "Skill" && rawArgs[1] === "add") {
+  if (rawArgs[0] === "skill" && rawArgs[1] === "add") {
     const rest = rawArgs.slice(2);
     const source = rest.find((a) => !a.startsWith("--"));
     const scope: "user" | "project" = rest.includes("--project") ? "project" : "user"; // 默认用户级(技能多为通用)
@@ -1961,7 +1961,7 @@ async function main() {
           // 放在最后(已知命令之后);排除保留命令名,避免遮蔽。
           if (name && !["model", "clear", "compact", "cost", "help", "exit"].includes(name)) {
             const sk = findUserInvocableSkill(skills, name);
-            if (sk) return { handled: true, prompt: sk.body };
+            if (sk) return { handled: true, prompt: userSkillPrompt(sk, line.trim().slice(1).split(/\s+/).slice(1).join(" ")) };
           }
           if (name === "model") return modelCommand(line);
           return dispatchCommand(line, session, cfg.provider);

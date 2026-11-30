@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadSkills, findUserInvocableSkill, skillCatalogLines } from "./skills.js";
+import { loadSkills, findUserInvocableSkill, skillCatalogLines, userSkillPrompt } from "./skills.js";
 import { skillTool } from "../tools/skill.js";
 
 describe("skillCatalogLines", () => {
@@ -148,5 +148,40 @@ describe("skill 工具", () => {
     expect(byNs).toContain("TDD 正文"); // 命名空间精确命中插件版
     const bare = await skillTool.handler({ name: "tdd" }, { workspaceRoot: base, skills });
     expect(bare).toContain("本地 TDD"); // 裸 slug 取本地版
+  });
+});
+
+describe("frontmatter 解析", () => {
+  const load = async (fm: string) => {
+    const d = path.join(base, "fm", "s");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(path.join(d, "SKILL.md"), `---\n${fm}\n---\n正文`);
+    return (await loadSkills(path.join(base, "fm")))[0]!;
+  };
+  it("去掉值两端的引号", async () => {
+    const s = await load(`name: "Quoted"\ndescription: '写测试时用'\nwhen_to_use: "改代码前"`);
+    expect(s.name).toBe("Quoted");
+    expect(s.description).toBe("写测试时用");
+    expect(s.whenToUse).toBe("改代码前");
+  });
+  it("支持 > 折叠块和 | 字面块", async () => {
+    expect((await load(`name: a\ndescription: >\n  第一行\n  第二行`)).description).toBe("第一行 第二行");
+    expect((await load(`name: a\ndescription: |-\n  第一行\n  第二行\nwhen_to_use: x`)).description).toBe("第一行\n第二行");
+  });
+  it("支持缩进续行的普通多行标量,且不吞后续键", async () => {
+    const s = await load(`name: a\ndescription: 第一段\n  接着写\nwhen_to_use: 出错时`);
+    expect(s.description).toBe("第一段 接着写");
+    expect(s.whenToUse).toBe("出错时");
+  });
+});
+
+describe("userSkillPrompt(/技能名 参数)", () => {
+  it("带参数时把参数附在正文后", () => {
+    const out = userSkillPrompt({ body: "正文" } as never, "123");
+    expect(out).toContain("正文");
+    expect(out).toContain("123");
+  });
+  it("无参数时就是正文", () => {
+    expect(userSkillPrompt({ body: "正文" } as never, "  ")).toBe("正文");
   });
 });

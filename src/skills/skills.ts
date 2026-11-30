@@ -20,7 +20,32 @@ export interface Skill {
   file?: string; // 该 skill 的 SKILL.md 物理路径(realpath 去重用)
 }
 
-// 去掉值两端的引号(YAML 标量常带 " 或 ')。
+// 去掉值两端的成对引号(YAML 标量常带 " 或 ')。
+const unquote = (v: string) => (/^(["']).*\1$/s.test(v) ? v.slice(1, -1) : v);
+
+// 极简 frontmatter 读取:顶层 `key: value`;支持 `>`/`|` 块标量(含 -/+ 后缀)与缩进续行的普通多行标量。
+// 不做完整 YAML(列表、嵌套对象等按原样当字符串)。
+function readFrontmatter(src: string): [string, string][] {
+  const out: [string, string][] = [];
+  const lines = src.split(/\r?\n/);
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li]!;
+    if (/^\s/.test(line)) continue; // 孤立的缩进行(上一键已消费的续行之外)忽略
+    const i = line.indexOf(":");
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim().toLowerCase();
+    let v = line.slice(i + 1).trim();
+    const cont: string[] = [];
+    while (li + 1 < lines.length && (/^\s+\S/.test(lines[li + 1]!) || (lines[li + 1]!.trim() === "" && /^\s/.test(lines[li + 2] ?? "")))) {
+      cont.push(lines[++li]!.trim());
+    }
+    const block = v.match(/^([|>])[-+]?$/);
+    if (block) v = cont.join(block[1] === "|" ? "\n" : " ").trim();
+    else if (cont.length) v = [v, ...cont].filter(Boolean).join(" ");
+    out.push([k, unquote(v)]);
+  }
+  return out;
+}
 
 function parse(fallbackName: string, dir: string, raw: string): Skill | null {
   let body = raw;
@@ -30,21 +55,15 @@ function parse(fallbackName: string, dir: string, raw: string): Skill | null {
   let paths: string[] = [];
   let modelInvokable: boolean | undefined;
   let userInvocable: boolean | undefined;
-  const truthy = (v: string) => /^(true|yes|1|on)$/i.test(v.replace(/^["']|["']$/g, "").trim());
+  const truthy = (v: string) => /^(true|yes|1|on)$/i.test(v.trim());
   const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (m) {
-    const lines = m[1]!.split(/\r?\n/);
-    for (let li = 0; li < lines.length; li++) {
-      const line = lines[li]!;
-      const i = line.indexOf(":");
-      if (i <= 0) continue;
-      const k = line.slice(0, i).trim().toLowerCase();
-      const v = line.slice(i + 1).trim();
+    for (const [k, v] of readFrontmatter(m[1]!)) {
       if (k === "name") name = v || name;
       else if (k === "description") description = v;
       else if (k === "when_to_use" || k === "when to use" || k === "whentouse") whenToUse = v;
       // paths:条件技能 glob。支持 "a, b" / "[a, b]" / 单个;空格或逗号分隔。
-      else if (k === "paths") paths = v.replace(/^\[|\]$/g, "").split(/[,\s]+/).map((x) => x.replace(/^["']|["']$/g, "").trim()).filter(Boolean);
+      else if (k === "paths") paths = v.replace(/^\[|\]$/g, "").split(/[,\s]+/).map((x) => x.replace(/^["']|["']$/g, "").trim()).filter((x) => x && x !== "-");
       // 触发旋钮(统一):只在显式写出时记录,否则留 undefined(按默认"都开"处理)。
       else if (k === "disable-model-invocation" || k === "disable_model_invocation") { if (truthy(v)) modelInvokable = false; }
       else if (k === "user-invocable" || k === "user_invocable") { if (!truthy(v)) userInvocable = false; }
@@ -74,6 +93,12 @@ export function findUserInvocableSkill(skills: Skill[], name: string): Skill | u
     (s.slug ?? "").toLowerCase() === want ||
     s.name.toLowerCase() === want ||
     `${s.namespace ? s.namespace + ":" : ""}${s.slug ?? ""}`.toLowerCase() === want));
+}
+
+// 用户 /技能名 [参数] 手动调用时要跑的 prompt:正文 + 参数(与 Skill 工具的 args 同一写法)。
+export function userSkillPrompt(s: Pick<Skill, "body">, args: string): string {
+  const a = args.trim();
+  return a ? `${s.body}\n\n(用户参数:${a})` : s.body;
 }
 
 async function loadFrom(baseDir: string): Promise<Skill[]> {

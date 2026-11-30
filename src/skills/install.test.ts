@@ -31,12 +31,12 @@ describe("installSkills(本地路径,project 层)", () => {
     await expect(fs.stat(path.join(ws, ".dao", "skills", "nofm"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(out).toContain("安装 1 个技能");
     expect(out).toContain("缺 frontmatter");
-    // 外来工具名不再在装载时枚举(无字典);首次加载时由模型按用途转换。
-    expect(out).toContain("自动按用途转换工具名");
-    // 装的 simplify 与内置同名 → 提示它覆盖了内置、可 /skills 开关。
+    // 工具名自动适配已删除,不再宣称会转换。
+    expect(out).not.toContain("转换工具名");
+    // 装的 simplify 与内置同名 → 提示覆盖了内置;恢复内置的办法是删掉装的目录(同名共用一个开关,/skills off 会两个都关)。
     expect(out).toContain("simplify");
-    expect(out).toMatch(/覆盖了内置|与内置/);
-    expect(out).toContain("/skills");
+    expect(out).toContain("覆盖了内置");
+    expect(out).toContain(path.join(ws, ".dao", "skills", "simplify"));
   });
 
   it("源里没有 SKILL.md → 明确提示", async () => {
