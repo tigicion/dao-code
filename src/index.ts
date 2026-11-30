@@ -14,7 +14,7 @@ import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { loadProfiles, saveProfiles, setActive, removeProfile, nextAccountName } from "./config/profiles_store.js";
-import { DEFAULTS, MODELS_BY_PROVIDER, contextWindowFor, type Provider, type ResolvedCredential } from "./config/profiles.js";
+import { DEFAULTS, MODELS_BY_PROVIDER, contextWindowFor, outputLimitFor, type Provider, type ResolvedCredential } from "./config/profiles.js";
 import { resolveExtractModel } from "./tools/fetch_extract.js";
 import { getAgentModel, defaultAuxiliaryModel } from "./config/model_selection.js";
 import { resolveCredential, persistKey } from "./config/credential.js";
@@ -112,7 +112,7 @@ import { runOnboarding } from "./tui/onboarding/run.js";
 import { walkFiles } from "./tools/walk.js";
 import type { ApprovalPrompt } from "./approval/types.js";
 import { VERSION } from "./version.js";
-import { compactMessages, estimateTokens } from "./agent/compact.js";
+import { createCompactor, compactThreshold, estimateTokens, type CompactReason } from "./agent/compact.js";
 import { todoStore, formatTodos } from "./tools/todo_store.js";
 import type { ChatMessage } from "./client/types.js";
 import type { ToolContext } from "./tools/types.js";
@@ -1074,23 +1074,23 @@ async function main() {
   // 64–74% 命中折扣压不过那部分 miss+输出 → pro 摘要其实比"冷发 flash"贵约 63%(整会话 ~+12%)。
   // 默认仍用主模型【是为摘要质量/长任务续接更稳】,不是为省钱;想省钱用 DAO_SUMMARY_MODEL=…flash 切回。
   // 先 <分析> 草稿过一遍,再 <摘要> 输出 9 个固定小节;不丢技术细节/决策/用户原话。
-  const COMPACT_INSTRUCTION = `现在把【以上整段对话】压缩成一份详尽的中文摘要,重点保留用户的明确请求和你已做的动作,确保技术细节、代码模式、架构决策不丢,以便不丢上下文地继续工作。
+  const COMPACT_INSTRUCTION = `现在把以上对话压缩成一份详尽的中文摘要,供你在上下文被清空后无缝接着工作。只有这份摘要和最近几条原文会被保留。
 
-注意:对话开头可能有【早期对话摘要】或【当前任务清单】这类系统消息——它们会被原样保留,请【不要重复摘要它们】,只摘要其后的真实对话内容。
+如果对话开头有【早期对话摘要】,它是更早内容的摘要:把它和其后的新内容合并成【一份完整的新摘要】,保留其中仍然有效的信息,删掉已过时的部分,不要照抄后再追加。
 
-先在 <分析> 标签里按时间顺序逐段过一遍对话——每段识别:用户的明确请求与意图、你的处理方式、关键决策与技术概念、具体文件名/代码片段/函数签名/文件改动、遇到的错误及修复、尤其用户给的纠正性反馈;核对技术准确与完整。然后在 <摘要> 标签里输出下面 9 个固定小节:
+先在 <分析> 里按时间顺序过一遍:用户的每个请求和纠正、你做了什么、关键决策及理由、具体的文件/函数/命令/报错、未完成的事。然后在 <摘要> 里按下列小节输出:
 
-1. 主要请求与意图:详尽列出用户所有明确请求与意图
-2. 关键技术概念:讨论到的所有重要技术/框架/概念
-3. 文件与代码片段:查看/修改/新建的具体文件与代码段,附"为何重要"和关键代码(尤其最近的)
-4. 错误与修复:遇到的错误、如何修复、以及用户对此的反馈
-5. 问题解决:已解决的问题与进行中的排查
-6. 所有用户消息:逐条列出所有非工具结果的用户消息(理解反馈与意图变化的关键)
-7. 待办任务:明确被要求做、尚未完成的事
-8. 当前工作:紧接本次压缩前正在做什么,含文件名与代码片段
-9. 下一步(可选):仅当与用户最近的明确请求直接一致时才列,并附最近对话的【原话引用】以防任务理解漂移
+1. 目标与用户原话:用户要什么,逐条引用用户的关键原话(尤其是纠正和偏好)
+2. 约束与偏好:用户提出的要求、禁止事项、风格偏好
+3. 已完成:做完的事,附具体文件与改动
+4. 进行中:压缩前正在做什么,做到哪一步,含文件名与关键代码
+5. 关键决策:做过的选择及理由,包括被否决的方案
+6. 错误与修复:遇到的错误、原因、怎么解决的
+7. 下一步:接下来要做的事,只列与用户最近请求一致的
+8. 关键数据:继续工作必需的具体值(路径、命令、配置、ID、数字、测试结果)
+9. 文件:读过的文件、改过的文件(两个列表)
 
-只输出 <分析> 和 <摘要> 两个块的纯文本,不要寒暄。`;
+只输出 <分析> 和 <摘要> 两个块,不要寒暄。`;
   // 默认主模型(命中热缓存);DAO_SUMMARY_MODEL 可覆盖为 flash 等(会冷发、不命中缓存,省单价但失缓存)。
   const summarize = async (msgs: ChatMessage[]): Promise<string> => {
     const SUMMARY_MODEL = getAgentModel(process.env.DAO_SUMMARY_MODEL, session.model);
@@ -1119,32 +1119,39 @@ async function main() {
     return (m ? m[1]! : out).trim() || "(摘要为空)";
   };
 
-  // L2.4 压缩熔断(半开断路器):连续 3 次摘要失败 → 打开,之后冷却窗内的压缩直接抛(走 compactMessages
-  // 硬截断兜底),不再浪费模型调用;过了冷却窗自动【放一发试探】,成功即彻底关闭复位、失败则重新计时再等一轮。
-  // 这样瞬时抖动(模型短时过载)不再永久废掉整段会话的摘要能力——这是「只熔不复」的旧版最大的洞。
-  const COOLDOWN_MS = Number(process.env.DAO_COMPACT_COOLDOWN_MS) || 5 * 60_000;
-  let compactFails = 0;
-  let breakerOpenedAt = 0; // 断路器打开的时刻;仅在 compactFails>=3 时有意义
-  const summarizeWithBreaker = async (msgs: ChatMessage[]): Promise<string> => {
-    // 打开中且冷却未到 → 拒(硬截断);冷却已过 → 落到下面放一发半开试探。
-    if (compactFails >= 3 && Date.now() - breakerOpenedAt < COOLDOWN_MS) {
-      throw new Error("压缩熔断冷却中:连续摘要失败,改用硬截断(待冷却后自动重试)");
-    }
-    try { const s = await summarize(msgs); compactFails = 0; breakerOpenedAt = 0; return s; }
-    catch (e) { compactFails++; if (compactFails >= 3) breakerOpenedAt = Date.now(); throw e; }
-  };
-
-  const runCompaction = async (): Promise<void> => {
-    // 按 token 量判断(而非消息条数):整段摘要把全部对话塌成一条摘要消息,条数骤减但要看 token 真减了多少。
+  // 压缩:交互/headless/手动 /compact 共用一个入口,策略见 compact.ts createCompactor。
+  const compactor = createCompactor({
+    summarize,
+    tailTokens: () => Math.min(20_000, Math.floor(CONTEXT_WINDOW / 10)),
+    pinned: () => (todoStore.get().length ? formatTodos(todoStore.get()) : undefined),
+    isOverflow: isContextLengthError,
+  });
+  // 上下文估算 = 上次主请求真实 prompt_tokens + 之后追加消息的估算;无真实值时整段估算。
+  const contextEstimate = () => session.lastPromptTokens === undefined
+    ? estimateTokens(session.messages)
+    : session.lastPromptTokens + estimateTokens(session.messages.slice(session.lastSentLength));
+  const needsCompact = () => contextEstimate() >= compactThreshold(CONTEXT_WINDOW, outputLimitFor(session.model, Infinity, cfg.baseUrl));
+  const compactSession = async (reason: CompactReason): Promise<{ before: number; after: number; note?: string }> => {
     const before = estimateTokens(session.messages);
-    session.messages = await compactMessages(
-      session.messages,
-      { summarize: summarizeWithBreaker },
-      todoStore.get().length ? formatTodos(todoStore.get()) : undefined,
-    );
+    const r = await compactor.compact(session.messages, reason);
+    session.messages = r.messages;
+    if (r.status === "compacted" || r.status === "truncated") {
+      // 摘要请求的用量会改写 lastPromptTokens;压缩后从整段估算重新起步。
+      session.lastPromptTokens = undefined;
+      session.lastSentLength = 0;
+    }
     const after = estimateTokens(session.messages);
-    write(after < before ? `\n[已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok]\n` : `\n[对话较短,无需压缩]\n`);
+    const note = {
+      compacted: `已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok`,
+      truncated: `摘要失败(${r.error?.message ?? ""}),已截断更早的对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok`,
+      failed: `压缩失败(${r.error?.message ?? ""}),先继续,下次再试`,
+      disabled: undefined,
+      skipped: undefined,
+    }[r.status];
+    return { before, after, ...(note ? { note } : {}) };
   };
+  const compactForTurn = async (reason: "pressure" | "overflow") => (await compactSession(reason)).note;
+  const manualCompact = async () => { const { before, after } = await compactSession("manual"); return { before, after }; };
 
   // P3-63 防休眠 + 长回合完成通知:回合期间持 wakelock;耗时超阈值则完成时弹桌面通知。
   const NOTIFY_MIN_MS = Number(process.env.DAO_NOTIFY_MIN_MS) || 30000;
@@ -1160,12 +1167,13 @@ async function main() {
     }
   };
 
-  // onCheckpoint(可选):一次性/--goal 长任务(argvPrompt)整个用户回合可能含大量工具轮,
-  // 中途异常上抛会丢掉此前已成功的所有步骤——传入时每个工具轮结束后落一次盘(与交互态同一层修复)。
-  const runOneTurn = async (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: (mode?: "peek") => Promise<boolean>): Promise<TurnOutcome> => {
-    const outcome = await withPresence(() => runTurn({
+  // 主会话的一个用户回合:交互与 headless 共用同一套依赖,只有渲染/边界/落盘不同。
+  // 边界处先回灌 MCP 状态变化与环境探测补充(只在安全边界写历史),再交给调度器投递排队输入/后台结果。
+  const runMainTurn = (o: { write: (s: string) => void; events?: TurnEvents; signal?: AbortSignal; onBoundary?: () => Promise<boolean>; onCheckpoint?: () => void | Promise<void> }): Promise<TurnOutcome> => {
+    const notice = o.events ? (t: string) => o.events!.notice(t) : o.write;
+    return withPresence(() => runTurn({
       session,
-      config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
+      config: cfg, // 活引用:账号切换要在同一次 runTurn 期间立刻生效
       registry,
       ctx,
       auditSink: cacheSink,
@@ -1173,35 +1181,30 @@ async function main() {
       gate,
       streamChat,
       executeToolCalls,
-      write,
-      compact: runCompaction, // L2.2 反应式压缩
-      shouldCompact: () => contextTokens() >= CONTEXT_WINDOW * 0.85, // §4 轮内主动压缩
-      diagnose: makeDiagnose(), // P2-11 编辑后诊断
-      backgroundRuntime, signal, onBoundary,
-      drainMcpNotices: () => mcpChangeQueue.splice(0), // MCP server 状态变化:回合边界回灌,不插进 tool_use/result 中间
-      drainEnvNotices: () => envNoticeQueue.splice(0), // 环境探测补充:回合边界回灌(Task 5 新增)
-      onCheckpoint,
+      write: o.write,
+      ...(o.events ? { events: o.events } : {}),
+      compact: compactForTurn,
+      shouldCompact: needsCompact,
+      diagnose: makeDiagnose(o.signal),
+      backgroundRuntime,
+      listOtherAccounts: () => listAccounts().filter((a) => !a.active).map((a) => ({ name: a.name })), // 限流菜单用
+      switchAccountAndWait,
+      ...(o.signal ? { signal: o.signal } : {}),
+      ...(o.onCheckpoint ? { onCheckpoint: o.onCheckpoint } : {}),
+      onBoundary: async () => {
+        for (const n of mcpChangeQueue.splice(0)) {
+          notice(`\n[MCP] ${n}\n`);
+          session.messages.push({ role: "system", content: n });
+        }
+        for (const n of envNoticeQueue.splice(0)) session.messages.push({ role: "system", content: n });
+        return o.onBoundary ? await o.onBoundary() : false;
+      },
     }));
-    if (outcome.kind !== "completed") return outcome;
-    if (contextTokens() >= CONTEXT_WINDOW * 0.85) {
-      write("\n[接近上限,自动压缩…]\n");
-      await runCompaction();
-    }
-    return outcome;
   };
+  // 一次性/--goal 长任务与非 TTY:每个工具轮落一次盘,回合中途异常不丢已成功的步骤。
+  const runOneTurn = (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: () => Promise<boolean>): Promise<TurnOutcome> =>
+    runMainTurn({ write, ...(onCheckpoint ? { onCheckpoint } : {}), ...(signal ? { signal } : {}), ...(onBoundary ? { onBoundary } : {}) });
 
-  // Ink 态压缩:不向 stdout 写(会冲渲染),只压缩消息;提示由 App 通过 events/notice 给出。
-  // 返回前后 token 估算,供 App 展示压缩效果(如 "~12K → ~3K tok")。
-  const inkCompact = async (): Promise<{ before: number; after: number }> => {
-    const before = estimateTokens(session.messages);
-    session.messages = await compactMessages(
-      session.messages,
-      { summarize: summarizeWithBreaker },
-      todoStore.get().length ? formatTodos(todoStore.get()) : undefined,
-    );
-    const after = estimateTokens(session.messages);
-    return { before, after };
-  };
 
 
   let exitSessionId: string | undefined; // 交互会话 id(供退出时打印 resume 提示;一次性路径无 store)
@@ -1346,39 +1349,15 @@ async function main() {
           return true;
         },
         run: async (signal, boundary) => {
-          const outcome = await withPresence(() => runTurn({
-            session,
-            config: cfg, // 活引用(不是快照)——账号切换要在同一次 runTurn 调用期间立刻生效
-            registry,
-            ctx,
-            auditSink: cacheSink,
-            auditId: { agent: "main", depth: 0 },
-            gate,
-            streamChat,
-            executeToolCalls,
+          const outcome = await runMainTurn({
             write: () => {},
-            compact: inkCompact, // L2.2 反应式压缩
-            shouldCompact: () => contextTokens() >= CONTEXT_WINDOW * 0.85, // §4 轮内主动压缩
-            diagnose: makeDiagnose(signal), // P2-11 编辑后诊断
-                              longTask,
-            drainMcpNotices: () => mcpChangeQueue.splice(0), // MCP server 状态变化:回合边界回灌,不插进 tool_use/result 中间
-            drainEnvNotices: () => envNoticeQueue.splice(0), // 环境探测补充:回合边界回灌(Task 5 新增)
-            backgroundRuntime, onBoundary: boundary,
-            listOtherAccounts: () => listAccounts().filter((a) => !a.active).map((a) => ({ name: a.name })), // 限流菜单用
-            switchAccountAndWait,
             events: logEvents(uiEvents, store), // 渲染的同时写日志
-            // 主会话不限轮数:靠 token 预算触发自动 compact;DAO_MAX_TURNS 可设硬上限(eval 用)。
             signal,
+            onBoundary: boundary,
             onCheckpoint: persist, // 每个工具轮落一次盘,回合中途异常上抛也不连带丢掉此前已成功的步骤
-          }));
+          });
           if (outcome.kind !== "completed") return outcome;
           store.append({ t: "turn_end" });
-          if (contextTokens() >= CONTEXT_WINDOW * 0.85) {
-            const before = session.messages.length;
-            uiEvents.notice("[接近上限,自动压缩…]");
-            await inkCompact();
-            store.append({ t: "compaction", before, after: session.messages.length });
-          }
           persist(); // 回合末存档(崩溃可恢复)
           return outcome;
         },
@@ -1859,7 +1838,7 @@ async function main() {
           if (name === "model") return modelCommand(line);
           return dispatchCommand(line, session, cfg.provider);
         },
-        compact: inkCompact,
+        compact: manualCompact,
         getStatus: () => ({
           model: session.model,
           accountName: keySource.startsWith("profile:") ? profilesCfg.activeProfile : keySource ? "CLI" : undefined,
@@ -1984,7 +1963,7 @@ async function main() {
       });
       activeScheduler = scheduler;
       scheduler.recover();
-      await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: runCompaction, getProvider: () => cfg.provider,
+      await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: async () => { const { before, after } = await manualCompact(); write(after < before ? `\n[已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok]\n` : "\n[对话较短,无需压缩]\n"); }, getProvider: () => cfg.provider,
         command: async(line)=>{
           if(/^\/quit\s+--keep-background\s*$/.test(line)){keepBackgroundOnExit=true;return {handled:true,exit:true};}
           if (/^\/model(?:\s|$)/.test(line.trim())) return modelCommand(line);

@@ -96,30 +96,6 @@ describe('background wake end to end', () => {
     } finally { scheduler.close(); }
   });
 
-  it.each([false, true])('纯文本用尽轮数时保留尚未能送达的输入 (有新消息=%s)', async (pending) => {
-    const runtime = new BackgroundRuntime();
-    const h = harness(runtime, [{ role: 'assistant', content: '完成当前要求' }]);
-    const scheduler = new SessionScheduler({
-      runtime, session: h.session, save: () => {}, user: async (input) => { h.session.addUser(input); },
-      run: (signal, onBoundary) => runTurn({ ...h.deps, maxTurns: 1, signal, onBoundary }),
-    });
-    const stream = h.deps.streamChat;
-    h.deps.streamChat = (opts) => {
-      if (pending) { scheduler.submit('新的要求'); execution(runtime).finish(); }
-      return stream(opts);
-    };
-    try {
-      scheduler.submit('开始');
-      await scheduler.finished();
-      expect(h.requests()).toBe(1);
-      expect(scheduler.counters.runCalls).toBe(1);
-      expect(scheduler.status().state).toBe(pending ? 'paused' : 'idle');
-      expect(scheduler.hasQueued('新的要求')).toBe(pending);
-      expect(runtime.events()).toHaveLength(pending ? 1 : 0);
-      expect(h.session.messages.at(-1)).toEqual({ role: 'assistant', content: '完成当前要求' });
-    } finally { scheduler.close(); }
-  });
-
   it('同一条消息派出的三个任务错峰完成:只新增一个汇总回合,不出现"收到,继续等"的回合', async () => {
     const runtime = new BackgroundRuntime();
     const handles: Record<string, ReturnType<typeof execution>> = {};

@@ -120,17 +120,8 @@ describe("runTurn", () => {
       { role: "user", content: "hi" },
       {
         role: "system",
-        content: "[提示] 上一轮的思考过程用尽了输出预算,还没有给出最终回答或工具调用就被截断。" +
-          "这一轮的回复第一步必须是一次工具调用,不允许先输出任何推导性自由文本——" +
-          "如果是在反复心算/手工推导同一类计算(坐标偏移、字节位置、进制换算等)," +
-          "直接调用 Bash 或 Write 写一个一次性程序把它跑出来,不要在文字里重新推一遍。" +
-          "惯用的脚本语言(如 python)如果在这个环境里不可用,换一种环境里确实存在的" +
-          "语言/编译器(node、perl、awk,或任务本身已保证存在的编译器如 gcc/cc)写," +
-          "目标是自动化而不是固定某一种语言。" +
-          "更根本的是收敛方式:不要试图在文字里把完整方案想清楚、验证过一切分支后再动手——" +
-          "先写一个局部正确、哪怕明知不完整/大概率有 bug 的版本落地,跑起来看真实结果," +
-          "再根据具体反馈小步修正,比继续在脑内推演更完整的方案更接近目标;每一步只解决" +
-          "当前卡住的这一个具体问题,不要在动手前就想着一次性覆盖所有情况。",
+        content: "[提示] 上一轮的思考用尽了输出预算,没有给出回答或工具调用。这一轮先行动:" +
+          "需要计算或验证的东西,用工具写个小程序跑出来;先落地一个不完整的版本,根据真实结果小步修正,不要在思考里推演完整方案。",
       },
       { role: "assistant", content: "收敛后的结论" },
     ]);
@@ -186,58 +177,6 @@ describe("runTurn", () => {
     expect(maxTokensSeen[1]).toBe(256000); // 重试:直接用加大后的预算,不再先按默认重试一次
   });
 
-  it("预算耗尽重试:API 层强制工具调用(tool_choice=required),候选工具收敛为能产出/执行的那几个", async () => {
-    // 根因(2026-07-27 feal-differential-cryptanalysis 真实 trace):候选(a)那条"第一步
-    // 必须是工具调用"是【文字】约束,管不住 reasoning 阶段。且同一份 trace 里,模型在撞
-    // 上限之前(不是作为对这条重试提示的反应)调用过 Skill(make-plan) 这类不产出任何
-    // 东西的元工具——说明"愿意先调用工具"不等于"调用的是能真正推进任务的工具",文字
-    // 管不了后者。tool_choice 是 API 层唯一硬遵守的约束,但它只保证前者,工具集还要
-    // 同时收敛才能保证后者。
-    // 工具集同时收敛为"能写盘/能执行"那几个:此刻的状态按定义就是"整个输出预算烧在推理上
-    // 却没动手",缺的不是信息是动作。Bash 在功能上已经涵盖读文件/搜索(cat/grep/ls),所以
-    // 排除 Read/Grep/Glob 并不剥夺查看能力,只是要求这个动作走一条同时也能产出东西的通道。
-    const r = new ToolRegistry();
-    for (const [n, cap] of [["Read", "read"], ["Grep", "read"], ["Skill", "read"],
-      ["TodoWrite", "write"], ["Write", "write"], ["Bash", "exec"]] as const) {
-      r.register(defineTool({ name: n, description: "", capability: cap, approval: "auto", schema: z.object({}), handler: async () => "" }));
-    }
-    const s = new Session("SYS", "deepseek-v4-pro");
-    s.addUser("hi");
-    let call = 0;
-    const choiceSeen: unknown[] = [];
-    const toolsSeen: string[][] = [];
-    const streamChatMock = ((opts: StreamChatOptions) => {
-      call++;
-      choiceSeen.push((opts.extra as { tool_choice?: unknown } | undefined)?.tool_choice);
-      toolsSeen.push((opts.tools ?? []).map((t) => t.function.name));
-      if (call === 1) {
-        opts.onEmptyTruncation?.();
-        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-          return { role: "assistant", content: "" };
-        })();
-      }
-      if (call === 2) {
-        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-          return { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "Write", arguments: "{}" } }] };
-        })();
-      }
-      return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-        return { role: "assistant", content: "写完了" };
-      })();
-    }) as any;
-    await runTurn({
-      session: s, config, registry: r, ctx, gate: stubGate,
-      streamChat: streamChatMock,
-      executeToolCalls: async (tcs: { id: string }[]) => tcs.map((tc) => ({ role: "tool", tool_call_id: tc.id, content: "ok" } as ToolMessage)),
-      write: () => {},
-    });
-    expect(choiceSeen[0]).toBeUndefined(); // 首次请求:不强制
-    expect(choiceSeen[1]).toBe("required"); // 预算耗尽后的重试:API 层硬约束
-    expect(toolsSeen[0]).toContain("Skill"); // 首次请求:完整工具集
-    expect(toolsSeen[1]).toEqual(["Write", "Bash"]); // 重试:元工具/纯读工具被剔除
-    expect(choiceSeen[2]).toBeUndefined(); // 恢复正常后的下一轮:不再强制
-    expect(toolsSeen[2]).toContain("Skill"); // 也恢复完整工具集
-  });
 
   it("预算耗尽重试:直接用加大预算(256000)重试一次,成功则收尾(不再分两档)", async () => {
     // 2026-07-28 真实复测推翻了"先按默认预算重试、仍空再加大"的两档设计——重试直接用
@@ -293,89 +232,10 @@ describe("runTurn", () => {
     expect(call).toBe(3); // 自然请求 + 两次 256000 重试,到此为止,不循环翻第三次
     expect(maxTokensSeen[1]).toBe(256000);
     expect(maxTokensSeen[2]).toBe(256000);
+    expect(s.messages.filter((m) => m.role === "system" && String(m.content).startsWith("[提示]"))).toHaveLength(1); // 收敛提示只注入一次
   });
 
-  it("服务端不接受 tool_choice → 回退一次普通重试,不让整轮崩掉(火山方舟上是每次都会走到的主路径,非罕见兜底)", async () => {
-    // 2026-07-27 直接探测坐实:火山方舟(评测实际在用的 provider)对 tool_choice=required
-    // 一律 400(auto/none 都是 200),同一请求打 DeepSeek 原生 API 则 200 通过——机制本身
-    // 没问题,是网关不支持。也就是说在这个 provider 上,下面这条回退不是"万一被拒才用",
-    // 是每次真实评测都会执行的代码路径,必须验证它不会让会话崩掉。
-    const s = new Session("SYS", "deepseek-v4-pro");
-    s.addUser("hi");
-    let call = 0;
-    const choiceSeen: unknown[] = [];
-    const streamChatMock = ((opts: StreamChatOptions) => {
-      call++;
-      choiceSeen.push((opts.extra as { tool_choice?: unknown } | undefined)?.tool_choice);
-      if (call === 1) {
-        opts.onEmptyTruncation?.();
-        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-          return { role: "assistant", content: "" };
-        })();
-      }
-      if (call === 2) throw new Error("Invalid request: tool_choice is not supported by this endpoint");
-      return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-        return { role: "assistant", content: "回退后的回答" };
-      })();
-    }) as any;
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: streamChatMock,
-      executeToolCalls: async () => [],
-      write: () => {},
-    });
-    expect(call).toBe(3);
-    expect(choiceSeen[1]).toBe("required"); // 第一次尝试强制
-    expect(choiceSeen[2]).toBeUndefined(); // 被拒后回退成普通重试
-    expect(s.messages.at(-1)).toEqual({ role: "assistant", content: "回退后的回答" });
-  });
 
-  it("tool_choice 被拒后的回退请求用【原始全量工具集】,不是收窄过的 FORCED_TOOLS", async () => {
-    // 这不只是防御性代码,是火山方舟上的真实主路径(见上一条用例)。收窄工具集本身在这类
-    // 网关上也不是硬墙:2026-07-27 真实重放里,即便只发送 5 个生产性工具,模型仍吐出过
-    // 不在名单里的 TodoWrite(5 个样本 3 次)——系统提示词的叙事文本持续写着"多步任务转成
-    // TodoWrite 清单",不受某一次请求 tools 数组收窄的约束,网关也未拦截。既然收窄工具集
-    // 在被拒之后不是可信赖的防线,回退请求就没有理由继续收窄,让模型拿到完整能力总比拿到
-    // 一个"看起来收窄、实际拦不住"的假限制更诚实。
-    const r = new ToolRegistry();
-    for (const [n, cap] of [["Read", "read"], ["Skill", "read"], ["TodoWrite", "write"], ["Write", "write"], ["Bash", "exec"]] as const) {
-      r.register(defineTool({ name: n, description: "", capability: cap, approval: "auto", schema: z.object({}), handler: async () => "" }));
-    }
-    const s = new Session("SYS", "deepseek-v4-pro");
-    s.addUser("hi");
-    let call = 0;
-    const toolsSeen: string[][] = [];
-    const streamChatMock = ((opts: StreamChatOptions) => {
-      call++;
-      toolsSeen.push((opts.tools ?? []).map((t) => t.function.name));
-      if (call === 1) {
-        opts.onEmptyTruncation?.();
-        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-          return { role: "assistant", content: "" };
-        })();
-      }
-      if (call === 2) throw new Error("tool_choice is not supported");
-      if (call === 3) {
-        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-          return { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "TodoWrite", arguments: "{}" } }] };
-        })();
-      }
-      // call 4:工具执行完之后 runTurn 会再请求一轮,必须让它收尾,否则 mock 无限吐工具调用
-      // 会撞上 runTurn 没有 maxTurns 上限时的无限循环(此前在这里漏了这个分支,导致测试
-      // 跑到 JS 堆 OOM——4 轮就该稳定复现,写死轮次比动态判断更不容易再犯同一个错)。
-      return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> {
-        return { role: "assistant", content: "done" };
-      })();
-    }) as any;
-    await runTurn({
-      session: s, config, registry: r, ctx, gate: stubGate,
-      streamChat: streamChatMock,
-      executeToolCalls: async (tcs: { id: string }[]) => tcs.map((tc) => ({ role: "tool", tool_call_id: tc.id, content: "ok" } as ToolMessage)),
-      write: () => {},
-    });
-    expect(toolsSeen[1]).toEqual(["Write", "Bash"]); // 强制那次请求:确实收窄了
-    expect(toolsSeen[2]).toEqual(["Read", "Skill", "TodoWrite", "Write", "Bash"]); // 被拒回退:恢复全量
-  });
 
   it("普通空响应(非 onEmptyTruncation)→ 重试不压低 reasoning_effort,只有思考耗尽预算这一支才压", async () => {
     const s = new Session("SYS", "deepseek-v4-pro");
@@ -740,7 +600,7 @@ describe("runTurn", () => {
     expect(checkpoints).toBe(3);
   });
 
-  it("§4 轮内主动压缩:shouldCompact=true 时在工具轮之间调 compact(不等回合末)", async () => {
+  it("主动压缩:shouldCompact=true 时每次请求前都以 pressure 调 compact", async () => {
     const s = new Session("SYS", "m");
     s.addUser("go");
     const assistantWithTool: AssistantMessage = {
@@ -752,18 +612,20 @@ describe("runTurn", () => {
       turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }), // 第1轮:收尾
     ]);
     let compactCalls = 0;
+    const reasons: string[] = [];
     await runTurn({
       session: s, config, registry: emptyReg(), ctx, gate: stubGate,
       streamChat: (() => calls()) as any,
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "c0", content: "R" }],
       write: () => {},
-      compact: async () => { compactCalls++; },
+      compact: async (reason) => { compactCalls++; reasons.push(reason); },
       shouldCompact: () => true, // 始终判"接近上限"
     });
-    expect(compactCalls).toBe(1); // 第1轮前压一次(t>0),第0轮不压
+    expect(compactCalls).toBe(2); // 两次请求前各压一次(含第一轮)
+    expect(reasons).toEqual(["pressure", "pressure"]);
   });
 
-  it("§4 轮内压缩:shouldCompact=false 时不压", async () => {
+  it("主动压缩:shouldCompact=false 时不压", async () => {
     const s = new Session("SYS", "m");
     s.addUser("go");
     const calls = scripted([
@@ -798,7 +660,6 @@ describe("runTurn", () => {
       streamChat: (() => turns[i++]!()) as any,
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "仍在运行" }],
       write: (t) => written.push(t),
-      maxTurns: 10,
     });
     expect(i).toBe(6); // 查询保持读取语义,不让出控制
     expect(s.messages.filter((m) => m.role === "tool")).toHaveLength(5);
@@ -821,30 +682,12 @@ describe("runTurn", () => {
           : turn([], { role: "assistant", content: "done" })();
       }) as any,
       executeToolCalls: async () => [{ role: "tool", tool_call_id: "p", content: "running" }],
-      write: () => {}, maxTurns: 5,
+      write: () => {},
     });
     expect(calls).toBe(4);
     expect(s.messages.at(-1)?.content).toBe("done");
   });
 
-  it("轮数提醒(接近 maxTurns)触发时同步 events.notice", async () => {
-    // 同一处代码块里的另一条 advisory,同一个盲区——一并补上可见提示。
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    // maxTurns=6 → t===1 时命中 t===maxTurns-5,用推进型工具调用避免同时触发进度提醒混淆断言。
-    const writeTurn = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "w", type: "function", function: { name: "Write", arguments: "{}" } }] })();
-    const turns = [writeTurn, writeTurn, writeTurn, writeTurn, writeTurn, () => turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" })()];
-    let i = 0;
-    const written: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: (() => turns[i++]!()) as any,
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "w", content: "W" }],
-      write: (t) => written.push(t),
-      maxTurns: 6,
-    });
-    expect(written.join("")).toContain("轮数提醒");
-  });
 
   it("finish_reason=content_filter 时明确提示,不当成普通完成悄悄放过", async () => {
     // 根因(真实撞见):terminal-bench password-recovery/protein-assembly 两个任务命中过
@@ -866,38 +709,7 @@ describe("runTurn", () => {
     expect(written.join("")).toContain("content_filter");
   });
 
-  it("drainEnvNotices:回合边界把环境探测补充注入为 system 消息(不发可见提示)", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    let drained = false;
-    const out: string[] = [];
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }) as any,
-      executeToolCalls: async () => [],
-      write: (sx) => out.push(sx),
-      drainEnvNotices: () => (drained ? [] : (drained = true, ["<环境探测补充>...</环境探测补充>"])),
-    });
-    expect(s.messages.some((m) => m.role === "system" && String(m.content).includes("<环境探测补充>"))).toBe(true);
-  });
 
-  it("drainEnvNotices:只投递一次,不重复注入", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("go");
-    let calls = 0;
-    await runTurn({
-      session: s, config, registry: emptyReg(), ctx, gate: stubGate,
-      streamChat: scripted([
-        turn([], { role: "assistant", content: null, tool_calls: [{ id: "w", type: "function", function: { name: "Write", arguments: "{}" } }] }),
-        turn([{ kind: "content", text: "done" }], { role: "assistant", content: "done" }),
-      ]),
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "w", content: "ok" }],
-      write: () => {},
-      drainEnvNotices: () => { calls++; return calls === 1 ? ["<环境探测补充>...</环境探测补充>"] : []; },
-    });
-    const count = s.messages.filter((m) => m.role === "system" && String(m.content).includes("<环境探测补充>")).length;
-    expect(count).toBe(1);
-  });
 
   it("omits write/exec tools in plan mode", async () => {
     const r = new ToolRegistry();
@@ -923,24 +735,6 @@ describe("runTurn", () => {
     expect(sentTools).toEqual(["Read"]);
   });
 
-  it("stops at maxTurns", async () => {
-    const s = new Session("SYS", "m");
-    s.addUser("loop");
-    const looping = () => turn([], { role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "x", arguments: "{}" } }] })();
-    const written: string[] = [];
-    await runTurn({
-      session: s,
-      config,
-      registry: emptyReg(),
-      ctx,
-      gate: stubGate,
-      streamChat: scripted([looping, looping, looping, looping]),
-      executeToolCalls: async () => [{ role: "tool", tool_call_id: "c", content: "x" }],
-      write: (t) => written.push(t),
-      maxTurns: 2,
-    });
-    expect(written.join("")).toContain("最大轮数");
-  });
 
   it("forwards the signal to streamChat", async () => {
     const s = new Session("SYS", "m");
@@ -1182,26 +976,6 @@ describe("sanitizeHistoryForResume", () => {
 });
 
 describe("runTurn 简化后的行为", () => {
-  it("同一会话里服务端拒过 tool_choice 后,下一次预算耗尽直接普通重试,不再白发强制请求", async () => {
-    const s = new Session("SYS", "deepseek-v4-pro");
-    const choiceSeen: unknown[] = [];
-    let call = 0;
-    const streamChatMock = ((opts: StreamChatOptions) => {
-      call++;
-      const choice = (opts.extra as { tool_choice?: unknown } | undefined)?.tool_choice;
-      choiceSeen.push(choice);
-      if (choice === "required") throw new Error("tool_choice is not supported");
-      if (call === 1 || call === 4) { // 每个回合第一次请求都推理耗尽预算
-        opts.onEmptyTruncation?.();
-        return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> { return { role: "assistant", content: "" }; })();
-      }
-      return (async function* (): AsyncGenerator<StreamDelta, AssistantMessage> { return { role: "assistant", content: "ok" }; })();
-    }) as any;
-    const run = () => runTurn({ session: s, config, registry: emptyReg(), ctx, gate: stubGate, streamChat: streamChatMock, executeToolCalls: async () => [], write: () => {} });
-    s.addUser("a"); await run();
-    s.addUser("b"); await run();
-    expect(choiceSeen).toEqual([undefined, "required", undefined, undefined, undefined]);
-  });
 
   it("没有 durableStore 时异常中断也补齐悬空的 tool_call,下一次请求不会 400", async () => {
     const s = new Session("SYS", "deepseek-v4-pro");

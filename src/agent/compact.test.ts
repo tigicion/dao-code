@@ -1,130 +1,177 @@
 import { describe, it, expect } from "vitest";
-import { estimateTokens, shouldCompact, compactMessages } from "./compact.js";
+import {
+  estimateTokens, compactMessages, hardTruncate, selectTail, prepareSummaryInput,
+  createCompactor, compactThreshold, SUMMARY_MARK,
+} from "./compact.js";
 import type { ChatMessage } from "../client/types.js";
 
-const sys: ChatMessage = { role: "system", content: "SYSTEM PREFIX" };
-function user(t: string): ChatMessage { return { role: "user", content: t }; }
-function asst(t: string): ChatMessage { return { role: "assistant", content: t }; }
-
-const summarize = async (msgs: ChatMessage[]) => `SUMMARY(${msgs.length})`;
-
-describe("compactMessages pinned 重注入", () => {
-  it("压缩后把任务清单作为 system 消息重注入(穿越压缩)", async () => {
-    const msgs: ChatMessage[] = [sys, user("a"), asst("ra"), user("b"), asst("rb"), user("c"), asst("rc")];
-    const out = await compactMessages(
-      msgs,
-      { summarize: async () => "早期摘要内容" },
-      "☐ 任务A\n▶ 任务B",
-    );
-    const joined = out.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
-    expect(joined).toContain("当前任务清单");
-    expect(joined).toContain("任务A");
-    expect(joined).toContain("早期摘要内容");
-  });
-  it("无 pinned 时不注入任务清单", async () => {
-    const msgs: ChatMessage[] = [sys, user("a"), asst("ra"), user("b"), asst("rb"), user("c"), asst("rc")];
-    const out = await compactMessages(msgs, { summarize: async () => "x" });
-    expect(out.map((m) => m.content).join("\n")).not.toContain("当前任务清单");
-  });
-});
+const sys: ChatMessage = { role: "system", content: "SYS" };
+const user = (t: string): ChatMessage => ({ role: "user", content: t });
+const asst = (t: string): ChatMessage => ({ role: "assistant", content: t });
+const call = (id: string): ChatMessage => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "Read", arguments: "{}" } }] });
+const tool = (id: string, content: string): ChatMessage => ({ role: "tool", tool_call_id: id, content });
+const text = (m: ChatMessage) => (typeof m.content === "string" ? m.content : "");
+const overflow = () => new Error("maximum context length exceeded");
+const isOverflow = (e: unknown) => /context length/.test(String(e));
 
 describe("estimateTokens", () => {
-  it("scales with content length and counts tool_calls args", () => {
-    const t1 = estimateTokens([user("abc")]);
-    const t2 = estimateTokens([user("abcdef")]);
-    expect(t2).toBeGreaterThan(t1);
-    const withTool = estimateTokens([
-      { role: "assistant", content: null, tool_calls: [{ id: "x", type: "function", function: { name: "Read", arguments: '{"path":"a"}' } }] },
+  it("中文约 1 字 1 token,英文约 4 字符 1 token", () => {
+    expect(estimateTokens([user("中".repeat(1000))])).toBe(1000);
+    expect(estimateTokens([user("a".repeat(1000))])).toBe(250);
+  });
+  it("随内容增长,并计入 tool_calls 参数", () => {
+    expect(estimateTokens([user("abcdef")])).toBeGreaterThan(estimateTokens([user("abc")]));
+    expect(estimateTokens([call("x")])).toBeGreaterThan(0);
+  });
+});
+
+describe("compactThreshold", () => {
+  it("窗口 − min(输出上限,20k) − 13k", () => {
+    expect(compactThreshold(128_000, 8_000)).toBe(107_000);
+    expect(compactThreshold(1_000_000, 384_000)).toBe(967_000);
+  });
+  it("小窗口不低于一半", () => {
+    expect(compactThreshold(32_000, 32_000)).toBe(16_000);
+  });
+});
+
+describe("selectTail", () => {
+  it("从末尾往前累计到预算", () => {
+    const rest = [user("x".repeat(400)), asst("y".repeat(400)), user("z".repeat(40))];
+    // 约 100/100/10 tok;预算 150 → 装下最后两条
+    expect(selectTail(rest, 0, 150)).toBe(1);
+    expect(selectTail(rest, 0, 10_000)).toBe(0);
+  });
+  it("切点不落在 tool 消息上:工具结果不和它的调用拆开", () => {
+    const rest = [user("u"), call("a"), tool("a", "r".repeat(400)), tool("a", "s"), asst("done")];
+    const i = selectTail(rest, 0, 5);
+    expect(rest[i]?.role).not.toBe("tool");
+    expect(i).toBe(4);
+  });
+  it("不越过 minIndex(旧摘要不进尾巴)", () => {
+    const rest = [user(`${SUMMARY_MARK}]旧`), user("a"), asst("b")];
+    expect(selectTail(rest, 1, 10_000)).toBe(1);
+  });
+});
+
+describe("prepareSummaryInput", () => {
+  it("工具结果截到 2000 字符,图片换成 [image]", () => {
+    const out = prepareSummaryInput([
+      tool("a", "x".repeat(5000)),
+      { role: "user", content: [{ type: "image_url", image_url: { url: "data:..." } }, { type: "text", text: "看图" }] },
     ]);
-    expect(withTool).toBeGreaterThan(0);
+    expect(text(out[0]!).length).toBeLessThan(2100);
+    expect(text(out[0]!)).toContain("已截断 3000 字符");
+    expect(JSON.stringify(out[1]!.content)).toContain("[image]");
+    expect(JSON.stringify(out[1]!.content)).not.toContain("data:");
   });
 });
 
-describe("shouldCompact", () => {
-  it("true only at/over the threshold", () => {
-    const msgs = [user("x".repeat(300))]; // ~100 tokens
-    expect(shouldCompact(msgs, 1000, 0.05)).toBe(true);
-    expect(shouldCompact(msgs, 1000, 0.9)).toBe(false);
+describe("compactMessages", () => {
+  it("结构 = [system, 摘要(user,含任务清单), ...近期原文尾巴]", async () => {
+    const msgs = [sys, user("u1"), asst("a1"), user("u2"), asst("最近的回答")];
+    const out = await compactMessages(msgs, { summarize: async () => "S", tailTokens: 5, pinned: "☐ 任务A" });
+    expect(out[0]).toBe(sys);
+    expect(out[1]!.role).toBe("user");
+    expect(text(out[1]!)).toContain(SUMMARY_MARK);
+    expect(text(out[1]!)).toContain("S");
+    expect(text(out[1]!)).toContain("任务A");
+    expect(out.slice(2)).toEqual([asst("最近的回答")]);
+  });
+
+  it("迭代重摘要:旧摘要作为输入,产出一份新摘要,不再追加拼接", async () => {
+    const prior = user(`${SUMMARY_MARK}]\n旧摘要:做了A`);
+    let input: ChatMessage[] = [];
+    const out = await compactMessages([sys, prior, user("新"), asst("n")], {
+      summarize: async (m) => { input = m; return "合并后的新摘要"; }, tailTokens: 0,
+    });
+    expect(input.map(text).join("|")).toContain("旧摘要:做了A");
+    expect(text(out[1]!)).toContain("合并后的新摘要");
+    expect(text(out[1]!)).not.toContain("旧摘要:做了A");
+    expect(out).toHaveLength(2);
+  });
+
+  it("兼容旧格式:system 角色的旧摘要与任务清单都被识别,不进尾巴也不重复", async () => {
+    const msgs: ChatMessage[] = [sys, { role: "system", content: "[早期对话摘要——xx]\n旧" }, { role: "system", content: "[当前任务清单(请据此继续,勿偏离)]\n☐ X" }, user("a"), asst("b")];
+    let input: ChatMessage[] = [];
+    const out = await compactMessages(msgs, { summarize: async (m) => { input = m; return "S"; }, tailTokens: 0 });
+    expect(input.map(text).join("|")).toContain("旧");
+    expect(out).toHaveLength(2);
+  });
+
+  it("没有可摘要的内容 → 原样返回同一数组", async () => {
+    const msgs = [sys, user("a")];
+    expect(await compactMessages(msgs, { summarize: async () => "S", tailTokens: 10_000 })).toBe(msgs);
+  });
+
+  it("摘要请求本身超限 → 丢掉最老一段重试,切点不落在 tool 上", async () => {
+    const msgs = [sys, user("u1"), call("a"), tool("a", "r"), user("u2"), asst("a2"), user("u3"), asst("a3"), user("u4"), asst("a4")];
+    const seen: ChatMessage[][] = [];
+    const out = await compactMessages(msgs, {
+      tailTokens: 0, isOverflow,
+      summarize: async (m) => { seen.push(m); if (seen.length < 3) throw overflow(); return "S"; },
+    });
+    expect(seen).toHaveLength(3);
+    expect(seen[2]!.length).toBeLessThan(seen[0]!.length);
+    for (const m of seen) expect(m[1]!.role).not.toBe("tool");
+    expect(text(seen[2]![1]!)).toContain("更早的对话过长已省略");
+    expect(text(out[1]!)).toContain("S");
+  });
+
+  it("非超限错误直接抛出", async () => {
+    await expect(compactMessages([sys, user("a"), asst("b")], { tailTokens: 0, isOverflow, summarize: async () => { throw new Error("down"); } })).rejects.toThrow("down");
   });
 });
 
-describe("compactMessages 整段摘要(无 verbatim tail)", () => {
-  it("只有 system → 原样返回(无可压)", async () => {
-    const msgs = [sys];
-    expect(await compactMessages(msgs, { summarize })).toEqual(msgs);
-  });
-
-  it("只剩旧摘要、无新内容 → 不动", async () => {
-    const prior: ChatMessage = { role: "system", content: "[早期对话摘要——上下文超限已压缩,以下是早段对话的摘要]\n旧" };
-    const msgs = [sys, prior];
-    expect(await compactMessages(msgs, { summarize })).toEqual(msgs);
-  });
-
-  it("把 system 之后的【全部】对话塌成一条摘要:结构 [system, 摘要],摘要器收到 system+全部", async () => {
-    const msgs = [sys, user("u1"), asst("a1"), user("u2"), asst("a2"), user("u3"), asst("a3")];
-    const out = await compactMessages(msgs, { summarize });
-    expect(out[0]).toEqual(sys);
-    expect(out[1]!.role).toBe("system");
-    expect(out[1]!.content).toContain("早期对话摘要");
-    // 摘要器收到 [system, ...全部对话] = 7 条(命中主对话热缓存的完整前缀);无 verbatim tail。
-    expect(out[1]!.content).toContain("SUMMARY(7)");
-    expect(out.length).toBe(2); // 无 pin、无 tail
+describe("hardTruncate", () => {
+  it("保留 system、旧摘要、任务清单与近期尾巴", () => {
+    const msgs = [sys, user(`${SUMMARY_MARK}]\n旧摘要`), user("老"), asst("老答"), user("近"), asst("近答")];
+    const out = hardTruncate(msgs, 2, "☐ X");
+    expect(out[0]).toBe(sys);
+    expect(text(out[1]!)).toContain("旧摘要");
+    expect(text(out[1]!)).toContain("☐ X");
+    expect(text(out[1]!)).toContain("已截断");
+    expect(out.slice(2)).toEqual([asst("近答")]);
   });
 });
 
-// ④ 增量压缩:已有旧摘要时,旧摘要【文本】原样保留、不二次摘要,只追加新增;旧摘要仍随前缀发以命中缓存。
-describe("compactMessages 增量(④)", () => {
-  it("旧摘要 verbatim 保留 + 追加新增;旧摘要随前缀一起发(命中缓存),代码侧不二次摘要", async () => {
-    const msgs: ChatMessage[] = [
-      { role: "system", content: "SYS" },
-      { role: "system", content: "[早期对话摘要——上下文超限已压缩,以下是早段对话的摘要]\n旧:做了 A" },
-      user("新1"), asst("n1"), user("近1"), asst("c1"),
-    ];
-    let summarizeInput = "";
-    const out = await compactMessages(
-      msgs,
-      { summarize: async (m) => { summarizeInput = m.map((x) => x.content).join("|"); return "新摘要:做了 B"; } },
-    );
-    const sum = out.find((m) => typeof m.content === "string" && m.content.includes("旧:做了 A"))!;
-    expect(sum.content).toContain("旧:做了 A"); // 旧摘要文本逐字保留(代码前置,不靠模型)
-    expect(sum.content).toContain("新摘要:做了 B"); // 追加新增
-    expect(summarizeInput).toContain("旧:做了 A"); // 旧摘要随前缀发给摘要器 → 命中主对话热缓存
-    expect(summarizeInput).toContain("SYS"); // [system, ...全部]:system 前置,前缀对齐热缓存
-    expect(summarizeInput).toContain("新1"); // 新消息在内
-  });
-});
+describe("createCompactor 失败策略", () => {
+  const msgs = [sys, user("a"), asst("b"), user("c"), asst("d")];
+  const base = { tailTokens: () => 0, pinned: () => undefined, isOverflow };
 
-// L2.3 压缩降级:summarize 抛错时,压缩不崩——硬截断保留 system 锚 + 任务清单(无 tail)。
-describe("compactMessages 降级(summarize 失败→硬截断)", () => {
-  it("summarize 抛错 → 不抛、回退硬截断(system + 标记 + pinned),无 verbatim tail", async () => {
-    const msgs: ChatMessage[] = [
-      { role: "system", content: "SYS" },
-      user("旧1"), asst("a1"), user("近2"), asst("c1"),
-    ];
-    const out = await compactMessages(
-      msgs,
-      { summarize: async () => { throw new Error("flash down"); } },
-      "[ ] 完成功能 X",
-    );
-    expect(out[0]).toEqual({ role: "system", content: "SYS" }); // 系统锚保留
-    expect(out.some((m) => typeof m.content === "string" && m.content.includes("早期对话已截断"))).toBe(true); // 硬截断标记
-    expect(out.some((m) => typeof m.content === "string" && m.content.includes("完成功能 X"))).toBe(true); // 任务清单穿过
-    expect(out.some((m) => m.content === "近2")).toBe(false); // 无 verbatim tail,近期也已舍弃
+  it("压力:失败保持原样,连续 3 次后停用,成功清零", async () => {
+    let fail = true;
+    const c = createCompactor({ ...base, summarize: async () => { if (fail) throw new Error("down"); return "S"; } });
+    expect((await c.compact(msgs, "pressure")).status).toBe("failed");
+    expect((await c.compact(msgs, "pressure")).messages).toBe(msgs);
+    fail = false;
+    expect((await c.compact(msgs, "pressure")).status).toBe("compacted");
+    fail = true;
+    for (let i = 0; i < 3; i++) await c.compact(msgs, "pressure");
+    expect((await c.compact(msgs, "pressure")).status).toBe("disabled");
   });
-});
 
-// 缓存不变式:压缩后唯一仍命中缓存的是 system 锚点(逐字节不变、同引用)——压缩本就从新摘要处断开前缀。
-describe("compactMessages 缓存不变式", () => {
-  it("system 锚点同引用、逐字节不变;结构 [system, 摘要]", async () => {
-    const msgs: ChatMessage[] = [
-      { role: "system", content: "SYS-ANCHOR" },
-      user("旧1"), asst("a1"), user("近1"), asst("a2"),
-    ];
-    const out = await compactMessages(msgs, { summarize: async () => "SUMMARY" });
-    expect(out[0]).toBe(msgs[0]); // 同一引用 → 系统段仍命中缓存
-    expect(out[0]).toEqual({ role: "system", content: "SYS-ANCHOR" });
-    expect(out[1]).toMatchObject({ role: "system" });
-    expect(out[1]!.content as string).toContain("SUMMARY");
-    expect(out.length).toBe(2); // 无 tail
+  it("溢出:摘要失败 → 硬截断(不丢尾巴)", async () => {
+    const c = createCompactor({ ...base, tailTokens: () => 1, summarize: async () => { throw new Error("down"); } });
+    const r = await c.compact(msgs, "overflow");
+    expect(r.status).toBe("truncated");
+    expect(r.messages.at(-1)).toEqual(asst("d"));
+  });
+
+  it("手动:失败抛出,不计入自动停用", async () => {
+    const c = createCompactor({ ...base, summarize: async () => { throw new Error("down"); } });
+    await expect(c.compact(msgs, "manual")).rejects.toThrow("down");
+  });
+
+  it("尾巴装下全部内容时:自动压缩不留尾巴整段摘要;手动则跳过", async () => {
+    const c = createCompactor({ ...base, tailTokens: () => 10_000, summarize: async () => "S" });
+    const r = await c.compact(msgs, "pressure");
+    expect(r.status).toBe("compacted");
+    expect(r.messages).toHaveLength(2);
+    expect((await c.compact(msgs, "manual")).status).toBe("skipped");
+  });
+  it("只有 system → skipped", async () => {
+    const c = createCompactor({ ...base, summarize: async () => "S" });
+    expect((await c.compact([sys], "pressure")).status).toBe("skipped");
   });
 });
