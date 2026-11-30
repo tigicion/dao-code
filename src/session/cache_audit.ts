@@ -15,8 +15,8 @@ export interface CacheAuditInput {
   sys: string;
   tools: string;
   tail: string;
-  // 可选:本次实际发出的【消息体前缀】序列化;只进指纹 fp.msgs。
-  msgs?: string;
+  // 可选:本次实际发出的【消息体前缀】序列化;只进指纹 fp.msgs。传函数则惰性求值(审计关闭时不序列化)。
+  msgs?: string | (() => string);
 }
 
 export interface CacheAuditDelta { fromLen: number; toLen: number; firstDiffAt: number; sample: string }
@@ -75,7 +75,7 @@ export function createCacheAuditSink(sessionDir: string, env: NodeJS.ProcessEnv 
         }
       }
       prev.set(key, cur);
-      const msgs = inp.msgs ?? "";
+      const msgs = typeof inp.msgs === "function" ? inp.msgs() : inp.msgs ?? "";
       const u = inp.usage;
       const prompt = u.prompt_tokens ?? 0;
       const hit = u.prompt_cache_hit_tokens ?? 0;
