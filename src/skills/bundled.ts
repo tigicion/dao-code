@@ -106,17 +106,8 @@ export interface BundledSkill {
   name: string;
   description: string;
   body: string;
-  core?: boolean; // 核心:默认开、描述常驻上下文(可自动触发)。曾"不可关",现统一可在 /skills 关(参考 disableBundledSkills)
   modelInvokable?: boolean; // false=不让模型自动触发,只 /手动调(统一 disable-model-invocation)
   userInvocable?: boolean;  // false=不暴露 /手动调,只模型自动(统一 user-invocable:false)
-}
-
-// 批量开关内置技能:off=把所有内置名加进禁用集,on=移出。只动内置名,不碰磁盘技能的条目。就地改 set。
-export function toggleBundled(disabled: Set<string>, bundledNames: string[], on: boolean): void {
-  for (const n of bundledNames) {
-    if (on) disabled.delete(n);
-    else disabled.add(n);
-  }
 }
 
 export const BUNDLED_SKILLS: BundledSkill[] = [
@@ -125,55 +116,47 @@ export const BUNDLED_SKILLS: BundledSkill[] = [
     description:
       "当用户要求整理/精简/收紧/收拾/重构/清理代码、或要求做质量复查时用(不主动)。",
     body: SIMPLIFY_BODY,
-    core: true,
   },
   {
     name: "debug",
     description:
       "遇到任何问题(报错、行为不对、卡住、想不通、结果不对)、动手解决前用。",
     body: DEBUGGING_BODY,
-    core: true,
   },
   {
     name: "make-plan",
     description:
       "动手做任何稍复杂或多步的事(不限写代码)之前,先出方案时用。",
     body: PLANNING_BODY,
-    core: true,
   },
   {
     name: "verify",
     description:
       "产出了可检验的改动、要声称完成或提交前,独立验证它真的可用时用。",
     body: VERIFY_BODY,
-    core: true,
   },
   {
     name: "code-review",
     description:
       "当用户要求审查/复核改动、或提交/建 PR 前把关时用。",
     body: CODE_REVIEW_BODY,
-    core: true,
   },
   {
     name: "deep-research",
     description:
       "需要就某问题做深入的多来源联网研究、给带出处的结论时用。",
     body: DEEP_RESEARCH_BODY,
-    core: true,
   },
   {
     name: "fewer-permission-prompts",
     description:
       "当用户要求减少重复审批、把常批的安全操作写成 allow 规则时用。",
     body: FEWER_PERMS_BODY,
-    core: true,
   },
   {
     name: "run-skill-generator",
     description:
       "当用户要求把本项目的构建/启动/测试方法记成可复用技能时用。",
     body: RUN_SKILL_GEN_BODY,
-    core: true,
   },
 ];

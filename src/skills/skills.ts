@@ -10,7 +10,6 @@ export interface Skill {
   description: string;
   whenToUse?: string; // frontmatter when_to_use:触发条件(决定何时该加载此技能),对触发至关重要
   slug?: string; // 目录/文件名(供模型用直觉短名调用,不必照抄 Title Case 的 name)
-  paths?: string[]; // frontmatter paths:条件技能——仅当项目有匹配文件才"在场"(统一 的 paths;空=一直在场)
   namespace?: string; // 来源命名空间(插件名);用于 plugin:slug 调用与防撞。本地/项目/内置无前缀
   // 触发旋钮(统一,默认都开;省略=undefined=按默认开处理,第三方一般不写)。
   modelInvokable?: boolean; // false ← frontmatter disable-model-invocation:true(模型不自动触发,只 /手动调)
@@ -52,7 +51,6 @@ function parse(fallbackName: string, dir: string, raw: string): Skill | null {
   let name = fallbackName;
   let description = "";
   let whenToUse = "";
-  let paths: string[] = [];
   let modelInvokable: boolean | undefined;
   let userInvocable: boolean | undefined;
   const truthy = (v: string) => /^(true|yes|1|on)$/i.test(v.trim());
@@ -62,8 +60,6 @@ function parse(fallbackName: string, dir: string, raw: string): Skill | null {
       if (k === "name") name = v || name;
       else if (k === "description") description = v;
       else if (k === "when_to_use" || k === "when to use" || k === "whentouse") whenToUse = v;
-      // paths:条件技能 glob。支持 "a, b" / "[a, b]" / 单个;空格或逗号分隔。
-      else if (k === "paths") paths = v.replace(/^\[|\]$/g, "").split(/[,\s]+/).map((x) => x.replace(/^["']|["']$/g, "").trim()).filter((x) => x && x !== "-");
       // 触发旋钮(统一):只在显式写出时记录,否则留 undefined(按默认"都开"处理)。
       else if (k === "disable-model-invocation" || k === "disable_model_invocation") { if (truthy(v)) modelInvokable = false; }
       else if (k === "user-invocable" || k === "user_invocable") { if (!truthy(v)) userInvocable = false; }
@@ -77,7 +73,6 @@ function parse(fallbackName: string, dir: string, raw: string): Skill | null {
     name,
     description,
     ...(whenToUse ? { whenToUse } : {}),
-    ...(paths.length ? { paths } : {}),
     ...(modelInvokable === false ? { modelInvokable } : {}),
     ...(userInvocable === false ? { userInvocable } : {}),
     slug: fallbackName,
@@ -86,13 +81,30 @@ function parse(fallbackName: string, dir: string, raw: string): Skill | null {
   };
 }
 
-// 用户手动调用匹配:按裸 slug / name / namespace:slug 找一个【可被用户 /调用】的技能(统一 的 /skill-name)。
-export function findUserInvocableSkill(skills: Skill[], name: string): Skill | undefined {
+// 调用名:插件技能 = 插件名:slug,其余 = slug(无 slug 时用 name)。目录、/补全、查找都用这一个。
+export function callName(s: Pick<Skill, "name" | "slug" | "namespace">): string {
+  return `${s.namespace ? s.namespace + ":" : ""}${s.slug ?? s.name}`;
+}
+
+// 按名找技能(模型 Skill 工具与用户 /技能名 共用)。容错顺序:调用名 → name(大小写不敏感)→ 裸 slug
+// → 带外来前缀(如 superpowers:x)但技能不是按插件装的,去前缀按 slug。user=true 时排除 user-invocable:false。
+export function findSkill<T extends Pick<Skill, "name" | "slug" | "namespace" | "userInvocable">>(
+  skills: T[], name: string, opts: { user?: boolean } = {},
+): T | undefined {
+  const pool = opts.user ? skills.filter((s) => s.userInvocable !== false) : skills;
   const want = name.trim().toLowerCase();
-  return skills.find((s) => s.userInvocable !== false && (
-    (s.slug ?? "").toLowerCase() === want ||
-    s.name.toLowerCase() === want ||
-    `${s.namespace ? s.namespace + ":" : ""}${s.slug ?? ""}`.toLowerCase() === want));
+  const bare = want.slice(want.lastIndexOf(":") + 1);
+  return pool.find((s) => callName(s).toLowerCase() === want) ??
+    pool.find((s) => s.name.toLowerCase() === want) ??
+    pool.find((s) => s.slug?.toLowerCase() === want) ??
+    (want.includes(":") ? pool.find((s) => s.slug?.toLowerCase() === bare) : undefined);
+}
+
+// 斜杠补全:输入 "/xx" 匹配调用名前缀,或去掉插件前缀后的短名前缀(/brainst → superpowers:brainstorming)。
+export function slashMatches(slug: string, input: string): boolean {
+  const q = input.replace(/^\//, "").toLowerCase();
+  const s = slug.toLowerCase();
+  return s.startsWith(q) || s.slice(s.indexOf(":") + 1).startsWith(q);
 }
 
 // 用户 /技能名 [参数] 手动调用时要跑的 prompt:正文 + 参数(与 Skill 工具的 args 同一写法)。
@@ -137,8 +149,8 @@ export function skillCatalogLines(
     .filter((s) => s.modelInvokable !== false)
     .map((s) => {
       const trig = s.whenToUse ? ` 何时用:${s.whenToUse}` : "";
-      const callName = `${s.namespace ? s.namespace + ":" : ""}${s.slug ?? s.name}`;
-      const call = callName.toLowerCase() !== s.name.toLowerCase() ? `(调用名 ${callName})` : "";
+      const cn = callName(s);
+      const call = cn.toLowerCase() !== s.name.toLowerCase() ? `(调用名 ${cn})` : "";
       return `- ${s.name}${call}:${`${s.description}${trig}`.slice(0, 220)}`;
     })
     .join("\n");

@@ -23,6 +23,7 @@ import { InputStep } from "../onboarding/steps/InputStep.js";
 import { getImageFromClipboard } from "../imagePaste.js";
 import { classifyPath, isImagePath, detectImageFormat } from "../../tools/paths.js";
 import { formatTabTitle } from "../tab_attention.js";
+import { slashMatches } from "../../skills/skills.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // 权限模式的友好名(Shift+Tab 提示与状态栏共用),避免直接暴露内部枚举名。走 t() 跟随 locale。
@@ -1245,7 +1246,7 @@ export function App(deps: AppDeps) {
       if (field.text.startsWith("/") && !field.text.includes(" ")) {
         const cmdMatches = SLASH_COMMANDS.filter((cmd) => ("/" + cmd).startsWith(field.text)).map((cmd) => "/" + cmd);
         const skillMatches = (deps.listInvocableSkills?.() ?? [])
-          .filter((s) => ("/" + s.slug).startsWith(field.text))
+          .filter((s) => slashMatches(s.slug, field.text))
           .map((s) => "/" + s.slug);
         const matches = [...cmdMatches, ...skillMatches];
         if (matches.length === 1) {
@@ -1645,7 +1646,7 @@ export function App(deps: AppDeps) {
             // 候选 = 内置命令 + 可 /调用的 skill(内置命令在前,skill 在后)。
             const cmdMatched = COMMAND_META.filter((name) => ("/" + name).startsWith(input));
             const skillMatched = (deps.listInvocableSkills?.() ?? [])
-              .filter((s) => ("/" + s.slug).startsWith(input))
+              .filter((s) => slashMatches(s.slug, input))
               .map((s) => ({ name: s.slug, desc: s.description }));
             const matched = cmdMatched.length + skillMatched.length;
             if (matched === 0) return <Text color={c("dim")}>{t("ui.cmd.noMatch")}</Text>;

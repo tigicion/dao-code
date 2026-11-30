@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadSkills, findUserInvocableSkill, skillCatalogLines, userSkillPrompt } from "./skills.js";
+import { loadSkills, findSkill, skillCatalogLines, userSkillPrompt, slashMatches } from "./skills.js";
 import { skillTool } from "../tools/skill.js";
 
 describe("skillCatalogLines", () => {
@@ -44,17 +44,17 @@ describe("loadSkills", () => {
     expect(skills.map((s) => s.name).sort()).toEqual(["commit", "pdf"]);
     expect(skills.find((s) => s.name === "pdf")?.body).toContain("PDF 步骤");
   });
-  it("findUserInvocableSkill:按 slug/name/namespace 匹配,排除 user-invocable:false", () => {
+  it("findSkill(user):按 slug/name/namespace 匹配,排除 user-invocable:false", () => {
     const skills = [
       { name: "TDD", description: "d", slug: "tdd", body: "b1", dir: "" },
       { name: "Auto Only", description: "d", slug: "autoonly", body: "b2", dir: "", userInvocable: false },
       { name: "Plug", description: "d", slug: "plug", namespace: "sp", body: "b3", dir: "" },
     ];
-    expect(findUserInvocableSkill(skills, "tdd")?.name).toBe("TDD"); // slug
-    expect(findUserInvocableSkill(skills, "TDD")?.name).toBe("TDD"); // name(大小写不敏感)
-    expect(findUserInvocableSkill(skills, "sp:plug")?.name).toBe("Plug"); // namespace:slug
-    expect(findUserInvocableSkill(skills, "autoonly")).toBeUndefined(); // user-invocable:false 不可手动调
-    expect(findUserInvocableSkill(skills, "nope")).toBeUndefined();
+    expect(findSkill(skills, "tdd", { user: true })?.name).toBe("TDD"); // slug
+    expect(findSkill(skills, "TDD", { user: true })?.name).toBe("TDD"); // name(大小写不敏感)
+    expect(findSkill(skills, "sp:plug", { user: true })?.name).toBe("Plug"); // namespace:slug
+    expect(findSkill(skills, "autoonly", { user: true })).toBeUndefined(); // user-invocable:false 不可手动调
+    expect(findSkill(skills, "nope", { user: true })).toBeUndefined();
   });
 
   it("解析 disable-model-invocation / user-invocable(默认都开,省略=undefined)", async () => {
@@ -88,16 +88,6 @@ describe("loadSkills", () => {
     expect(s.whenToUse).toBe("before writing code for any feature");
     expect(s.slug).toBe("brainstorming"); // 目录名作为可调用别名
   });
-  it("解析 paths(条件技能)——支持逗号/空格/[]/引号", async () => {
-    const proj = path.join(base, "p");
-    mkdirSync(path.join(proj, "swift"), { recursive: true });
-    writeFileSync(path.join(proj, "swift", "SKILL.md"), `---\nname: swift\ndescription: x\npaths: ["**/*.swift", "**/*.m"]\n---\n正文`);
-    mkdirSync(path.join(proj, "plain"), { recursive: true });
-    writeFileSync(path.join(proj, "plain", "SKILL.md"), `---\nname: plain\ndescription: x\n---\n正文`);
-    const skills = await loadSkills(proj);
-    expect(skills.find((s) => s.name === "swift")?.paths).toEqual(["**/*.swift", "**/*.m"]);
-    expect(skills.find((s) => s.name === "plain")?.paths).toBeUndefined(); // 无 paths = 一直在场
-  });
   it("realpath 去重:同一文件经符号链接被加载两次只留一份", async () => {
     const real = path.join(base, "real");
     mkdirSync(path.join(real, "tdd"), { recursive: true });
@@ -119,13 +109,13 @@ describe("skill 工具", () => {
     expect(out).toContain("Skill: pdf");
     expect(out).toContain("PDF 步骤详解");
   });
-  it("未知 skill → 列出可用", async () => {
+  it("未知 skill → 列出可用的调用名", async () => {
     const out = await skillTool.handler(
       { name: "nope" },
-      { workspaceRoot: base, skills: [{ name: "pdf", description: "", body: "x", dir: base }] },
+      { workspaceRoot: base, skills: [{ name: "PDF Tools", slug: "pdf", namespace: "kit", description: "", body: "x", dir: base }] },
     );
     expect(out).toContain("未找到 skill");
-    expect(out).toContain("pdf");
+    expect(out).toContain("kit:pdf");
   });
   it("按 slug / 大小写不敏感匹配(模型用直觉名也能加载)", async () => {
     const skills = [{ name: "Brainstorming Ideas Into Designs", slug: "brainstorming", description: "", body: "头脑风暴正文", dir: base }];
@@ -183,5 +173,14 @@ describe("userSkillPrompt(/技能名 参数)", () => {
   });
   it("无参数时就是正文", () => {
     expect(userSkillPrompt({ body: "正文" } as never, "  ")).toBe("正文");
+  });
+});
+
+describe("slashMatches(斜杠补全)", () => {
+  it("按完整调用名或去掉插件前缀后的短名做前缀匹配", () => {
+    expect(slashMatches("superpowers:brainstorming", "/brainst")).toBe(true);
+    expect(slashMatches("superpowers:brainstorming", "/superpowers:b")).toBe(true);
+    expect(slashMatches("pdf", "/pd")).toBe(true);
+    expect(slashMatches("pdf", "/x")).toBe(false);
   });
 });

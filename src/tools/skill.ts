@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "./types.js";
+import { callName, findSkill } from "../skills/skills.js";
 
 // 按名加载一个 skill 的正文指令(渐进式披露:启动只列 name+description,需要时用本工具取正文)。
 export const skillTool = defineTool({
@@ -26,21 +27,12 @@ export const skillTool = defineTool({
   }),
   handler: async (args, ctx) => {
     const skills = ctx.skills ?? [];
-    // 容错匹配:精确 name → 大小写不敏感 name → 目录 slug(模型常用直觉短名,不必照抄 Title Case)。
-    const want = args.name.trim().toLowerCase();
-    const nsName = (x: { namespace?: string; slug?: string }) => `${x.namespace ? x.namespace + ":" : ""}${x.slug ?? ""}`.toLowerCase();
-    const s =
-      skills.find((x) => nsName(x) === want) ?? // 带命名空间精确(plugin:slug)
-      skills.find((x) => x.name === args.name) ??
-      skills.find((x) => x.name.toLowerCase() === want) ??
-      skills.find((x) => x.slug?.toLowerCase() === want) ?? // 裸 slug:撞名时取列表里的(已按优先级)
-      // 其它生态的跨引用写法(如 superpowers:brainstorming)但技能不是按插件装的:去掉前缀按裸名找。
-      (want.includes(":") ? skills.find((x) => x.slug?.toLowerCase() === want.slice(want.lastIndexOf(":") + 1)) : undefined);
+    const s = findSkill(skills, args.name);
     if (!s) {
-      const avail = skills.map((x) => x.name).join(", ") || "(无)";
+      const avail = skills.map((x) => callName(x)).join(", ") || "(无)";
       return `未找到 skill「${args.name}」。可用:${avail}。`;
     }
-    ctx.recordSkillUse?.(s.name); // 记使用频率(用于发现/列表加权)
+    ctx.recordSkillUse?.(s.name); // 记加载审计
     const text = s.body;
     const loc = s.dir ? `(目录:${s.dir},正文中引用的相对资源以此为根)\n` : ""; // 内置技能无目录
     const argsNote = args.args ? `\n(用户参数:${args.args})\n` : "";
