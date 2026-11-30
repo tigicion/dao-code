@@ -13,7 +13,7 @@
 | `src/skills/skills.ts` | 解析 frontmatter、从目录加载、`callName`(调用名)、`findSkill`(模型与用户共用的查找)、`slashMatches`(斜杠补全)、`userSkillPrompt`、`skillCatalogLines`(常驻目录行) |
 | `src/skills/registry.ts` | 开关:内置 + 磁盘技能的启用状态,持久化到 `~/.dao/skills-disabled.json`;`/skills` 文本命令、TUI 选择器、启动组装、`/context` 统计都走这里 |
 | `src/skills/bundled.ts` | 内置技能(正文写在源码里) |
-| `src/skills/install.ts` | `dao skill add` / `SkillInstall` 工具的安装逻辑 |
+| `src/skills/install.ts` | `dao skill add` 的安装逻辑(模型经 Bash 调用,不单设工具) |
 | `src/skills/skill_audit.ts` | 加载审计:每轮记录模型加载了哪个技能 |
 | `src/tools/skill.ts` | `Skill` 工具 |
 
@@ -39,9 +39,11 @@
 
 目录标题的强措辞是评测证实过必要的:弱化成一句"匹配就加载"后,debug 类提示触发率从 6/6 掉到 4/7、2/4;恢复后 4/4。改这段前先跑 `ONLY=bug,chat,explain,tiny-edit node evals/skills-trigger.mjs --runs 4` 对比。
 
-## 会话中途新增
+## 会话中途变化
 
-`SkillInstall` 装完后经 `addDisk` 纳入开关,再走同一个 `syncSkills` 追加进当前会话。手动往目录里放的技能需重开会话。
+每条用户消息前重扫技能目录(用户、项目、已装插件的 `skills/`),`replaceDisk` 整体替换后走同一个 `syncSkills`:新增、删除、改名的技能各追加一条尾部 system 消息,系统提示不动、缓存前缀不受影响。只改描述不通知,重启后同步。正文不缓存:`Skill` 工具与 `/技能名` 每次调用都经 `readSkillBody` 现读文件,文件没了退回启动时的内容。因此 `dao skill add`、`/skillify`、手写 SKILL.md 都从下一条消息起生效。新装插件(`dao plugin add`)仍需重启。
+
+模型不能自行安装技能:没有安装工具,装第三方技能要经 Bash 跑 `dao skill add`,走正常审批。
 
 ## 审计
 

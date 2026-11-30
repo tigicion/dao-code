@@ -67,12 +67,14 @@ export function createSkillSwitches(opts: {
     return `${head}\n${lines.join("\n")}\n${foot}`;
   };
 
-  // 会话中途装的技能(SkillInstall)纳入开关;同名已有的跳过。
-  const addDisk = (list: Skill[]) => {
-    for (const s of list) if (!diskByName.has(s.name)) { disk.push(s); diskByName.set(s.name, s); }
+  // 每轮重扫磁盘后整体替换:会话中途新增/删除/改名的技能随之进出开关(禁用集按名字记,不受影响)。
+  const replaceDisk = (list: Skill[]) => {
+    disk.splice(0, disk.length, ...list);
+    diskByName.clear();
+    for (const s of disk) diskByName.set(s.name, s);
   };
 
-  return { active, rows, set, batch, isKnown, formatList, addDisk, isDisabled: (name: string) => disabled.has(name) };
+  return { active, rows, set, batch, isKnown, formatList, replaceDisk, isDisabled: (name: string) => disabled.has(name) };
 }
 export type SkillSwitches = ReturnType<typeof createSkillSwitches>;
 

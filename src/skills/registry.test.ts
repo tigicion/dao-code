@@ -66,19 +66,22 @@ describe("createSkillSwitches", () => {
   });
 });
 
-describe("addDisk(会话中途装的技能纳入开关)", () => {
-  it("新装技能进 active 与 rows,可开关", () => {
+describe("replaceDisk(每轮重扫磁盘技能)", () => {
+  it("新增的进 active 与 rows,可开关", () => {
     const sw = mk();
-    sw.addDisk([disk("pdf")]);
+    sw.replaceDisk([disk("pdf")]);
     expect(sw.active().map((s) => s.name)).toContain("pdf");
     expect(sw.isKnown("pdf")).toBe(true);
     sw.set("pdf", false);
     expect(sw.active().map((s) => s.name)).not.toContain("pdf");
   });
-  it("同名已存在则不重复加", () => {
-    const sw = mk([disk("pdf")]);
-    sw.addDisk([disk("pdf")]);
-    expect(sw.rows().filter((r) => r.name === "pdf").length).toBe(1);
+  it("删掉的从 active 与 rows 消失;被覆盖的内置恢复", () => {
+    const sw = mk([disk("debug"), disk("pdf")]);
+    sw.replaceDisk([]);
+    expect(sw.active().map((s) => s.name).sort()).toEqual(["debug", "simplify"]);
+    expect(sw.active().find((s) => s.name === "debug")?.dir).toBe("");
+    expect(sw.isKnown("pdf")).toBe(false);
+    expect(sw.rows().some((r) => r.name === "pdf")).toBe(false);
   });
 });
 

@@ -36,7 +36,6 @@ import { notebookEditTool } from "./tools/notebook_edit.js";
 import { installSkills } from "./skills/install.js";
 import { scheduleAdd, scheduleList, scheduleRemove } from "./schedule.js";
 import { scheduleTool } from "./tools/schedule_tool.js";
-import { skillInstallTool } from "./tools/skill_install.js";
 import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentDirs } from "./plugins.js";
 import { loadProjectInstructions } from "./project_doc.js";
 import { gatherEnvSnapshotData, formatEnvSnapshot, probeTopLevelDir, probeMemory, formatFastEnvFields, wrapDelayedEnvNotice } from "./env_snapshot.js";
@@ -64,7 +63,7 @@ import { maybeCheckUpdate } from "./config/update_check.js";
 import { notify } from "./tui/notifier.js";
 import { acquireWakeLock } from "./tui/wakelock.js";
 import { loadCustomCommands, expandCommand, type CustomCommand } from "./commands/custom.js";
-import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, userSkillPrompt } from "./skills/skills.js";
+import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, userSkillPrompt, type Skill } from "./skills/skills.js";
 import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
@@ -223,7 +222,7 @@ async function main() {
     if (!source) { process.stderr.write("用法:dao skill add <git-url|本地路径> [--user|--project]\n"); process.exit(1); }
     try {
       await installSkills(source, scope, process.cwd(), (s) => process.stdout.write(s));
-      process.stdout.write("(新开的 dao 会话生效;已在运行的会话需重启)\n");
+      process.stdout.write("(已在运行的 dao 会话从下一条消息起可用,无需重启)\n");
     } catch (e) {
       process.stderr.write(`安装失败:${(e as Error).message}\n`);
       process.exit(1);
@@ -599,7 +598,7 @@ async function main() {
     // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
     // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
     ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
-    todoWriteTool, skillTool, skillInstallTool, agentTool, scheduleTool,
+    todoWriteTool, skillTool, agentTool, scheduleTool,
     notifyUserTool,
     enterPlanModeTool, exitPlanModeTool,
     enterWorktreeTool, exitWorktreeTool,
@@ -701,11 +700,12 @@ async function main() {
   // 开箱即用 skill(.dao/skills/ + 已装插件的 skills/):启动只列 name+description,模型用 skill 工具按需取正文。
   // --no-skills / --eval 跳过(评测场景不加载用户/插件技能,保持纯净)。
   // 插件技能打【命名空间】(=插件名):用于 plugin:slug 调用与防撞;本地/项目/内置不加前缀。
-  const pluginSkills = noSkills ? [] : (await Promise.all(installedPlugins.map(async (p) => (await loadSkills(p.skillsDir)).map((s) => ({ ...s, namespace: p.name }))))).flat();
-  const diskSkills = noSkills ? [] : [
+  // 每条用户消息前重扫一遍(refreshSkills),会话中途新增/删除的技能无需重启即生效。
+  const scanDiskSkills = async (): Promise<Skill[]> => noSkills ? [] : [
     ...(await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills"))),
-    ...pluginSkills,
+    ...(await Promise.all(installedPlugins.map(async (p) => (await loadSkills(p.skillsDir)).map((s) => ({ ...s, namespace: p.name }))))).flat(),
   ];
+  const diskSkills = await scanDiskSkills();
   // 去重:物理文件按 realpath(loadSkills 内)、同名按优先级覆盖、插件加命名空间防撞。
   // 不同名的语义重复(如 dao debug vs 第三方 systematic-debugging)不自动去,来源在 /skills 列表标出,让用户关。
   const pluginsDir = pluginsRoot();
@@ -715,7 +715,7 @@ async function main() {
     disabledPath: path.join(os.homedir(), ".dao", "skills-disabled.json"),
     sourceOf: (s) => (s.dir.startsWith(pluginsDir) ? "插件" : s.dir.startsWith(workspaceRoot) ? "项目" : "用户"),
   });
-  // 本会话可用技能(启动时定;SkillInstall 装完会追加)。
+  // 本会话可用技能(启动时定;开关变化与每轮重扫后由 applySkillChanges 就地同步)。
   const skills = skillSwitches.active();
   // 开关即时生效:把 skills(ctx.skills 同引用)同步到开关状态,增删各追加一条尾部 system 消息告诉模型
   // (系统提示里的常驻目录不动,保住缓存前缀)。返回新增的技能名。
@@ -726,6 +726,10 @@ async function main() {
     if (lines) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills now available (from this point on; load the body with the Skill tool when one matches the task)\n${lines}` : `\n# 新可用 skill(从现在起生效,匹配任务时先用 Skill 工具加载正文)\n${lines}` });
     if (gone.length) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills disabled (do not load these anymore): ${gone.join(", ")}` : `\n# 已停用 skill(不要再加载):${gone.join("、")}` });
     return added.map((a) => a.name);
+  };
+  // 每条用户消息前:重扫技能目录,增删照开关变化同样追加一条尾部消息(描述改动不通知,重启后同步)。
+  const refreshSkills = async () => {
+    try { skillSwitches.replaceDisk(await scanDiskSkills()); applySkillChanges(); } catch { /* 扫描失败保留上次结果 */ }
   };
   // TUI /skills 选择器与斜杠补全用。
   const listSkills = () => skillSwitches.rows();
@@ -946,12 +950,6 @@ async function main() {
   ctx.skills = skills;
   // skill 工具加载某技能后回调:记加载审计。
   ctx.recordSkillUse = (name: string) => { skillSink.loaded(skillRound, name); };
-  // SkillInstall 装完 → 新技能纳入开关并即时加进当前会话(无需重启)。返回新加载的技能名。
-  ctx.loadInstalledSkills = async (scope) => {
-    const dir = scope === "project" ? path.join(workspaceRoot, ".dao", "skills") : path.join(os.homedir(), ".dao", "skills");
-    skillSwitches.addDisk(await loadSkills(dir));
-    return applySkillChanges();
-  };
   const apiTools = registry.toApiTools(undefined, lang);
 
   // 生命周期钩子(.dao/hooks.json + 用户级):工具前/后、用户提交、会话起止。
@@ -1329,6 +1327,7 @@ async function main() {
           const up = await gateUserPrompt(textStr);
           if (up.blocked) { uiEvents.notice(`[提交被 hook 阻止] ${up.reason || ""}`); return false; }
           store.append({ t: "user", text: textStr });
+          await refreshSkills();
           session.addUser(text);
           taskTitle ??= firstUserExcerpt([{ role: "user", content: textStr }]);
           skillRound++; // 新一轮:用于关联本轮 skill 加载(skillSink.loaded);模型从常驻技能列表按需加载,无 discovery 预筛。
@@ -1965,6 +1964,7 @@ async function main() {
           const input = typeof text === "string" ? text : JSON.stringify(text);
           const up = await gateUserPrompt(input);
           if (up.blocked) { write(`[提交被 hook 阻止] ${up.reason || ""}\n`); return false; }
+          await refreshSkills();
           session.addUser(text);
           if (up.additionalContext) session.messages.push({ role: "system", content: up.additionalContext });
           return true;
