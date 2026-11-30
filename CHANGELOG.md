@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+## [0.5.18] - 2026-12-01
+
+### 变更(精简,破坏性)
+
+- 删除规划模式(`/plan`、`EnterPlanMode`/`ExitPlanMode` 与只读工具过滤)。
+- 删除工具 `ListDir`、`SendUserMessage`、`NotifyUser`、`Config`、`Cron`、`NotebookEdit`、`Monitor`、`EnterWorktree`/`ExitWorktree`、`SkillInstall`;删除工具延迟加载,`ToolSearch` 仅在配置了 MCP 时注册。
+- 删除反思层、子代理自检与进度提醒,删除影子 git 检查点与 `/restore`、`/dod`,删除 Agent Deck 面板桥接与外来技能自动适配,删除回合轮数上限。
+- 代码库地图默认关闭。
+
+### 变更
+
+- 系统提示词精简一半以上:合并重复段落,删去冗长解释与运维细节。
+- 重写常驻工具描述,精简 `Grep` 参数,系统提示只列工具名。
+- `AskUserQuestion` 统一为单一调用方式,说明分行显示,显示标题与进度;无人值守时提问带选项。
+- `/batch` 改为同一消息多次调用 `Agent` 并行派发。
+- 技能:开关即时生效,每轮自动发现技能,`code-review` 合并到 `verify`。
+- MCP:启动时并行连接。
+- 压缩重做,主循环拆分并精简空响应恢复。
+- 新增 `dao --help`;未知 `--参数` 报错退出;`schedule` 子命令支持小写。
+
+### 修复
+
+- `Grep` 传入已删参数时报错而非静默忽略,截断提示给出续看方法。
+- MCP 工具名、`isError`、图片结果与并发重连问题。
+- 技能模块若干缺陷;`/mcp add` 后补注册 `ToolSearch`。
+
 ## [0.5.17] - 2026-11-30
 
 ### 变更(子代理与后台任务精简,破坏性)
