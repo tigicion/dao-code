@@ -105,17 +105,17 @@ describe("wrapRepoMapNotice", () => {
 });
 
 describe("repoMapTokenBudget", () => {
-  it("默认 2048;显式覆盖;0 = 禁用", () => {
+  it("默认 0(关闭);设正数开启;非法值视为关闭", () => {
     const prev = process.env.DAO_REPO_MAP_TOKENS;
     try {
       delete process.env.DAO_REPO_MAP_TOKENS;
-      expect(repoMapTokenBudget()).toBe(2048);
+      expect(repoMapTokenBudget()).toBe(0);
       process.env.DAO_REPO_MAP_TOKENS = "4096";
       expect(repoMapTokenBudget()).toBe(4096);
       process.env.DAO_REPO_MAP_TOKENS = "0";
       expect(repoMapTokenBudget()).toBe(0);
       process.env.DAO_REPO_MAP_TOKENS = "abc";
-      expect(repoMapTokenBudget()).toBe(2048);
+      expect(repoMapTokenBudget()).toBe(0);
     } finally {
       if (prev === undefined) delete process.env.DAO_REPO_MAP_TOKENS;
       else process.env.DAO_REPO_MAP_TOKENS = prev;

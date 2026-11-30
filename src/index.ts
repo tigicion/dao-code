@@ -653,9 +653,9 @@ async function main() {
   const lspManager = new LspManager(lspConfig, pathToFileURL(workspaceRoot).href);
   if (Object.keys(lspConfig.servers ?? {}).length > 0) registry.register(lspTool);
 
-  // 代码库地图(aider 风格 repo map):tree-sitter 提取符号 + PageRank 排序。无条件注册
-  // (shouldDefer,模型用 ToolSearch 才展开 schema);构建是否在后台跑见下方 repoMap 预算判断。
-  registry.register(repoMapTool);
+  // 代码库地图(aider 风格 repo map):tree-sitter 提取符号 + PageRank 排序。默认关闭,
+  // 设 DAO_REPO_MAP_TOKENS=<预算> 才注册工具并在启动时后台构建(见下方 repoMap 预算判断)。
+  if (repoMapTokenBudget() > 0) registry.register(repoMapTool);
 
   const lang = getLang();
   const toolSummaries = registry
@@ -834,7 +834,7 @@ async function main() {
 
   // 代码库地图:后台构建(不阻塞 Ink 挂载;实测 ~500 文件 <1s,大仓库靠 MAX_FILES 截断保护),
   // 构建完作为尾部 system 消息走同一条 drainEnvNotices 通道注入——不进固定前缀,不破 prefix cache。
-  // DAO_REPO_MAP_TOKENS=0 显式禁用。失败静默(repo map 是增强,绝不能拖垮启动)。
+  // 默认关闭,DAO_REPO_MAP_TOKENS=<预算> 开启。失败静默(repo map 是增强,绝不能拖垮启动)。
   // 不跟 --no-project-instructions/--eval 绑定:repo map 是产品内置能力(同 LSP 工具性质),
   // 不是用户注入的内容;aider 的 benchmark 也全程开着 repo map。
   const repoMapBudget = repoMapTokenBudget();

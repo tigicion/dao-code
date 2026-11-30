@@ -22,12 +22,12 @@ export interface RepoMapResult {
 }
 
 export function repoMapTokenBudget(): number {
+  // 默认关闭:未设/非法/0 都返回 0(集成层据此不注册工具、不构建)。设正数即按该预算开启。
   const v = Number(process.env.DAO_REPO_MAP_TOKENS);
-  // 0 = 显式禁用 repo map(集成层据此跳过构建);非法/未设 = 默认预算。
-  return Number.isFinite(v) && v >= 0 ? Math.floor(v) : DEFAULT_TOKEN_BUDGET;
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 }
 
-export async function buildRepoMap(root: string, tokenBudget = repoMapTokenBudget()): Promise<RepoMapResult> {
+export async function buildRepoMap(root: string, tokenBudget = DEFAULT_TOKEN_BUDGET): Promise<RepoMapResult> {
   const files: Array<{ abs: string; rel: string }> = [];
   for await (const f of walkFiles(root)) {
     if (!langForFile(f.rel)) continue;

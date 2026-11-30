@@ -49,7 +49,7 @@ npm run typecheck && npm run lint && npm test
 | `DAO_MAX_TURNS` | 每轮最大工具回合 | `50` |
 | `DAO_THEME` | 终端主题 `light`/`dark` | 自动检测 |
 | `DAO_AUTO_APPROVE` | 跳过审批(仅沙箱/评估) | off |
-| `DAO_REPO_MAP_TOKENS` | 代码库地图 token 预算;`0` 禁用 | `2048` |
+| `DAO_REPO_MAP_TOKENS` | 代码库地图 token 预算;设正数开启 | 关闭 |
 
 ## 坑(踩过的)
 - **bun 二进制重签名**:`cp` 后必须 `codesign --force --sign -`(`bundle:install` 已含),否则 arm64 启动即 `zsh: killed`。
