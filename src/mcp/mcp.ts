@@ -1,11 +1,12 @@
 import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { ElicitRequestSchema, ToolListChangedNotificationSchema, PromptListChangedNotificationSchema, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ElicitRequestSchema, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Tool } from "../tools/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -50,12 +51,10 @@ export interface ElicitResponse {
 }
 export type ElicitHandler = (message: string, requestedSchema: Record<string, unknown>) => Promise<ElicitResponse>;
 
-// server 状态(供 /mcp 命令展示)
+// server 状态(供 /mcp 命令展示)。tools = 该 server 注册进工具表的工具数(含合成的 resource/prompt 工具)。
 export interface McpServerStatus {
   name: string;
   tools: number;
-  resources: number;
-  prompts: number;
   ok: boolean;
   disabled?: boolean;
   error?: string;
@@ -67,10 +66,34 @@ export function isConnError(e: unknown): boolean {
   return /closed|not connected|disconnected|EPIPE|ECONNRESET|terminated|write after end|broken pipe|transport/i.test(m);
 }
 
-// 工具结果:content[] 里的 text 拼接;非 text 块 JSON 化保留。
+// 工具名必须满足 ^[A-Za-z0-9_-]{1,64}$,否则整轮请求被 API 拒。非法字符换 _,超长截断加短哈希。
+// server 段先限到 32 字符,保证 `mcp__<server>__` 前缀完整(按前缀注销/统计依赖它)。
+const clean = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "_");
+const clamp = (s: string, max: number, key: string) =>
+  s.length <= max ? s : `${s.slice(0, max - 9)}_${createHash("sha1").update(key).digest("hex").slice(0, 8)}`;
+export function mcpServerPrefix(server: string): string {
+  return `mcp__${clamp(clean(server), 32, server)}__`;
+}
+export function mcpToolName(server: string, tool: string): string {
+  const prefix = mcpServerPrefix(server);
+  return prefix + clamp(clean(tool), 64 - prefix.length, `${server}\0${tool}`);
+}
+
+// 工具结果:text 拼接;图片/音频只留占位(base64 不进上下文);内嵌 resource 按 resource 渲染;
+// isError 加前缀,别让模型把失败当成功。
+type Block = { type: string; text?: string; mimeType?: string; resource?: unknown };
 export function unpack(res: unknown): string {
-  const content = ((res as { content?: unknown })?.content as Array<{ type: string; text?: string }>) ?? [];
-  const text = content.map((c) => (c.type === "text" ? (c.text ?? "") : JSON.stringify(c))).join("\n").trim();
+  const r = res as { content?: Block[]; isError?: boolean } | undefined;
+  const text = (r?.content ?? [])
+    .map((c) => {
+      if (c.type === "text") return c.text ?? "";
+      if (c.type === "image" || c.type === "audio") return `[${c.type === "image" ? "图片" : "音频"} ${c.mimeType ?? "?"},内容已省略]`;
+      if (c.type === "resource" && c.resource) return unpackResource({ contents: [c.resource] });
+      return JSON.stringify(c);
+    })
+    .join("\n")
+    .trim();
+  if (r?.isError) return `[MCP 工具报错]\n${text || "(无输出)"}`;
   return text || "(无输出)";
 }
 
@@ -97,28 +120,40 @@ async function loadDisabledSet(file: string): Promise<Set<string>> {
 }
 async function saveDisabledSet(file: string, set: Set<string>): Promise<void> {
   try {
-    await fs.mkdir(path.dirname(file), { recursive: true }); // 全新环境 ~/.dao 可能还不存在,不建目录会静默写入失败
+    await fs.mkdir(path.dirname(file), { recursive: true }); // 全新环境 ~/.dao 可能还不存在
     await fs.writeFile(file, JSON.stringify({ disabled: [...set] }, null, 2));
   } catch { /* 写不了就算了 */ }
 }
 
-// 单个 server 的连接状态。
-interface ServerHolder {
-  client: Client;
-  config: McpServerConfig;
-  // 崩溃自愈:fn 抛连接错误 -> 关旧 client、重连、重试一次(holder.client 可替换)。
-  call: <T>(fn: (c: Client) => Promise<T>) => Promise<T>;
+function makeTransport(sc: McpServerConfig): Transport {
+  if (sc.url) {
+    const u = new URL(sc.url);
+    const reqInit = sc.headers ? { requestInit: { headers: sc.headers } } : undefined;
+    return sc.type === "sse" ? new SSEClientTransport(u, reqInit) : new StreamableHTTPClientTransport(u, reqInit);
+  }
+  return new StdioClientTransport({
+    command: sc.command ?? "",
+    args: sc.args ?? [],
+    env: { ...(process.env as Record<string, string>), ...(sc.env ?? {}) },
+  });
 }
 
-// MCP 运行时管理器:取代旧的一次性 connectMcpServers,支持 toggle/reconnect/list_changed/add。
-// 持有 ToolRegistry 引用,connect/disconnect 时自动 register/unregister 工具。
-// MCP 工具默认 deferred(不进固定前缀 toolSummaries),toggle/reconnect 只改 ToolRegistry Map + activatedMcp,
+// 单个 server 的连接。client 在崩溃自愈时会被替换;reconnecting 让并发失败的调用共享同一次重连。
+interface Holder {
+  name: string;
+  config: McpServerConfig;
+  client: Client;
+  reconnecting?: Promise<Client>;
+  reconnects: number;
+  closed: boolean;
+}
+
+// MCP 运行时管理器:启动并行连接、toggle/reconnect/add、tools/list_changed 同步、崩溃自愈。
+// 持有 ToolRegistry,连接/断开时自动 register/unregister。MCP 工具默认 deferred(见 registry.isMcpVisible),
 // 不碰固定前缀 -- 前缀缓存安全。
 export class McpManager {
-  #holders = new Map<string, ServerHolder>();
-  /** 已连接的 server 数(只读访问) */
-  get connectedCount(): number { return this.#holders.size; }
-  private get holders(): Map<string, ServerHolder> { return this.#holders; }
+  #holders = new Map<string, Holder>();
+  #errors = new Map<string, string>(); // 最近一次连接失败的原因(供 /mcp 展示)
   private disabledSet = new Set<string>();
   private disabledFile: string;
   private config: McpConfig;
@@ -134,211 +169,176 @@ export class McpManager {
     this.disabledFile = opts?.disabledFile ?? path.join(process.env.HOME ?? "", ".dao", "mcp_state.json");
   }
 
-  // 启动时连接所有配置的 server(跳过 disabled 的)。单个失败不影响其余。
+  /** 已连接的 server 数 */
+  get connectedCount(): number { return this.#holders.size; }
+  /** 某 server 崩溃自愈的次数(观测/测试用) */
+  reconnectCount(name: string): number { return this.#holders.get(name)?.reconnects ?? 0; }
+
+  // 启动时并行连接全部未禁用的 server(慢的/挂的不拖累其它),但按配置顺序注册工具——
+  // 工具表插入顺序决定发给模型的 tools 顺序,保持跨会话稳定才不破坏前缀缓存。
   async init(): Promise<void> {
     this.disabledSet = await loadDisabledSet(this.disabledFile);
-    for (const [name, sc] of Object.entries(this.config.mcpServers ?? {})) {
-      if (this.disabledSet.has(name)) continue;
-      await this.connectServer(name, sc).catch(() => {}); // 错误已记录在 status 里
-    }
+    const entries = Object.entries(this.config.mcpServers ?? {}).filter(([n]) => !this.disabledSet.has(n));
+    const opened = await Promise.allSettled(entries.map(([n, sc]) => this.open(n, sc)));
+    opened.forEach((r, i) => {
+      if (r.status === "fulfilled") this.attach(r.value.holder, r.value.tools);
+      else this.#errors.set(entries[i]![0], errMsg(r.reason));
+    });
   }
 
-  // 连接单个 server 并注册其工具。失败时记录状态但不抛。
+  // 连接单个 server 并注册其工具。失败记进 #errors 并抛出。
   async connectServer(name: string, sc: McpServerConfig): Promise<void> {
-    if (this.holders.has(name)) return; // 已连接
-    const makeTransport = (): Transport => {
-      if (sc.url) {
-        const u = new URL(sc.url);
-        const reqInit = sc.headers ? { requestInit: { headers: sc.headers } } : undefined;
-        return sc.type === "sse" ? new SSEClientTransport(u, reqInit) : new StreamableHTTPClientTransport(u, reqInit);
-      }
-      return new StdioClientTransport({
-        command: sc.command ?? "",
-        args: sc.args ?? [],
-        env: { ...(process.env as Record<string, string>), ...(sc.env ?? {}) },
-      });
-    };
-    const makeClient = async (): Promise<Client> => {
-      const client = new Client({ name: "dao-code", version: "0.1.1" }, { capabilities: { elicitation: {} } });
-      if (this.onElicit) {
-        client.setRequestHandler(ElicitRequestSchema, async (req) => {
-          const p = req.params as { message: string; requestedSchema?: Record<string, unknown> };
-          const r = await this.onElicit!(p.message, p.requestedSchema ?? {});
-          return r.content ? { action: r.action, content: r.content } : { action: r.action };
-        });
-      }
-      await client.connect(makeTransport());
-      return client;
-    };
-
-    const client = await makeClient();
-    const holder: ServerHolder = { client, config: sc, call: async <T>(fn: (c: Client) => Promise<T>): Promise<T> => {
-      try { return await fn(holder.client); } catch (e) {
-        if (!isConnError(e)) throw e;
-        try { await holder.client.close(); } catch { /* 已死 */ }
-        holder.client = await makeClient();
-        // 换了新 client,通知监听器要在新 client 上重新绑定——setupNotifications 之前只在
-        // 首次 connectServer 时调用过一次,绑的是旧 client;不重新绑的话,这次自愈之后
-        // server 端任何 list_changed 通知都不会再同步到 ToolRegistry,且没有任何报错提示。
-        this.setupNotifications(name, holder);
-        return await fn(holder.client);
-      }
-    }};
-
-    // 先枚举工具再登记进 holders——枚举失败(握手成功但 listTools 抛错/返回异常格式)不留下
-    // 半初始化的 holder。之前是握手一成功就 set 进 holders,枚举失败会被 init() 的 catch 吞掉,
-    // 但 holder 已经在 map 里了,getServerStatus 会把它报成 ok:true/0 工具这种看似健康、实际
-    // 已经坏掉的状态,而不是旧版 connectMcpServers 那种明确的 ok:false + 错误信息。
-    let tools: Tool[];
+    if (this.#holders.has(name)) return;
     try {
-      tools = await this.buildToolsForServer(name, holder);
+      const { holder, tools } = await this.open(name, sc);
+      this.attach(holder, tools);
     } catch (e) {
-      try { await client.close(); } catch { /* 已死 */ }
+      this.#errors.set(name, errMsg(e));
       throw e;
     }
-    this.holders.set(name, holder);
-    for (const t of tools) this.registry.register(t);
-
-    // 注册 list_changed 通知处理器
-    this.setupNotifications(name, holder);
   }
 
-  // 为一个 server 构建 dao 工具对象(含 tools/resources/prompts)。
-  private async buildToolsForServer(name: string, holder: ServerHolder): Promise<Tool[]> {
-    const tools: Tool[] = [];
-    const { call, client } = holder;
-    const caps = client.getServerCapabilities();
-
-    // -- tools --
-    const listed = await client.listTools();
-    for (const t of listed.tools) {
-      tools.push({
-        name: `mcp__${name}__${t.name}`,
-        description: t.description ?? `MCP ${name} 工具 ${t.name}`,
-        schema: z.record(z.unknown()),
-        apiParameters: (t.inputSchema as object) ?? { type: "object", properties: {} },
-        capability: "network",
-        approval: "suggest",
-        handler: async (args: Record<string, unknown>) => unpack(await call((c) => c.callTool({ name: t.name, arguments: args }))),
+  private async makeClient(sc: McpServerConfig): Promise<Client> {
+    const client = new Client({ name: "dao-code", version: "0.1.1" }, { capabilities: { elicitation: {} } });
+    if (this.onElicit) {
+      const onElicit = this.onElicit;
+      client.setRequestHandler(ElicitRequestSchema, async (req) => {
+        const p = req.params as { message: string; requestedSchema?: Record<string, unknown> };
+        const r = await onElicit(p.message, p.requestedSchema ?? {});
+        return r.content ? { action: r.action, content: r.content } : { action: r.action };
       });
     }
+    await client.connect(makeTransport(sc));
+    return client;
+  }
 
-    // -- resources --
+  // 握手 + 枚举工具。枚举失败则关掉 client 再抛,不留半初始化的 holder。
+  private async open(name: string, sc: McpServerConfig): Promise<{ holder: Holder; tools: Tool[] }> {
+    const client = await this.makeClient(sc);
+    const holder: Holder = { name, config: sc, client, reconnects: 0, closed: false };
+    try {
+      return { holder, tools: await this.buildTools(holder) };
+    } catch (e) {
+      await client.close().catch(() => {});
+      throw e;
+    }
+  }
+
+  private attach(holder: Holder, tools: Tool[]): void {
+    this.#holders.set(holder.name, holder);
+    this.#errors.delete(holder.name);
+    for (const t of tools) this.registry.register(t);
+    this.bindNotifications(holder);
+  }
+
+  // 崩溃自愈:fn 抛连接错误 -> 重连(并发失败者共享同一次重连)-> 重试一次。
+  private async call<T>(h: Holder, fn: (c: Client) => Promise<T>): Promise<T> {
+    const c = h.client;
+    try {
+      return await fn(c);
+    } catch (e) {
+      if (!isConnError(e) || h.closed) throw e;
+      if (h.client === c) {
+        h.reconnecting ??= (async () => {
+          await c.close().catch(() => {});
+          const nc = await this.makeClient(h.config);
+          if (h.closed) { await nc.close().catch(() => {}); throw e; } // 期间被断开:别留孤儿进程
+          h.client = nc;
+          h.reconnects++;
+          this.bindNotifications(h); // 通知处理器绑在旧 client 上,换新 client 要重绑
+          return nc;
+        })().finally(() => { h.reconnecting = undefined; });
+      }
+      return await fn(h.reconnecting ? await h.reconnecting : h.client);
+    }
+  }
+
+  // 为一个 server 构建 dao 工具(原生 tools + 按能力合成的 resource/prompt 工具)。
+  private async buildTools(h: Holder): Promise<Tool[]> {
+    const server = h.name;
+    const caps = h.client.getServerCapabilities();
+    const call = <T>(fn: (c: Client) => Promise<T>) => this.call(h, fn);
+    const mk = (toolName: string, description: string, apiParameters: object, schema: z.ZodTypeAny, handler: (args: any) => Promise<string>): Tool => ({
+      name: mcpToolName(server, toolName),
+      description,
+      schema,
+      apiParameters,
+      capability: "network",
+      approval: "suggest",
+      handler,
+    });
+    const noArgs = { type: "object", properties: {} };
+
+    const { tools: listed } = await h.client.listTools();
+    const tools = listed.map((t) =>
+      mk(t.name, t.description ?? `MCP ${server} 工具 ${t.name}`, (t.inputSchema as object) ?? noArgs, z.record(z.unknown()),
+        async (args: Record<string, unknown>) => unpack(await call((c) => c.callTool({ name: t.name, arguments: args })))),
+    );
+
+    // resource/prompt 列表通过 list_* 实时查询,不塞进描述——列表变化无需重建工具。
     if (caps?.resources) {
-      tools.push({
-        name: `mcp__${name}__list_resources`,
-        description: `列出 MCP server「${name}」当前暴露的全部 resource(uri + 名称,实时查询)。`,
-        schema: z.object({}),
-        apiParameters: { type: "object", properties: {} },
-        capability: "network",
-        approval: "suggest",
-        handler: async () => {
+      const listName = mcpToolName(server, "list_resources");
+      tools.push(
+        mk("list_resources", `列出 MCP server「${server}」当前暴露的全部 resource(uri + 名称,实时查询)。`, noArgs, z.object({}), async () => {
           const r = await call((c) => c.listResources());
-          const items = r.resources.map((x: { uri: string; name?: string }) => (x.name ? `${x.uri}(${x.name})` : x.uri));
+          const items = r.resources.map((x) => (x.name ? `${x.uri}(${x.name})` : x.uri));
           return items.length ? items.join("\n") : "(server 未列出任何 resource)";
-        },
-      });
-      tools.push({
-        name: `mcp__${name}__read_resource`,
-        description: `读取 MCP server「${name}」的一个 resource(按 uri)。先用 mcp__${name}__list_resources 查可用 uri。`,
-        schema: z.object({ uri: z.string() }),
-        apiParameters: { type: "object", properties: { uri: { type: "string", description: "resource 的 uri" } }, required: ["uri"] },
-        capability: "network",
-        approval: "suggest",
-        handler: async (args: { uri: string }) => unpackResource(await call((c) => c.readResource({ uri: args.uri }))),
-      });
+        }),
+        mk("read_resource", `读取 MCP server「${server}」的一个 resource(按 uri)。先用 ${listName} 查可用 uri。`,
+          { type: "object", properties: { uri: { type: "string", description: "resource 的 uri" } }, required: ["uri"] },
+          z.object({ uri: z.string() }),
+          async (args: { uri: string }) => unpackResource(await call((c) => c.readResource({ uri: args.uri })))),
+      );
     }
-
-    // -- prompts --
     if (caps?.prompts) {
-      tools.push({
-        name: `mcp__${name}__list_prompts`,
-        description: `列出 MCP server「${name}」当前暴露的全部 prompt 模板(name + 说明,实时查询)。`,
-        schema: z.object({}),
-        apiParameters: { type: "object", properties: {} },
-        capability: "network",
-        approval: "suggest",
-        handler: async () => {
+      const listName = mcpToolName(server, "list_prompts");
+      tools.push(
+        mk("list_prompts", `列出 MCP server「${server}」当前暴露的全部 prompt 模板(name + 说明,实时查询)。`, noArgs, z.object({}), async () => {
           const r = await call((c) => c.listPrompts());
-          const items = r.prompts.map((x: { name: string; description?: string }) => (x.description ? `${x.name}(${x.description})` : x.name));
+          const items = r.prompts.map((x) => (x.description ? `${x.name}(${x.description})` : x.name));
           return items.length ? items.join("\n") : "(server 未列出任何 prompt)";
-        },
-      });
-      tools.push({
-        name: `mcp__${name}__get_prompt`,
-        description: `取 MCP server「${name}」的 prompt 模板(按 name,可带 arguments 字符串映射)。先用 mcp__${name}__list_prompts 查可用 name。`,
-        schema: z.object({ name: z.string(), arguments: z.record(z.string()).optional() }),
-        apiParameters: {
-          type: "object",
-          properties: { name: { type: "string" }, arguments: { type: "object", description: "模板参数(字符串映射)" } },
-          required: ["name"],
-        },
-        capability: "network",
-        approval: "suggest",
-        handler: async (args: { name: string; arguments?: Record<string, string> }) =>
-          unpackPrompt(await call((c) => c.getPrompt({ name: args.name, arguments: args.arguments ?? {} }))),
-      });
+        }),
+        mk("get_prompt", `取 MCP server「${server}」的 prompt 模板(按 name,可带 arguments 字符串映射)。先用 ${listName} 查可用 name。`,
+          { type: "object", properties: { name: { type: "string" }, arguments: { type: "object", description: "模板参数(字符串映射)" } }, required: ["name"] },
+          z.object({ name: z.string(), arguments: z.record(z.string()).optional() }),
+          async (args: { name: string; arguments?: Record<string, string> }) =>
+            unpackPrompt(await call((c) => c.getPrompt({ name: args.name, arguments: args.arguments ?? {} })))),
+      );
     }
-
     return tools;
   }
 
-  // 注册 list_changed 通知处理器:server 端工具列表变化时自动同步到 ToolRegistry。
-  private setupNotifications(name: string, holder: ServerHolder): void {
-    const caps = holder.client.getServerCapabilities();
-    const prefix = `mcp__${name}__`;
-
-    if (caps?.tools?.listChanged) {
-      holder.client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
-        try {
-          this.registry.unregisterByPrefix(prefix);
-          const tools = await this.buildToolsForServer(name, holder);
-          for (const t of tools) this.registry.register(t);
-          this.onServerChange?.(`MCP server「${name}」工具列表已更新(当前 ${tools.length} 个工具)。`);
-        } catch { /* 通知处理失败不影响会话 */ }
-      });
-    }
-    if (caps?.prompts?.listChanged) {
-      holder.client.setNotificationHandler(PromptListChangedNotificationSchema, async () => {
-        // prompts 变化影响 list_prompts/get_prompt 工具,重建该 server 全部工具
-        try {
-          this.registry.unregisterByPrefix(prefix);
-          const tools = await this.buildToolsForServer(name, holder);
-          for (const t of tools) this.registry.register(t);
-        } catch { /* */ }
-      });
-    }
-    if (caps?.resources?.listChanged) {
-      holder.client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => {
-        try {
-          this.registry.unregisterByPrefix(prefix);
-          const tools = await this.buildToolsForServer(name, holder);
-          for (const t of tools) this.registry.register(t);
-        } catch { /* */ }
-      });
-    }
+  // 只有原生工具列表变化需要重建;resource/prompt 列表由 list_* 实时查,与工具集合无关。
+  private bindNotifications(h: Holder): void {
+    if (!h.client.getServerCapabilities()?.tools?.listChanged) return;
+    h.client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      try {
+        const tools = await this.buildTools(h);
+        this.registry.unregisterByPrefix(mcpServerPrefix(h.name));
+        for (const t of tools) this.registry.register(t);
+        this.onServerChange?.(`MCP server「${h.name}」工具列表已更新(当前 ${tools.length} 个工具)。`);
+      } catch { /* 通知处理失败不影响会话 */ }
+    });
   }
 
   // 断开单个 server:从 ToolRegistry 移除其工具 + 关闭 client。
   async disconnectServer(name: string): Promise<void> {
-    const holder = this.holders.get(name);
-    if (!holder) return;
-    this.registry.unregisterByPrefix(`mcp__${name}__`);
-    try { await holder.client.close(); } catch { /* 已死 */ }
-    this.holders.delete(name);
+    const h = this.#holders.get(name);
+    if (!h) return;
+    h.closed = true;
+    this.#holders.delete(name);
+    this.registry.unregisterByPrefix(mcpServerPrefix(name));
+    await h.client.close().catch(() => {});
   }
 
   // 重连:断开旧连接 -> 重新连接 -> 注册新工具。
   async reconnect(name: string): Promise<void> {
     if (this.disabledSet.has(name)) {
-      // 不检查的话,重连一个刚被 /mcp toggle 关掉的 server 会让它的工具重新注册进本次会话,
-      // 但持久化的禁用状态没变——getServerStatus 还是报它禁用,下次启动又会被跳过连接,
-      // 状态和实际行为对不上。
+      // 禁用的 server 重连会让工具回到本会话,但持久化状态仍是禁用,行为与状态对不上。
       this.onServerChange?.(`MCP server「${name}」当前是禁用状态,重连前请先用 /mcp toggle ${name} on 启用。`);
       return;
     }
-    const holder = this.holders.get(name);
-    const config = holder?.config ?? this.config.mcpServers?.[name];
+    const config = this.#holders.get(name)?.config ?? this.config.mcpServers?.[name];
     if (!config) throw new Error(`MCP server ${name} not found`);
     await this.disconnectServer(name);
     await this.connectServer(name, config);
@@ -360,17 +360,15 @@ export class McpManager {
     await saveDisabledSet(this.disabledFile, this.disabledSet);
   }
 
-  // 运行时添加新 server:更新配置 + 连接 + 注册。
+  // 运行时添加新 server:更新配置 + 持久化到第一个配置文件 + 连接。
   async addServer(name: string, config: McpServerConfig, configFiles?: string[]): Promise<void> {
     this.config.mcpServers ??= {};
     this.config.mcpServers[name] = config;
-    // 持久化到 mcp.json(写第一个可写文件)
-    if (configFiles?.length) {
+    const f = configFiles?.[0];
+    if (f) {
       try {
-        const f = configFiles[0]!;
         const existing = JSON.parse(await fs.readFile(f, "utf8").catch(() => "{}")) as McpConfig;
-        existing.mcpServers ??= {};
-        existing.mcpServers[name] = config;
+        (existing.mcpServers ??= {})[name] = config;
         await fs.writeFile(f, JSON.stringify(existing, null, 2));
       } catch { /* 持久化失败不阻塞连接 */ }
     }
@@ -378,184 +376,24 @@ export class McpManager {
     this.onServerChange?.(`MCP server「${name}」已添加并连接。`);
   }
 
-  // 获取 server 状态列表(供 /mcp 命令展示)。
+  // server 状态列表(供 /mcp 命令展示)。
   getServerStatus(): McpServerStatus[] {
-    const statuses: McpServerStatus[] = [];
-    const allNames = new Set([...Object.keys(this.config.mcpServers ?? {}), ...this.holders.keys()]);
-    for (const name of allNames) {
-      const isDisabled = this.disabledSet.has(name);
-      const holder = this.holders.get(name);
-      if (isDisabled && !holder) {
-        statuses.push({ name, tools: 0, resources: 0, prompts: 0, ok: false, disabled: true });
-        continue;
-      }
-      if (!holder) {
-        statuses.push({ name, tools: 0, resources: 0, prompts: 0, ok: false, error: "未连接" });
-        continue;
-      }
-      const myTools = this.registry.countByPrefix(`mcp__${name}__`);
-      statuses.push({ name, tools: myTools, resources: 0, prompts: 0, ok: true, disabled: false });
-    }
-    return statuses;
+    const names = new Set([...Object.keys(this.config.mcpServers ?? {}), ...this.#holders.keys()]);
+    return [...names].map((name): McpServerStatus => {
+      if (this.#holders.has(name)) return { name, tools: this.registry.countByPrefix(mcpServerPrefix(name)), ok: true };
+      if (this.disabledSet.has(name)) return { name, tools: 0, ok: false, disabled: true };
+      return { name, tools: 0, ok: false, error: this.#errors.get(name) ?? "未连接" };
+    });
   }
 
   // 关闭全部连接。
   async close(): Promise<void> {
-    for (const [name] of this.holders) {
-      const holder = this.holders.get(name);
-      try { await holder?.client.close(); } catch { /* 忽略 */ }
-    }
-    this.holders.clear();
-  }
-
-  // 兼容旧接口:返回类似旧 McpConnections 的结构。
-  get tools(): Tool[] {
-    // 不再维护独立的 tools 数组,工具直接注册在 ToolRegistry 里。
-    // 这个 getter 只用于 index.ts 启动时判断是否有 MCP 工具(决定是否注册 ToolSearch)。
-    return this.holders.size > 0 ? [{ name: "__mcp_placeholder__", description: "", schema: z.object({}), capability: "network", approval: "auto", handler: async () => "" }] : [];
-  }
-  get servers(): McpServerStatus[] {
-    return this.getServerStatus();
+    const hs = [...this.#holders.values()];
+    this.#holders.clear();
+    await Promise.all(hs.map(async (h) => { h.closed = true; await h.client.close().catch(() => {}); }));
   }
 }
 
-// 兼容旧接口:子代理一次性连接 MCP server 用(不管理生命周期,close 后即弃)。
-// 主会话用 McpManager;子代理仍用这个一次性函数(连上 -> 取工具 -> close)。
-export interface McpConnections {
-  tools: Tool[];
-  servers: McpServerStatus[];
-  close: () => Promise<void>;
-}
-
-export async function connectMcpServers(config: McpConfig, opts?: { onElicit?: ElicitHandler }): Promise<McpConnections> {
-  const holders: { client: Client }[] = [];
-  const tools: Tool[] = [];
-  const servers: McpServerStatus[] = [];
-
-  for (const [name, sc] of Object.entries(config.mcpServers ?? {})) {
-    const makeTransport = (): Transport => {
-      if (sc.url) {
-        const u = new URL(sc.url);
-        const reqInit = sc.headers ? { requestInit: { headers: sc.headers } } : undefined;
-        return sc.type === "sse" ? new SSEClientTransport(u, reqInit) : new StreamableHTTPClientTransport(u, reqInit);
-      }
-      return new StdioClientTransport({
-        command: sc.command ?? "",
-        args: sc.args ?? [],
-        env: { ...(process.env as Record<string, string>), ...(sc.env ?? {}) },
-      });
-    };
-    const makeClient = async (): Promise<Client> => {
-      const client = new Client({ name: "dao-code", version: "0.1.1" }, { capabilities: { elicitation: {} } });
-      if (opts?.onElicit) {
-        client.setRequestHandler(ElicitRequestSchema, async (req) => {
-          const p = req.params as { message: string; requestedSchema?: Record<string, unknown> };
-          const r = await opts.onElicit!(p.message, p.requestedSchema ?? {});
-          return r.content ? { action: r.action, content: r.content } : { action: r.action };
-        });
-      }
-      await client.connect(makeTransport());
-      return client;
-    };
-
-    try {
-      const holder = { client: await makeClient() };
-      const call = async <T>(fn: (c: Client) => Promise<T>): Promise<T> => {
-        try { return await fn(holder.client); } catch (e) {
-          if (!isConnError(e)) throw e;
-          try { await holder.client.close(); } catch { /* 已死 */ }
-          holder.client = await makeClient();
-          return await fn(holder.client);
-        }
-      };
-
-      const caps = holder.client.getServerCapabilities();
-      const listed = await holder.client.listTools();
-      for (const t of listed.tools) {
-        tools.push({
-          name: `mcp__${name}__${t.name}`,
-          description: t.description ?? `MCP ${name} 工具 ${t.name}`,
-          schema: z.record(z.unknown()),
-          apiParameters: (t.inputSchema as object) ?? { type: "object", properties: {} },
-          capability: "network",
-          approval: "suggest",
-          handler: async (args: Record<string, unknown>) => unpack(await call((c) => c.callTool({ name: t.name, arguments: args }))),
-        });
-      }
-
-      let resourceCount = 0;
-      if (caps?.resources) {
-        const rl = await holder.client.listResources().catch(() => ({ resources: [] as Array<{ uri: string; name?: string }> }));
-        resourceCount = rl.resources.length;
-        tools.push({
-          name: `mcp__${name}__list_resources`,
-          description: `列出 MCP server「${name}」当前暴露的全部 resource(uri + 名称,实时查询)。`,
-          schema: z.object({}),
-          apiParameters: { type: "object", properties: {} },
-          capability: "network",
-          approval: "suggest",
-          handler: async () => {
-            const r = await call((c) => c.listResources());
-            const items = r.resources.map((x: { uri: string; name?: string }) => (x.name ? `${x.uri}(${x.name})` : x.uri));
-            return items.length ? items.join("\n") : "(server 未列出任何 resource)";
-          },
-        });
-        tools.push({
-          name: `mcp__${name}__read_resource`,
-          description: `读取 MCP server「${name}」的一个 resource(按 uri)。先用 mcp__${name}__list_resources 查可用 uri。`,
-          schema: z.object({ uri: z.string() }),
-          apiParameters: { type: "object", properties: { uri: { type: "string", description: "resource 的 uri" } }, required: ["uri"] },
-          capability: "network",
-          approval: "suggest",
-          handler: async (args: { uri: string }) => unpackResource(await call((c) => c.readResource({ uri: args.uri }))),
-        });
-      }
-
-      let promptCount = 0;
-      if (caps?.prompts) {
-        const pl = await holder.client.listPrompts().catch(() => ({ prompts: [] as Array<{ name: string; description?: string }> }));
-        promptCount = pl.prompts.length;
-        tools.push({
-          name: `mcp__${name}__list_prompts`,
-          description: `列出 MCP server「${name}」当前暴露的全部 prompt 模板(name + 说明,实时查询)。`,
-          schema: z.object({}),
-          apiParameters: { type: "object", properties: {} },
-          capability: "network",
-          approval: "suggest",
-          handler: async () => {
-            const r = await call((c) => c.listPrompts());
-            const items = r.prompts.map((x: { name: string; description?: string }) => (x.description ? `${x.name}(${x.description})` : x.name));
-            return items.length ? items.join("\n") : "(server 未列出任何 prompt)";
-          },
-        });
-        tools.push({
-          name: `mcp__${name}__get_prompt`,
-          description: `取 MCP server「${name}」的 prompt 模板(按 name,可带 arguments 字符串映射)。先用 mcp__${name}__list_prompts 查可用 name。`,
-          schema: z.object({ name: z.string(), arguments: z.record(z.string()).optional() }),
-          apiParameters: {
-            type: "object",
-            properties: { name: { type: "string" }, arguments: { type: "object", description: "模板参数(字符串映射)" } },
-            required: ["name"],
-          },
-          capability: "network",
-          approval: "suggest",
-          handler: async (args: { name: string; arguments?: Record<string, string> }) =>
-            unpackPrompt(await call((c) => c.getPrompt({ name: args.name, arguments: args.arguments ?? {} }))),
-        });
-      }
-
-      holders.push(holder);
-      servers.push({ name, tools: listed.tools.length, resources: resourceCount, prompts: promptCount, ok: true });
-    } catch (e) {
-      servers.push({ name, tools: 0, resources: 0, prompts: 0, ok: false, error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-
-  return {
-    tools,
-    servers,
-    close: async () => {
-      for (const h of holders) { try { await h.client.close(); } catch { /* 忽略 */ } }
-    },
-  };
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
