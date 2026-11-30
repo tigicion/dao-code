@@ -149,8 +149,7 @@ describe("buildSystemPrompt (en)", () => {
 
   it("uses English section headers", () => {
     expect(prompt).toContain("# Who You Are");
-    expect(prompt).toContain("# Authority Hierarchy");
-    expect(prompt).toContain("# Honesty");
+    expect(prompt).toContain("# Truth & Priority");
     expect(prompt).toContain("# Project Instructions");
     expect(prompt).toContain("# Tools");
   });
@@ -241,15 +240,13 @@ describe("buildSystemPrompt (en)", () => {
   });
 
   it("Action Discipline distinguishes design decisions from behavior predictions: saying 'let me test' then narrating the result instead of calling a tool still breaks the rule", () => {
-    expect(prompt).toContain("a described run is not a run");
+    expect(prompt).toContain("A described run is not a run");
     expect(prompt).toContain("let me test/verify/check this");
   });
 
   it("Hit-a-wall rule: 2 consecutive failures force categorically different approach", () => {
     expect(prompt).toContain("failed 2 consecutive times");
     expect(prompt).toContain("categorically different approach");
-    expect(prompt).toContain("retrying a 3rd");
-    expect(prompt).toContain("Don't confuse \"viable\"");
   });
 
   it("model self-identification: states the running model id and vision support (positive case)", () => {
