@@ -267,7 +267,7 @@ export const enTips: string[] = [
   "/resume lists past sessions and loads their context; /branch saves a branch, /rename names a session",
   "/diff shows uncommitted changes; /review has dao review them (gh PRs too); /security-review checks security",
   "Big tasks: /goal <goal> drives autonomously; when large enough it orchestrates subagents in research→synthesize→implement→verify phases",
-  "/batch splits a big change across parallel worktree subagents, each on its own branch",
+  "/batch splits a big change into tasks touching separate files and runs subagents in parallel",
   "/loop 5m <thing> runs periodically in-session; dao schedule runs it on local cron",
   "Shift+Tab toggles permission mode: default ↔ no approval",
   "/bypass skips approvals (careful); catastrophic commands (rm -rf ~, curl|sh…) still need confirmation",

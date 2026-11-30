@@ -267,7 +267,7 @@ export const zhTips: string[] = [
   "/resume 列出历史会话并载入其上下文;/branch 存分支,/rename 命名会话",
   "/diff 看未提交改动;/review 让 dao 审一遍(也能审 gh PR);/security-review 查安全",
   "大任务:/goal <目标> 自主连续推进(直接带目标开跑);任务够大时会自动按研究→综合→实现→验证分阶段编排子代理",
-  "/batch 把大改拆给多个 worktree 子代理并行做,各自一个分支",
+  "/batch 把大改拆成文件不重叠的子任务,并行派子代理做",
   "/loop 5m <要做的事> 会话内周期跑;dao schedule 用本地 cron 定时跑",
   "Shift+Tab 切换权限模式：默认 ↔ 免审批",
   "/bypass 免审批(慎用);灾难命令(rm -rf ~、curl|sh 等)仍需确认",
