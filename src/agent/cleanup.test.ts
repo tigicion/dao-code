@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { promises as fs, existsSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { promises as fs, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cleanup, maybeCleanup } from "./cleanup.js";
@@ -37,11 +36,6 @@ async function mk(rel: string, ageDays: number) {
   await fs.utimes(p, t, t);
 }
 
-const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, stdio: "ignore" });
-async function age(p: string, ageDays: number) {
-  const t = (NOW - ageDays * 86_400_000) / 1000;
-  await fs.utimes(p, t, t);
-}
 
 describe("cleanup", () => {
   it("删过期的 spill/subagents/sessions,保留近期", async () => {
