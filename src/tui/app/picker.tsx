@@ -25,7 +25,7 @@ export interface PickerOpts<T> {
   extraRows?: PickerItem<T>[]; // 接在条目后的附加行(如账户的"添加/删除")
   initial?: number; // 初始焦点
   window?: number | (() => number); // 可见行数,默认 10
-  digits?: boolean; // 1-9 直选,默认开
+  digits?: boolean; // 1-9 直选可见窗口第 N 行,默认开;开启时由 PickerList 给前 9 个可见行加编号,调用方的 label 不要自带编号
   more?: (dir: "above" | "below", n: number) => string; // 滚动提示文案
   /** 先于默认键位处理;返回 true 表示已处理。current = 焦点行。 */
   onKey?(ch: string, key: Key, current: PickerItem<T> | undefined, ctl: PickerCtl<T>): boolean;
@@ -130,6 +130,7 @@ export function PickerList<T>({ state, bg }: { state: PickerState<T>; bg: AppDep
   const accent = opts.accent ?? "jade";
   const more = opts.more ?? defaultMore;
   const { start, end, rows } = pickerWindow(state);
+  const numbered = opts.digits !== false; // 编号 = 选中该行的数字键(按可见窗口计)
   return (
     <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c(accent)} paddingX={1}>
       <Text color={c(accent)}>{opts.title}</Text>
@@ -143,7 +144,7 @@ export function PickerList<T>({ state, bg }: { state: PickerState<T>; bg: AppDep
             const focused = start + j === state.idx;
             return (
               <Text key={start + j} color={c(focused ? accent : "ink")}>
-                {focused ? "❯ " : "  "}{row.label}
+                {focused ? "❯ " : "  "}{numbered ? (j < 9 ? `${j + 1}. ` : "   ") : ""}{row.label}
               </Text>
             );
           })}

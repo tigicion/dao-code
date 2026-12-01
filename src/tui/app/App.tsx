@@ -754,7 +754,7 @@ export function App(deps: AppDeps) {
   );
   // 自定义网关拉取的模型列表选择器,null 表示取消。列表为空时调用方不会调它(走手动输入)。
   const askGatewayModel = (items: string[]) => picker.open(
-    items.map((m, i) => ({ label: `${i + 1}. ${m}`, value: m })),
+    items.map((m) => ({ label: m, value: m })),
     { title: t("ui.account.gatewayModelTitle"), window: modelRowsWindow },
   );
   // 内置账户粘贴密钥即可连接。自定义网关另需地址和模型。
@@ -914,7 +914,9 @@ export function App(deps: AppDeps) {
         onPick: ({ value: target }) => {
           const all = itemsRef.current;
           const users = all.filter((it): it is TranscriptItem => "kind" in it && it.kind === "user");
-          const nextUser = users[users.indexOf(target) + 1];
+          const at = users.indexOf(target);
+          if (at < 0) return false; // 打开期间 transcript 已重置:直接关闭,不跳转
+          const nextUser = users[at + 1];
           const endAt = nextUser ? all.indexOf(nextUser) : all.length;
           setReviewMode(all.slice(all.indexOf(target), endAt).filter((it): it is TranscriptItem => "kind" in it));
           return false;

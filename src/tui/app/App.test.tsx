@@ -598,7 +598,7 @@ describe("App", () => {
     await vi.waitFor(() => expect(ui.lastFrame()).toContain("删除哪个账户"));
     ui.stdin.write("\x1b");
     await vi.waitFor(() => expect(ui.lastFrame()).toContain("➕ 添加新账户"));
-    expect(ui.lastFrame()).toContain("❯ ● aaa");
+    expect(ui.lastFrame()).toContain("❯ 1. ● aaa");
     expect(removeAccount).not.toHaveBeenCalled();
   });
 

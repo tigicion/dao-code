@@ -35,10 +35,10 @@ async function mount(items: PickerItem<string>[], opts: Partial<PickerOpts<strin
 describe("usePicker / PickerList", () => {
   it("↑↓ 在首尾钳制,⏎ resolve 当前项", async () => {
     const { onDone, press } = await mount(mk(3));
-    await press(UP, "❯ item-1"); // 首项再 ↑ 不越界
-    await press(DOWN, "❯ item-2");
-    await press(DOWN, "❯ item-3");
-    await press(DOWN, "❯ item-3"); // 末项再 ↓ 不越界
+    await press(UP, "❯ 1. item-1"); // 首项再 ↑ 不越界
+    await press(DOWN, "❯ 2. item-2");
+    await press(DOWN, "❯ 3. item-3");
+    await press(DOWN, "❯ 3. item-3"); // 末项再 ↓ 不越界
     await press("\r");
     await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("v3"));
   });
@@ -75,11 +75,29 @@ describe("usePicker / PickerList", () => {
     expect(f).not.toContain("item-11");
     expect(f).toContain(t("ui.resume.moreBelow", 5)); // 下方还有 5 项
     for (let i = 0; i < 14; i++) await press(DOWN);
-    await vi.waitFor(() => expect(ui.lastFrame()).toContain("❯ item-15"));
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("❯    item-15")); // 第 10 个可见行没有对应数字键,不编号
     f = ui.lastFrame()!;
     expect(f).toContain(t("ui.resume.more", 5)); // 上方 5 项滚出窗口
     expect(f).toContain("item-6");
     expect(f).not.toMatch(/item-5\b/);
+  });
+
+  it("编号由列表按可见窗口渲染,屏幕上的编号就是选中该行的数字键", async () => {
+    const { ui, onDone, press } = await mount(mk(15));
+    for (let i = 0; i < 12; i++) await press(DOWN);
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("item-13"));
+    const m = ui.lastFrame()!.match(/(\d)\. item-(\d+)/); // 首个带编号的可见行
+    expect(m).not.toBeNull();
+    const [, shown, n] = m!;
+    expect(shown).toBe("1"); // 滚动后窗口首行仍编号 1
+    await press(shown!);
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith(`v${n}`));
+  });
+
+  it("digits:false 时不渲染编号", async () => {
+    const { ui } = await mount(mk(2), { digits: false });
+    expect(ui.lastFrame()).toContain("❯ item-1");
+    expect(ui.lastFrame()).not.toContain("1. item-1");
   });
 
   it("extraRows 接在条目后面可选;onPick 返回 true 时不关闭", async () => {
