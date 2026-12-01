@@ -204,4 +204,27 @@
 
 ## 结果
 
-(执行时填写)
+**阶段 1(跑分专用门槛)**:删掉 headless 首步 TodoWrite 硬拦截(f56777e,附带清理 executeBatch 失效的 runnable 过滤 100df48);删掉写后未运行拦截、数据库自动备份、`python -c` 提醒与 dpkg 自动恢复(c4a5c87)。
+
+**阶段 2(旁路模块)**:删 repomap 与 tree-sitter 依赖(42e913d);删 Laminar 观测旁路 `--obs`,连带不再自动加载工作区 `.env`(d62c13e);删启动时工具链探测与补投递队列(c0d08bd);环境段去掉日期,固定前缀不含日期(4b29ce9)。
+
+**阶段 3(拆 index.ts)**:参数解析与操作员子命令移到 `src/cli/args.ts`、`subcommands.ts`(85e0f6a);斜杠命令合并为 `src/commands/slash.ts` 单一命令表,/help 由命令表生成(887bf82);index.ts 变成组合根,装配 `runtime.ts`、`headless.ts`、`interactive.ts` 分文件,删除非 TTY readline REPL(dab8848)。
+
+**阶段 4(拆 App.tsx)**:七个选择器合并为通用 `usePicker`(3cef487);选择器编号按可见窗口渲染,与数字键一致(ed0cd72);App.tsx 拆出行渲染、状态栏、选项构造与输入编辑(f005cf4)。
+
+**阶段 5(会话持久化降级)**:续写只依赖 state.json,删逐工具预写日志与 `/recovery`(45253fe);结果未知或已中断的后台运行不再挡自动唤醒(68cc617);后台任务与常驻服务改用 background.json + owner.lock,移除 SQLite(93656fd);会话锁与停止后台任务的边界修复(13eabbd)。
+
+**整支终审修复**:SIGINT/SIGTERM 先同步落 paused 再退出(新增 `src/cli/interrupt.ts`);`dao > log` 等待 stdin 时给 stderr 提示;删 /theme /loop 不可达桩、`looksFailed` 去导出;删除已无法运行的 `scripts/verify-recovery-entrypoints.mjs`;DAO.md / README / docs/harness 对齐新结构;CHANGELOG [Unreleased] 补全。
+
+**数字**
+
+| 项 | 基线 | 结束 |
+|---|---|---|
+| src 非测试代码行数 | 19330 | 17923(-1407) |
+| vitest 文件 / 用例 | 148 / 1404 | 142 / 1278 |
+
+用例减少来自删除机制的专属测试(TodoWrite 拦截、repomap、obs、环境探测、SQLite/预写日志、/recovery 等)。
+
+**移除依赖**:`better-sqlite3`、`@types/better-sqlite3`、`web-tree-sitter`、`tree-sitter-wasms`、`@lmnr-ai/lmnr`。
+
+**冒烟**:控制方在 93656fd 做 pty 冒烟通过:`/help`、`/status`、一次真实回合、退出时的续写提示、交互式 `dao -c <id>`;Task 12 端到端:`http.server` 常驻服务在续写后可按原 id 停止,通过。终审修复后 `npm run typecheck && npm test`(142 文件 / 1278 用例)与 `npm run build` 全绿;`dao --obs` 退出码 2。
