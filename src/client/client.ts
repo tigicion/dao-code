@@ -113,7 +113,7 @@ export async function* streamChat(
   // 重试档同步上调到 256000,保持重试档相对基线的翻倍余量不塌缩)、可用 DAO_MAX_OUTPUT_TOKENS
   // 覆盖;调用方也可用 opts.maxTokens 单次覆盖(如权限分类器这类只需要几个字的场景,虽然不设
   // 也无妨——上限只是天花板,不影响实际生成量)。
-  const maxTokens = outputLimitFor(opts.model, opts.maxTokens ?? (Number(process.env.DAO_MAX_OUTPUT_TOKENS) || 128000), opts.baseUrl);
+  const maxTokens = outputLimitFor(opts.model, opts.maxTokens ?? (Number(process.env.DAO_MAX_OUTPUT_TOKENS) || 128000));
   // OpenAI 的推理层模型(o1 系列、gpt-5 等)把 max_tokens 参数换成了 max_completion_tokens,
   // 传旧字段名会直接 400;其余(DeepSeek/火山方舟/千帆等 OpenAI-legacy 兼容网关)仍用 max_tokens。
   const maxTokensField = /^(gpt-[56]|o1|o3|o4)/i.test(opts.model) ? "max_completion_tokens" : "max_tokens";

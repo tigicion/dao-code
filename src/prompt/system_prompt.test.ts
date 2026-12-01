@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./system_prompt.js";
+import { rememberKnownModels } from "../config/profiles.js";
+
+// 视觉能力来自线上目录;测试里注入两个已知支持图片的模型。
+rememberKnownModels({
+  "kimi-k3": { id: "kimi-k3", vision: true },
+  "glm-5.3-flash": { id: "glm-5.3-flash", vision: true },
+});
 
 describe("buildSystemPrompt (zh)", () => {
   const prompt = buildSystemPrompt({

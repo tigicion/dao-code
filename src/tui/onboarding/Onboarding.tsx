@@ -20,7 +20,7 @@ export interface OnboardingDeps {
   detectedLang: Lang;
   prepareAccount: (c: { baseUrl: string; key: string; provider: Provider }) => Promise<{ ok: true; model: string } | Exclude<ValidateResult, { ok: true }>>;
   fetchModels: (c: { baseUrl: string; key: string; provider: Provider }) => Promise<string[]>;
-  validate: (c: { baseUrl: string; key: string; provider: Provider; model?: string }) => Promise<ValidateResult>;
+  validate: (c: { baseUrl: string; key: string; provider: Provider; model: string }) => Promise<ValidateResult>;
   persist: (provider: Provider, meta: { baseUrl: string; model: string }, key: string) => Promise<{ resolved: ResolvedCredential }>;
   writeLang: (lang: Lang) => Promise<void>;
   trustCurrent: () => Promise<void>;

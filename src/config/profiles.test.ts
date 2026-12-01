@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { migrateConfig, resolveActive, DEFAULTS, MODELS_BY_PROVIDER, supportsVision, contextWindowFor, outputLimitFor } from "./profiles.js";
+import { afterEach, describe, it, expect } from "vitest";
+import { migrateConfig, DEFAULTS, supportsVision, contextWindowFor, outputLimitFor, isOfficialEndpoint, isPlanEndpoint, officialProviderOf, rememberReportedModels, forgetReportedModels, rememberKnownModels } from "./profiles.js";
 
 describe("migrateConfig", () => {
   it("wraps a legacy { apiKey } config into a default deepseek profile", () => {
@@ -44,30 +44,73 @@ describe("migrateConfig", () => {
   });
 });
 
-describe("resolveActive", () => {
-  const cfg = {
-    version: 2 as const,
-    activeProfile: "personal",
-    profiles: {
-      personal: { provider: "deepseek" as const, baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro", key: "sk-personal" },
-      work: { provider: "deepseek" as const, baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro", key: "sk-work" },
-    },
-  };
-
-  it("uses the active profile's credential and reports its source", () => {
-    const r = resolveActive(cfg);
-    expect(r).toEqual({
-      key: "sk-personal",
-      provider: "deepseek",
-      baseUrl: "https://api.deepseek.com",
-      model: "deepseek-v4-pro",
-      source: "profile:personal",
+describe("migrateConfig · 已下线 provider", () => {
+  it("丢弃 anthropic 等不再支持的档案,保留其余", () => {
+    const cfg = migrateConfig({
+      version: 2,
+      activeProfile: "claude",
+      profiles: {
+        claude: { provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", key: "k" },
+        ds: { provider: "deepseek", baseUrl: DEFAULTS.deepseek.baseUrl, model: "deepseek-v4-pro", key: "k" },
+      },
     });
+    expect(Object.keys(cfg.profiles)).toEqual(["ds"]);
+  });
+});
+
+describe("isOfficialEndpoint", () => {
+  it("尾斜杠不影响判断,自定义网关返回 false", () => {
+    expect(isOfficialEndpoint("deepseek", "https://api.deepseek.com/")).toBe(true);
+    expect(isOfficialEndpoint("deepseek", "https://api.deepseek.com//")).toBe(true);
+    expect(isOfficialEndpoint("zhipu", DEFAULTS.zhipu.baseUrl)).toBe(true);
+    expect(isOfficialEndpoint("deepseek", "https://gw.example.com/v1")).toBe(false);
+    expect(isOfficialEndpoint("deepseek", DEFAULTS.zhipu.baseUrl)).toBe(false);
+  });
+  it("officialProviderOf 按端点反查", () => {
+    expect(officialProviderOf(DEFAULTS.qianfan.baseUrl + "/")).toBe("qianfan");
+    expect(officialProviderOf("https://gw.example.com/v1")).toBeUndefined();
+  });
+});
+
+describe("模型属性:账户目录 > models.dev 索引 > 默认值", () => {
+  afterEach(() => { forgetReportedModels(); rememberKnownModels({}); });
+
+  it("两个来源都没有:窗口 1M、不支持图片、不限制输出", () => {
+    expect(contextWindowFor("unknown-model")).toBe(1_000_000);
+    expect(supportsVision("unknown-model")).toBe(false);
+    expect(outputLimitFor("unknown-model", 256_000)).toBe(256_000);
   });
 
-  it("returns null when the active profile has no key", () => {
-    const empty = { version: 2 as const, activeProfile: "default", profiles: {} };
-    expect(resolveActive(empty)).toBeNull();
+  it("models.dev 索引兜底,模型名忽略大小写", () => {
+    rememberKnownModels({ "glm-5.1": { id: "glm-5.1", contextWindow: 200_000, maxOutputTokens: 131_072, vision: false } });
+    expect(contextWindowFor("GLM-5.1")).toBe(200_000);
+    expect(outputLimitFor("glm-5.1", 256_000)).toBe(131_072);
+    expect(outputLimitFor("glm-5.1", 64_000)).toBe(64_000);
+  });
+
+  it("账户目录覆盖索引;没给的字段沿用索引;切账户后清空", () => {
+    rememberKnownModels({ "deepseek-v4-pro": { id: "deepseek-v4-pro", contextWindow: 1_000_000, maxOutputTokens: 384_000, vision: false } });
+    rememberReportedModels([
+      { id: "deepseek-v4-pro", contextWindow: 1_048_576 },
+      { id: "doubao-seed-2-1-pro-260628", contextWindow: 262_144, vision: true },
+    ]);
+    expect(contextWindowFor("deepseek-v4-pro")).toBe(1_048_576);
+    expect(outputLimitFor("deepseek-v4-pro", 1_000_000)).toBe(384_000);
+    expect(contextWindowFor("Doubao-Seed-2-1-Pro-260628")).toBe(262_144);
+    expect(supportsVision("doubao-seed-2-1-pro-260628")).toBe(true);
+    forgetReportedModels();
+    expect(contextWindowFor("doubao-seed-2-1-pro-260628")).toBe(1_000_000);
+    expect(contextWindowFor("deepseek-v4-pro")).toBe(1_000_000);
+  });
+});
+
+describe("isPlanEndpoint", () => {
+  it("只有三家编码套餐的官方端点算套餐", () => {
+    expect(isPlanEndpoint("volcengine", DEFAULTS.volcengine.baseUrl + "/")).toBe(true);
+    expect(isPlanEndpoint("qianfan", DEFAULTS.qianfan.baseUrl)).toBe(true);
+    expect(isPlanEndpoint("zhipu", DEFAULTS.zhipu.baseUrl)).toBe(true);
+    expect(isPlanEndpoint("deepseek", DEFAULTS.deepseek.baseUrl)).toBe(false);
+    expect(isPlanEndpoint("volcengine", "https://ark.cn-beijing.volces.com/api/v3")).toBe(false);
   });
 });
 
@@ -95,116 +138,5 @@ describe("DEFAULTS.zhipu", () => {
       baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
       model: "glm-5.3",
     });
-  });
-});
-
-describe("MODELS_BY_PROVIDER", () => {
-  it("各渠道默认模型均可选,模型 ID 唯一且窗口有效", () => {
-    for (const [provider, models] of Object.entries(MODELS_BY_PROVIDER)) {
-      expect(models.some(m => m.id === DEFAULTS[provider as keyof typeof DEFAULTS].model)).toBe(true);
-      expect(new Set(models.map(m => m.id)).size).toBe(models.length);
-      expect(models.every(m => Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0)).toBe(true);
-    }
-  });
-  it("OpenAI 当前三档模型都有明确的窗口和视觉能力", () => {
-    for (const id of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]) {
-      expect(contextWindowFor(id)).toBe(1_050_000);
-      expect(supportsVision(id)).toBe(true);
-    }
-    expect(contextWindowFor("ark-code-latest")).toBe(256_000);
-    expect(supportsVision("DOUBAO-SEED-2.1-PRO")).toBe(true);
-    expect(supportsVision("doubao-seed-2.0-mini")).toBe(true);
-    expect(contextWindowFor("ernie-5.1", "qianfan")).toBe(128_000);
-    expect(outputLimitFor("ernie-5.1", 128000)).toBe(65536);
-    expect(outputLimitFor("ark-code-latest", 128000)).toBe(32000);
-    expect(outputLimitFor("unknown-model", 256000)).toBe(256000);
-  });
-
-  it("qianfan 保留官方列出的版本号与 GLM,并兼容既有账户模型", () => {
-    expect(MODELS_BY_PROVIDER.qianfan.map(m => m.id)).toEqual([
-      "deepseek-v4-pro", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash",
-      "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.3", "glm-5.3-flash",
-      "glm-5.2", "glm-5.1", "kimi-k2.6", "ernie-5.1",
-    ]);
-  });
-  it("deepseek 只有 pro/flash 两档", () => {
-    expect(MODELS_BY_PROVIDER.deepseek.map(m => m.id)).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
-  });
-  it("volcengine coding plan 额外支持 doubao/glm/kimi 系列(与 pro/flash 并列,2026-10-22 文档同步)", () => {
-    expect(MODELS_BY_PROVIDER.volcengine.map(m => m.id)).toEqual([
-      "deepseek-v4-pro",
-      "deepseek-v4-flash",
-      "deepseek-v4.1-flash",
-      "deepseek-v4.1-flash-economy",
-      "doubao-seed-2.1-pro",
-      "doubao-seed-2.1-lite",
-      "doubao-seed-2.0-mini",
-      "doubao-seed-evolving",
-      "glm-5.3",
-      "glm-5.3-flash",
-      "kimi-k2.8-preview",
-      "kimi-k3",
-      "ark-code-latest",
-    ]);
-  });
-  it("zhipu coding plan 两档:glm-5.3 + glm-5.3-flash", () => {
-    expect(MODELS_BY_PROVIDER.zhipu.map(m => m.id)).toEqual(["glm-5.3", "glm-5.3-flash"]);
-  });
-});
-
-describe("supportsVision", () => {
-  it("deepseek-v4.1 系与 kimi-k2.8/k3 支持视觉", () => {
-    expect(supportsVision("deepseek-v4.1-flash")).toBe(true);
-    expect(supportsVision("deepseek-v4.1-flash-economy")).toBe(true);
-    expect(supportsVision("kimi-k2.8-preview")).toBe(true);
-    expect(supportsVision("kimi-k3")).toBe(true);
-  });
-  it("glm-5.3-flash(多模态)支持视觉", () => {
-    expect(supportsVision("glm-5.3-flash")).toBe(true);
-  });
-  it("deepseek-v4-pro 等非视觉模型返回 false", () => {
-    expect(supportsVision("deepseek-v4-pro")).toBe(false);
-    expect(supportsVision("glm-5.2")).toBe(false);
-    expect(supportsVision("glm-5.3")).toBe(false);
-    expect(supportsVision("unknown-model")).toBe(false);
-  });
-});
-
-describe("contextWindowFor", () => {
-  it("旧网关 glm-5.2 保持 200K,官方渠道使用公布窗口", () => {
-    expect(contextWindowFor("glm-5.2")).toBe(200_000);
-    expect(contextWindowFor("GLM-5.2")).toBe(200_000);
-    expect(contextWindowFor("glm-5.2", "zhipu", DEFAULTS.zhipu.baseUrl)).toBe(200_000);
-    expect(contextWindowFor("glm-5.2", "qianfan", DEFAULTS.qianfan.baseUrl)).toBe(1_000_000);
-    expect(contextWindowFor("GLM-5.3-Flash")).toBe(1_000_000);
-    expect(contextWindowFor("glm-5.3-flash")).toBe(1_000_000);
-    expect(contextWindowFor("glm-5.3")).toBe(1_000_000);
-    expect(contextWindowFor("glm-5.2", "volcengine", DEFAULTS.volcengine.baseUrl)).toBe(200_000);
-    expect(contextWindowFor("glm-5.1", "qianfan", DEFAULTS.qianfan.baseUrl)).toBe(198_000);
-  });
-  it("doubao-seed-2.0-mini 为 256K(官方文档),忽略大小写", () => {
-    expect(contextWindowFor("doubao-seed-2.0-mini")).toBe(256_000);
-    expect(contextWindowFor("Doubao-Seed-2.0-Mini", "volcengine", DEFAULTS.volcengine.baseUrl)).toBe(256_000);
-    expect(contextWindowFor("doubao-seed-2.1-pro")).toBe(1_024_000);
-  });
-  it("GLM 系列按渠道区分:zhipu 官方 coding plan 按官方文档一律 1M", () => {
-    expect(contextWindowFor("glm-5.3", "zhipu", DEFAULTS.zhipu.baseUrl)).toBe(1_000_000);
-    expect(contextWindowFor("glm-5.3-flash", "zhipu", DEFAULTS.zhipu.baseUrl)).toBe(1_000_000);
-    expect(contextWindowFor("GLM-5.3-Flash", "zhipu", DEFAULTS.zhipu.baseUrl)).toBe(1_000_000);
-  });
-  it("自定义网关同样仅 glm-5.2 为 200K,GLM-5.3-joybuilder 为 1M", () => {
-    expect(contextWindowFor("glm-5.3", "deepseek", "http://llm-gw.jd.local/v1")).toBe(1_000_000);
-    expect(contextWindowFor("GLM-5.3-joybuilder", "deepseek", "http://llm-gw.jd.local/v1")).toBe(1_000_000);
-    expect(contextWindowFor("glm-5.3-flash", "deepseek", "https://gw.example.com/v1")).toBe(1_000_000);
-    expect(contextWindowFor("glm-5.2", "deepseek", "https://gw.example.com/v1")).toBe(200_000);
-  });
-  it("deepseek 官方 baseUrl 不触发网关保守值(GLM 系列按 1M)", () => {
-    expect(contextWindowFor("glm-5.3", "deepseek", DEFAULTS.deepseek.baseUrl)).toBe(1_000_000);
-  });
-  it("其他模型默认 1M", () => {
-    expect(contextWindowFor("deepseek-v4-pro")).toBe(1_000_000);
-    expect(contextWindowFor("deepseek-v4-flash")).toBe(1_000_000);
-    expect(contextWindowFor("kimi-k2.6")).toBe(256_000);
-    expect(contextWindowFor("unknown-model")).toBe(1_000_000);
   });
 });

@@ -1,4 +1,4 @@
-import { resolveActive, type Profile, type ProfilesConfig, type ResolvedCredential } from "./profiles.js";
+import { type Profile, type ProfilesConfig, type ResolvedCredential } from "./profiles.js";
 import { addProfile } from "./profiles_store.js";
 
 // 钥匙串端口:注入式抽象,单测用内存假实现,运行时用 macOS/libsecret 适配器(见 keychain.ts)。

@@ -14,12 +14,14 @@ import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { loadProfiles, saveProfiles, setActive, removeProfile, nextAccountName } from "./config/profiles_store.js";
-import { DEFAULTS, MODELS_BY_PROVIDER, contextWindowFor, outputLimitFor, type Provider, type ResolvedCredential } from "./config/profiles.js";
+import { DEFAULTS, contextWindowFor, outputLimitFor, isOfficialEndpoint, isProvider, rememberReportedModels, forgetReportedModels, rememberKnownModels, type Provider, type ResolvedCredential } from "./config/profiles.js";
+import { createModelsDevSource } from "./config/models_dev.js";
+import { MODELS_DEV_SEED } from "./data/models_dev_seed.js";
 import { resolveExtractModel } from "./tools/fetch_extract.js";
 import { getAgentModel, defaultAuxiliaryModel } from "./config/model_selection.js";
 import { resolveCredential, persistKey } from "./config/credential.js";
-import { validateCredential, fetchModels } from "./config/validate_key.js";
-import { discoverModels, prepareAccount, type AccountModels } from "./config/account_models.js";
+import { probeModel } from "./config/validate_key.js";
+import { discoverModels, prepareAccount, fetchModelIds, type AccountModels } from "./config/model_catalog.js";
 import { runtimeKeychain, noopKeychain, keychainAvailable, keychainDelete } from "./config/keychain.js";
 import { migrateLegacyDir } from "./config/migrate_dirs.js";
 import { streamChat as streamChatRaw, isContextLengthError, isRateLimitError } from "./client/client.js";
@@ -269,7 +271,7 @@ async function main() {
   const cliApiKey = apiKeyIdx >= 0 ? rawArgs[apiKeyIdx + 1] : undefined;
   const providerIdx = rawArgs.indexOf("--provider");
   const cliProviderRaw = providerIdx >= 0 ? rawArgs[providerIdx + 1] : undefined;
-  const cliProvider = (cliProviderRaw === "deepseek" || cliProviderRaw === "volcengine" || cliProviderRaw === "qianfan" || cliProviderRaw === "zhipu" || cliProviderRaw === "anthropic" || cliProviderRaw === "openai") ? cliProviderRaw : undefined;
+  const cliProvider = isProvider(cliProviderRaw) ? cliProviderRaw : undefined;
   const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--obs", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
   // 同时把每个 flag 后面的参数值也加进 flags(避免被拼成 prompt)
   if (cliApiKey) flags.add(cliApiKey);
@@ -407,8 +409,8 @@ async function main() {
         welcome,                       // 与 runInkApp 同一束
         detectedLang: getLang(),       // setLang(resolveLang(...)) 已在前(B 接线)
         prepareAccount,
-        fetchModels: (c) => fetchModels(c.baseUrl, c.key),
-        validate: (c) => validateCredential(c),
+        fetchModels: (c) => fetchModelIds(c),
+        validate: (c) => probeModel(c),
         persist: async (provider, meta, key) => ({ resolved: await storeAccount(key, provider, meta.baseUrl, meta.model) }),
         writeLang: (lang) => writeUserLang(lang),
         trustCurrent: () => addTrusted(workspaceRoot),
@@ -472,21 +474,27 @@ async function main() {
   let accountGeneration = 0;
   let catalogRequest = 0;
   let lastCatalog: AccountModels | null | undefined;
+  // models.dev:套餐清单 + 全局模型属性。内置发版快照兜底,磁盘缓存 ~/.dao/cache,过期才重新下载。
+  const modelsDev = createModelsDevSource({ cacheFile: path.join(os.homedir(), ".dao", "cache", "models-dev.json"), seed: MODELS_DEV_SEED });
+  // 模型属性变了(载入新索引/新目录)后,当前模型的窗口随之校正;手动覆盖时不动。
+  const syncContextWindow = () => {
+    if (contextWindowManuallySet) return;
+    CONTEXT_WINDOW = contextWindowFor(session.model);
+    process.env.DAO_CONTEXT_WINDOW = String(CONTEXT_WINDOW);
+  };
   const listAccountModels = async (): Promise<AccountModels | null> => {
     const generation = accountGeneration;
     const request = ++catalogRequest;
     if (!cfg.apiKey) return null;
-    const result = await discoverModels({ provider: cfg.provider, baseUrl: cfg.baseUrl, key: cfg.apiKey });
+    const result = await discoverModels({ provider: cfg.provider, baseUrl: cfg.baseUrl, key: cfg.apiKey }, { modelsDev: modelsDev.get });
     if (generation !== accountGeneration || request !== catalogRequest) return null;
-    lastCatalog = "models" in result ? result : null;
-    return lastCatalog;
+    if (!("models" in result)) return (lastCatalog = null);
+    rememberReportedModels(result.models);
+    syncContextWindow();
+    return (lastCatalog = { source: result.source, models: result.models.map((m) => m.id) });
   };
-  // /model 本地备选:当前模型 + 内置 provider 的 MODELS_BY_PROVIDER(自定义网关只列当前模型);目录由 listAccountModels 异步补充。
-  const listModels = () => {
-    if (!cfg.apiKey) return [];
-    const local = cfg.baseUrl === DEFAULTS[cfg.provider].baseUrl ? MODELS_BY_PROVIDER[cfg.provider].map((m) => m.id) : [];
-    return [...new Set([session.model, ...local])].map((model) => ({ model, active: model === session.model }));
-  };
+  // /model 本地备选:目录拿不到时只列当前模型(不再有写死的模型表)。
+  const listModels = () => (cfg.apiKey ? [{ model: session.model, active: true }] : []);
   // 账户/模型变更串行执行,避免并发的切换、删除、添加交错写 config。
   let changes: Promise<unknown> = Promise.resolve();
   const changeAccount = <T,>(operation: () => Promise<T>): Promise<T> => {
@@ -497,15 +505,13 @@ async function main() {
   const applyModel = (model: string) => {
     cfg.model = model;
     session.setModel(model);
-    if (!contextWindowManuallySet) {
-      CONTEXT_WINDOW = contextWindowFor(model, cfg.provider, cfg.baseUrl);
-      process.env.DAO_CONTEXT_WINDOW = String(CONTEXT_WINDOW);
-    }
+    syncContextWindow();
   };
   // 切到某个凭证(null = 无可用账户):清空目录缓存并让进行中的目录请求作废。
   const activate = (credential: ResolvedCredential | null) => {
     accountGeneration++;
     lastCatalog = undefined;
+    forgetReportedModels();
     cfg.apiKey = credential?.key ?? "";
     keySource = credential?.source ?? "";
     if (credential) {
@@ -544,7 +550,7 @@ async function main() {
     const targetName = name?.trim() || nextAccountName(profilesCfg, provider, baseUrl);
     if (profilesCfg.profiles[targetName]) return { ok: false, reason: `账户已存在：${targetName}` };
     const account = { provider, baseUrl, key };
-    const selected = model ? { ...(await validateCredential({ ...account, model })), model } : await prepareAccount(account);
+    const selected = model ? { ...(await probeModel({ ...account, model })), model } : await prepareAccount(account);
     if (!selected.ok) return { ok: false, reason: selected.reason };
     activate(await storeAccount(key, provider, baseUrl, selected.model, targetName));
     return { ok: true, name: targetName };
@@ -567,13 +573,12 @@ async function main() {
     }
     if (new RegExp("\\s|\\p{Cc}", "u").test(arg)) return { handled: true, output: "用法：/model <模型 ID>" };
     const catalog = lastCatalog === undefined ? await listAccountModels() : lastCatalog;
-    lastCatalog = undefined;
-    const isPreset = cfg.baseUrl === DEFAULTS[cfg.provider].baseUrl;
+    const isPreset = isOfficialEndpoint(cfg.provider, cfg.baseUrl);
     const listedByAccount = catalog?.source === "account" && catalog.models.includes(arg);
     const localFallback = !catalog && listModels().some((entry) => entry.model === arg);
     // 内置 provider 且账户目录已列出的模型直接切;其余(自定义网关、套餐目录、未列出)先做模型级校验。
     if (!localFallback && !(isPreset && listedByAccount)) {
-      const checked = await validateCredential({ provider: cfg.provider, baseUrl: cfg.baseUrl, key: cfg.apiKey, model: arg });
+      const checked = await probeModel({ baseUrl: cfg.baseUrl, key: cfg.apiKey, model: arg });
       if (!checked.ok) {
         const reason = checked.reason === "invalid" ? "当前账户无权使用该模型，或密钥已失效" : accountReasonText(checked.reason);
         return { handled: true, output: `模型 ${arg} 未能通过校验（${reason}），当前仍为 ${session.model}。` };
@@ -842,8 +847,6 @@ async function main() {
   // 技能加载审计:同样占位,store 就绪后赋值。skillRound = 每条用户消息一轮(关联 loaded)。
   let skillSink: SkillAuditSink = { loaded() {} };
   let skillRound = 0;
-  // P3-17 预算提醒阈值(￥,可选):DAO_MAX_BUDGET 设了则超阈值提醒一次(默认不停);DAO_MAX_BUDGET_HARD=1 才硬停。
-  { const b = Number(process.env.DAO_MAX_BUDGET); if (Number.isFinite(b) && b > 0) session.budgetCNY = b; }
   // P0-1 前缀缓存埋点:命中率骤降(多半是压缩/注入改写了前缀)时,--verbose 下打到 stderr。
   // 前缀缓存命中比未命中省约 98%,这条日志让"压缩前后 cache 不塌"可验证。
   if (verbose) {
@@ -1017,7 +1020,12 @@ async function main() {
   // /model 切换时:若用户未手动覆盖(env 未设),自动联动到新模型的默认值;手动覆盖后锁死,不随切换改变。
   const contextWindowManualOverride = Number.isFinite(Number(process.env.DAO_CONTEXT_WINDOW));
   let contextWindowManuallySet = contextWindowManualOverride;
-  let CONTEXT_WINDOW = Number(process.env.DAO_CONTEXT_WINDOW) || contextWindowFor(cfg.model, cfg.provider, cfg.baseUrl);
+  let CONTEXT_WINDOW = Number(process.env.DAO_CONTEXT_WINDOW) || contextWindowFor(cfg.model);
+  // 启动时后台载入模型属性:先 models.dev 全局索引(磁盘缓存,过期才下载),再当前账户目录。失败不影响启动。
+  void modelsDev.get().then((snap) => {
+    if (snap) { rememberKnownModels(snap.models); syncContextWindow(); }
+    if (cfg.apiKey) return listAccountModels();
+  }).catch(() => {});
   // Q1 当前上下文 token:优先用主模型上次真实 prompt_tokens(准,尤其中文)。
   // 无真实值时返回 0——启动与 /clear 后 StatusBar 应显示 0% 而非按系统提示估算的非零值
   // (系统提示是常驻开销,不是"对话已用上下文";真实用量要到首次 API 调用后才有)。
@@ -1091,7 +1099,7 @@ async function main() {
   const contextEstimate = () => session.lastPromptTokens === undefined
     ? estimateTokens(session.messages)
     : session.lastPromptTokens + estimateTokens(session.messages.slice(session.lastSentLength));
-  const needsCompact = () => contextEstimate() >= compactThreshold(CONTEXT_WINDOW, outputLimitFor(session.model, Infinity, cfg.baseUrl));
+  const needsCompact = () => contextEstimate() >= compactThreshold(CONTEXT_WINDOW, outputLimitFor(session.model, Infinity));
   const compactSession = async (reason: CompactReason): Promise<{ before: number; after: number; note?: string }> => {
     const before = estimateTokens(session.messages);
     const r = await compactor.compact(session.messages, reason);
@@ -1340,7 +1348,7 @@ async function main() {
           if(name === "recovery") return {handled:true,output:await recoveryCommand(line)};
           if (name === "clear") {
             scheduler.reset();
-            const result = dispatchCommand(line, session, cfg.provider);
+            const result = dispatchCommand(line, session);
             taskTitle = undefined; // 只清自动摘录,保留 /rename 的手动标题。
             persist();
             return result;
@@ -1794,7 +1802,7 @@ async function main() {
             if (sk) return { handled: true, prompt: userSkillPrompt(sk, line.trim().slice(1).split(/\s+/).slice(1).join(" ")) };
           }
           if (name === "model") return modelCommand(line);
-          return dispatchCommand(line, session, cfg.provider);
+          return dispatchCommand(line, session);
         },
         compact: manualCompact,
         getStatus: () => ({
@@ -1804,7 +1812,6 @@ async function main() {
           promptTokens: session.usage.promptTokens,
           completionTokens: session.usage.completionTokens,
           cacheHitRatio: session.cacheHitRatio(),
-          costCNY: session.costCNY(),
           yolo,
           longTask,
           branch: readGitBranch(),
@@ -1843,7 +1850,7 @@ async function main() {
         switchAccount: switchAccountAndWait,
         removeAccount,
         addAccount,
-        fetchGatewayModels: (baseUrl, key) => fetchModels(baseUrl, key),
+        fetchGatewayModels: (baseUrl, key) => fetchModelIds({ provider: "deepseek", baseUrl, key }),
         listAccountModels,
         listSkills,
         setSkillEnabled,
@@ -1918,7 +1925,7 @@ async function main() {
       });
       activeScheduler = scheduler;
       scheduler.recover();
-      await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: async () => { const { before, after } = await manualCompact(); write(after < before ? `\n[已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok]\n` : "\n[对话较短,无需压缩]\n"); }, getProvider: () => cfg.provider,
+      await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: async () => { const { before, after } = await manualCompact(); write(after < before ? `\n[已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok]\n` : "\n[对话较短,无需压缩]\n"); },
         command: async(line)=>{
           if(/^\/quit\s+--keep-background\s*$/.test(line)){keepBackgroundOnExit=true;return {handled:true,exit:true};}
           if (/^\/model(?:\s|$)/.test(line.trim())) return modelCommand(line);

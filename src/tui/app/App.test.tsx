@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { App } from "./App.js";
+import { rememberKnownModels } from "../../config/profiles.js";
 import type { AppDeps } from "./types.js";
 import type { ChoiceMeta } from "../../tools/types.js";
 
@@ -1517,6 +1518,7 @@ describe("App", () => {
   });
 
   it("粘贴/拖入一个真实存在的图片文件路径 → 自动识别成图片附件,不是纯文本路径字符串", async () => {
+    rememberKnownModels({ "glm-5.3-flash": { id: "glm-5.3-flash", vision: true } });
     const dir = mkdtempSync(path.join(os.tmpdir(), "dao-app-test-"));
     const imgPath = path.join(dir, "shot.png");
     writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])); // PNG magic bytes

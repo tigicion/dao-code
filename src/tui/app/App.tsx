@@ -17,7 +17,7 @@ import type { ApprovalDecision, ApprovalPrompt, ApprovalRequest } from "../../ap
 import type { AppDeps, LiveState, StatusInfo, TranscriptItem } from "./types.js";
 import type { Provider } from "../../config/profiles.js";
 import type { ContentPart } from "../../client/types.js";
-import { supportsVision, VISION_MODEL_IDS } from "../../config/profiles.js";
+import { supportsVision } from "../../config/profiles.js";
 import { normalizeGatewayUrl } from "../../config/gateway_url.js";
 import { InputStep } from "../onboarding/steps/InputStep.js";
 import { getImageFromClipboard } from "../imagePaste.js";
@@ -609,7 +609,7 @@ export function App(deps: AppDeps) {
       if (imagePaths.length > 0) {
         const currentModel = deps.getStatus().model;
         if (!supportsVision(currentModel)) {
-          pushItem({ id: nextId(), kind: "notice", text: `⚠ 当前模型 ${currentModel} 不支持图片输入,图片已忽略。可用: ${VISION_MODEL_IDS.join(", ")}` });
+          pushItem({ id: nextId(), kind: "notice", text: `⚠ 当前模型 ${currentModel} 不支持图片输入,图片已忽略。可用 /model 换支持图片的模型。` });
           await runAgentTurn(full);
           return;
         }
@@ -636,7 +636,7 @@ export function App(deps: AppDeps) {
       const currentModel = deps.getStatus().model;
       if (!supportsVision(currentModel)) {
         const textOnly = full.filter(p => p.type === "text").map(p => (p as { text: string }).text).join(" ").trim();
-        pushItem({ id: nextId(), kind: "notice", text: `⚠ 当前模型 ${currentModel} 不支持图片输入,图片已忽略。可用支持图片的模型: ${VISION_MODEL_IDS.join(", ")}` });
+        pushItem({ id: nextId(), kind: "notice", text: `⚠ 当前模型 ${currentModel} 不支持图片输入,图片已忽略。可用 /model 换支持图片的模型。` });
         await runAgentTurn(textOnly || "[图片已忽略]");
         return;
       }
@@ -1891,7 +1891,7 @@ function StatusBar({
         {/* 模式只在非默认时标出:normal 是默认态,展示它只会让人困惑 */}
         {bgShells && bgShells > 0 ? <Text color={c("gold")}>⎈ {bgShells} shell{bgShells > 1 ? "s" : ""} · </Text> : ""}
         {status.accountName ? <Text color={c("jade")}>{status.accountName}/</Text> : null}
-        {status.model} · {t("ui.status.input")} {fmt(status.promptTokens)} · {t("ui.status.output")} {fmt(status.completionTokens)} · {t("ui.status.cacheHit")} {pct}%{status.costCNY ? ` · ￥${status.costCNY.toFixed(status.costCNY < 1 ? 3 : 2)}` : ""} · {t("ui.status.context")} {fmt(status.contextUsed)}/{fmt(status.contextWindow)}
+        {status.model} · {t("ui.status.input")} {fmt(status.promptTokens)} · {t("ui.status.output")} {fmt(status.completionTokens)} · {t("ui.status.cacheHit")} {pct}% · {t("ui.status.context")} {fmt(status.contextUsed)}/{fmt(status.contextWindow)}
         {status.branch ? ` · ⎇ ${status.branch}` : ""}
         {status.version ? ` · v${status.version}` : ""}
         {status.sessionId ? ` · ${status.sessionId}` : ""}

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { DEFAULTS, migrateConfig, type Profile, type ProfilesConfig, type Provider } from "./profiles.js";
+import { isOfficialEndpoint, migrateConfig, type Profile, type ProfilesConfig, type Provider } from "./profiles.js";
 
 // 读取 ~/.dao/config.json,自动把旧版 { apiKey } 迁移为 v2 profiles(内存,不立即回写)。
 // 缺失/损坏 → 全新空档案。
@@ -44,7 +44,7 @@ export async function saveProfiles(file: string, cfg: ProfilesConfig): Promise<v
 // 以下为纯函数:返回新对象,便于测试与可预测的状态更新。
 
 export function nextAccountName(cfg: ProfilesConfig, provider: Provider, baseUrl: string): string {
-  const label = baseUrl === DEFAULTS[provider].baseUrl ? provider : new URL(baseUrl).hostname;
+  const label = isOfficialEndpoint(provider, baseUrl) ? provider : new URL(baseUrl).hostname;
   let name = label;
   for (let suffix = 2; cfg.profiles[name]; suffix++) name = `${label}-${suffix}`;
   return name;

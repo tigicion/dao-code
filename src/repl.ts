@@ -2,7 +2,6 @@ import type { SessionScheduler } from "./agent/session_scheduler.js";
 import { dispatchCommand } from "./commands/commands.js";
 import { commandNeedsPause } from "./commands/scheduling.js";
 import type { Session } from "./session/session.js";
-import type { Provider } from "./config/profiles.js";
 
 export interface ReplDeps {
   command?: (line:string)=>Promise<{handled:boolean;output?:string;exit?:boolean}>;
@@ -21,7 +20,6 @@ export interface ReplDeps {
   // 真实用户消息入回合前回调(由 index 绑定 replyChallenge.onUserMessage;省略=不处理)。
   onUserMessage?: (text: string) => void;
   // 当前生效 provider 的实时读取(/model 按 provider 校验/循环用);省略 = 按 deepseek 处理。
-  getProvider?: () => Provider;
 }
 
 export async function runRepl(deps: ReplDeps): Promise<void> {
@@ -36,7 +34,7 @@ export async function runRepl(deps: ReplDeps): Promise<void> {
     }
     let custom: Awaited<ReturnType<NonNullable<ReplDeps["command"]>>> | undefined;
     try {custom=await deps.command?.(line);}catch(error){deps.write(String(error)+"\n");continue;}
-    const cmd = custom?.handled ? custom : dispatchCommand(line, deps.session, deps.getProvider?.());
+    const cmd = custom?.handled ? custom : dispatchCommand(line, deps.session);
     if (cmd.handled) {
       if ("compact" in cmd && cmd.compact) {
         await deps.compact();

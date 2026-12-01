@@ -5,7 +5,7 @@ import type { Maxim } from "../maxim.js";
 import type { TurnEvents } from "../render.js";
 import type { ApprovalPrompt } from "../../approval/types.js";
 import type { Provider } from "../../config/profiles.js";
-import type { AccountModels } from "../../config/account_models.js";
+import type { AccountModels } from "../../config/model_catalog.js";
 import type { ContentPart } from "../../client/types.js";
 import type { TabAttention } from "../tab_attention.js";
 
@@ -35,7 +35,6 @@ export interface StatusInfo {
   promptTokens: number;
   completionTokens: number;
   cacheHitRatio: number;
-  costCNY?: number; // P3-17 本会话估算￥成本
   yolo: boolean;
   longTask?: boolean; // 长任务自主模式(含原 Coordinator 阶段化编排)
   branch?: string;

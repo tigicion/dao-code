@@ -330,17 +330,11 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
   deps.ctx.sessionModel = session.model;
   if (signal) deps.ctx.signal = signal;
   else delete deps.ctx.signal;
-  let budgetWarned = false;
 
-  // 不设轮数上限:规模靠压缩控制,停止靠用户中断 / 成本硬上限 / 模型不再请求工具。
+  // 不设轮数上限:规模靠压缩控制,停止靠用户中断 / 模型不再请求工具。
   for (let t = 0; ; t++) {
     if (signal?.aborted) return interrupted;
 
-    // 成本超阈值:提醒一次;DAO_MAX_BUDGET_HARD=1 才硬停。
-    if (session.overBudget()) {
-      if (!budgetWarned) { budgetWarned = true; events.notice(`\n[成本提醒] 本会话累计约 ¥${session.costCNY().toFixed(2)},已超阈值 ¥${session.budgetCNY}。\n`); }
-      if (process.env.DAO_MAX_BUDGET_HARD === "1") { events.notice(`[已达硬预算上限,停止]\n`); return { kind: "failed", error: new Error("已达硬预算上限") }; }
-    }
     // 主动压缩:每次请求前检查(含第一轮)。
     if (deps.compact && deps.shouldCompact?.()) {
       events.notice("\n[上下文接近上限,压缩中…]\n");
