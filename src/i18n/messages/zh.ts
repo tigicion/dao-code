@@ -45,6 +45,7 @@ export const zh: Record<string, string> = {
   "validate.reason.invalid": "key 无效(鉴权被拒)",
   "validate.reason.unreachable": "网络不通,连不上 API",
   "validate.reason.http": "API 返回异常",
+  "validate.reason.timeout": "API 响应超时,可稍后重试",
   "validate.reason.no_models": "当前密钥没有可用的对话模型",
   "validate.reason.fail": "校验失败",
   "welcome.model": "模型 ",
@@ -200,6 +201,7 @@ export const zh: Record<string, string> = {
   // 校验失败原因
   "ui.reason.invalid": "key 无效(鉴权被拒)",
   "ui.reason.unreachable": "网络不通",
+  "ui.reason.timeout": "provider 响应超时",
   "ui.reason.http": "API 返回异常",
   "ui.reason.unknown": "未知错误",
   // 运行时通知

@@ -2,7 +2,7 @@
 import { saveProfiles, setActive, removeProfile, nextAccountName } from "../config/profiles_store.js";
 import { DEFAULTS, isOfficialEndpoint, rememberReportedModels, forgetReportedModels, type Provider, type ProfilesConfig, type ResolvedCredential } from "../config/profiles.js";
 import { resolveCredential, persistKey, type KeychainPort } from "../config/credential.js";
-import { probeModel } from "../config/validate_key.js";
+import { PROBE_TIMEOUT_MS, probeModel } from "../config/validate_key.js";
 import { discoverModels, prepareAccount, type AccountModels } from "../config/model_catalog.js";
 import { keychainAvailable, keychainDelete } from "../config/keychain.js";
 import type { ModelsDevSnapshot } from "../config/models_dev.js";
@@ -149,6 +149,7 @@ export function createAccountOps(deps: AccountDeps): AccountOps {
     reason === "no_models" ? t("validate.reason.no_models")
       : reason === "invalid" ? "key 无效(401/403)"
       : reason === "unreachable" ? "网络不通,连不上 provider"
+      : reason === "timeout" ? `provider ${PROBE_TIMEOUT_MS / 1000} 秒内未响应,可稍后重试`
       : reason === "http" ? "provider 返回非 2xx"
       : reason ?? "未知原因";
   const modelCommand = (line: string): Promise<CommandResult> => changeAccount(async () => {

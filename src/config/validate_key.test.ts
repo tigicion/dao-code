@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { probeModel } from "./validate_key.js";
+import { PROBE_TIMEOUT_MS, probeModel } from "./validate_key.js";
 import { DEFAULTS } from "./profiles.js";
 
 const fetchReturning = (response: Response | Error) => {
@@ -48,5 +48,12 @@ describe("probeModel", () => {
   it("请求抛错 → unreachable", async () => {
     const { impl } = fetchReturning(new Error("ENOTFOUND"));
     expect(await probeModel({ baseUrl: DEFAULTS.qianfan.baseUrl, key: "k", model: "deepseek-v4-pro" }, impl)).toEqual({ ok: false, reason: "unreachable" });
+  });
+
+  it("超时 → timeout(慢网关不误报为网络不通),且超时给足 30s", async () => {
+    const { impl, calls } = fetchReturning(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    expect(await probeModel({ baseUrl: "http://llm-gw.jd.local/v1", key: "k", model: "GLM-5.3" }, impl)).toEqual({ ok: false, reason: "timeout" });
+    expect(PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
+    expect(calls).toHaveLength(1);
   });
 });

@@ -44,6 +44,7 @@ export const en: Record<string, string> = {
   "wizard.storedFile": "✓ Validated and saved (file, mode 600).",
   "validate.reason.invalid": "key invalid (auth rejected)",
   "validate.reason.unreachable": "network unreachable; can't reach the API",
+  "validate.reason.timeout": "API timed out; try again later",
   "validate.reason.http": "the API returned an error",
   "validate.reason.no_models": "this key has no available chat models",
   "validate.reason.fail": "validation failed",
@@ -200,6 +201,7 @@ export const en: Record<string, string> = {
   // Validation failure reasons
   "ui.reason.invalid": "key invalid (auth rejected)",
   "ui.reason.unreachable": "network unreachable",
+  "ui.reason.timeout": "provider timed out",
   "ui.reason.http": "the API returned an error",
   "ui.reason.unknown": "unknown error",
   // Runtime notices

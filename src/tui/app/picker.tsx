@@ -4,7 +4,7 @@ import { semHex, type Semantic } from "../theme.js";
 import { t } from "../../i18n/i18n.js";
 import type { AppDeps } from "./types.js";
 
-// 通用列表选择器:↑↓ 移动(首尾钳制)、⏎ 选中、Esc 取消、1-9 选可见窗口里的第 N 行。
+// 通用列表选择器:↑↓ 移动(首尾钳制)、⏎ 选中、Esc 取消、数字键按全局编号选第 N 行(可多位,见 handleKey)。
 // 选中/取消通过 open() 返回的 Promise 回传;各选择器的特殊键位走 onKey / onPick。
 
 export type PickerItem<T> = { label: string; value: T };
@@ -25,7 +25,7 @@ export interface PickerOpts<T> {
   extraRows?: PickerItem<T>[]; // 接在条目后的附加行(如账户的"添加/删除")
   initial?: number; // 初始焦点
   window?: number | (() => number); // 可见行数,默认 10
-  digits?: boolean; // 1-9 直选可见窗口第 N 行,默认开;开启时由 PickerList 给前 9 个可见行加编号,调用方的 label 不要自带编号
+  digits?: boolean; // 数字键按全局编号选行,默认开;开启时由 PickerList 给每行加编号(滚动不变),调用方的 label 不要自带编号
   more?: (dir: "above" | "below", n: number) => string; // 滚动提示文案
   /** 先于默认键位处理;返回 true 表示已处理。current = 焦点行。 */
   onKey?(ch: string, key: Key, current: PickerItem<T> | undefined, ctl: PickerCtl<T>): boolean;
@@ -39,6 +39,7 @@ export interface PickerState<T> {
   idx: number;
   opts: PickerOpts<T>;
   resolve: (v: T | null) => void;
+  typed?: string; // 已键入、尚未确定的多位编号(如共 30 项时先按的 "1")
 }
 
 const DEFAULT_WINDOW = 10;
@@ -68,7 +69,7 @@ export function usePicker<T>() {
       if (!cur || cur.id !== id) return; // 已关闭或被新选择器取代
       const next = { ...cur, items, opts: { ...cur.opts, ...opts } };
       const n = pickerRows(next).length;
-      set({ ...next, idx: Math.max(0, Math.min(Math.max(0, n - 1), idx ?? cur.idx)) });
+      set({ ...next, idx: Math.max(0, Math.min(Math.max(0, n - 1), idx ?? cur.idx)), typed: undefined });
     },
     close(value) {
       const cur = ref.current;
@@ -95,23 +96,34 @@ export function usePicker<T>() {
     const s = ref.current;
     if (!s) return false;
     const ctl = ctlFor(s.id);
-    const { start, end, rows } = pickerWindow(s);
+    const rows = pickerRows(s);
     if (s.opts.onKey?.(ch, key, rows[s.idx], ctl)) return true;
     if (key.escape) { ctl.close(null); return true; }
     if (!rows.length) return true;
-    const move = (d: number) => set({ ...s, idx: Math.max(0, Math.min(rows.length - 1, s.idx + d)) });
+    const move = (d: number) => set({ ...s, idx: Math.max(0, Math.min(rows.length - 1, s.idx + d)), typed: undefined });
     if (key.upArrow) { move(-1); return true; }
     if (key.downArrow) { move(1); return true; }
     const pick = (i: number) => {
       const item = rows[i]!;
       if (!s.opts.onPick?.(item, ctl)) ctl.close(item.value);
     };
-    if (s.opts.digits !== false && /^[1-9]$/.test(ch)) {
-      const i = start + Number(ch) - 1;
-      if (i < end) pick(i);
+    // 数字键按全局编号定位:逐位累积,焦点跟到对应行;再多一位也不可能存在时(n*10 > 总数)直接选中,
+    // 否则等下一位或回车。≤9 项时任一数字都立即选中;会越界的一位直接忽略(不误选)。
+    if (s.opts.digits !== false && /^\d+$/.test(ch)) {
+      let typed = s.typed ?? "";
+      for (const d of ch) if (Number(typed + d) >= 1 && Number(typed + d) <= rows.length) typed += d;
+      if (!typed || typed === s.typed) return true;
+      const n = Number(typed);
+      if (n * 10 > rows.length) pick(n - 1);
+      else set({ ...s, idx: n - 1, typed });
       return true;
     }
-    if (key.return) pick(s.idx);
+    if (key.return) {
+      if (s.typed) set({ ...s, typed: undefined }); // onPick 保持打开时,不把半截编号带到下一次输入
+      pick(s.idx);
+      return true;
+    }
+    if (s.typed) set({ ...s, typed: undefined }); // 其它键打断多位输入
     return true;
   };
 
@@ -130,7 +142,8 @@ export function PickerList<T>({ state, bg }: { state: PickerState<T>; bg: AppDep
   const accent = opts.accent ?? "jade";
   const more = opts.more ?? defaultMore;
   const { start, end, rows } = pickerWindow(state);
-  const numbered = opts.digits !== false; // 编号 = 选中该行的数字键(按可见窗口计)
+  const numbered = opts.digits !== false; // 编号 = 全局序号,滚动不变,即选中该行要键入的数字
+  const width = String(rows.length).length;
   return (
     <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={c(accent)} paddingX={1}>
       <Text color={c(accent)}>{opts.title}</Text>
@@ -144,7 +157,7 @@ export function PickerList<T>({ state, bg }: { state: PickerState<T>; bg: AppDep
             const focused = start + j === state.idx;
             return (
               <Text key={start + j} color={c(focused ? accent : "ink")}>
-                {focused ? "❯ " : "  "}{numbered ? (j < 9 ? `${j + 1}. ` : "   ") : ""}{row.label}
+                {focused ? "❯ " : "  "}{numbered ? `${String(start + j + 1).padStart(width)}. ` : ""}{row.label}
               </Text>
             );
           })}

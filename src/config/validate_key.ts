@@ -5,7 +5,11 @@ export type ValidateResult =
   | { ok: false; reason: "invalid" } // 401/403:key 无效或无权调用该模型
   | { ok: false; reason: "no_models" } // 目录可访问，但账户没有可选模型
   | { ok: false; reason: "unreachable" } // 网络不通
+  | { ok: false; reason: "timeout" } // 连上了但在 PROBE_TIMEOUT_MS 内没回(慢网关/推理模型),不等于网络不通
   | { ok: false; reason: "http"; status: number }; // 其它非 2xx
+
+// 京东 llm-gw 这类网关实测:建连 2–5s + GLM 首包 4–10s,总耗时常见 9–16s;10s 会把可用模型误判为不可用。
+export const PROBE_TIMEOUT_MS = 30_000;
 
 /**
  * 用一发最小 chat 请求确认"这个 key 能调这个模型"。
@@ -23,13 +27,13 @@ export async function probeModel(
   try {
     res = await send(`${baseUrl}/chat/completions`, {
       method: "POST",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       redirect: "error",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${cred.key}` },
       body: JSON.stringify({ model: cred.model, messages: [{ role: "user", content: "1" }], max_tokens: useResponses ? 16 : 1 }),
     });
-  } catch {
-    return { ok: false, reason: "unreachable" };
+  } catch (error) {
+    return { ok: false, reason: (error as { name?: string } | null)?.name === "TimeoutError" ? "timeout" : "unreachable" };
   }
   if (res.ok) return { ok: true };
   if (res.status === 401 || res.status === 403) return { ok: false, reason: "invalid" };
