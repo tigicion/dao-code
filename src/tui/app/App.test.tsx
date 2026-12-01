@@ -585,6 +585,23 @@ describe("App", () => {
     expect(removed).toBe("aaa");
   });
 
+  it("/account 删除模式按 Esc 退回切换模式,不删除也不关闭", async () => {
+    const removeAccount = vi.fn();
+    const ui = render(
+      <App {...makeDeps({ listAccounts: () => [{ name: "aaa", active: true, detail: "x" }], removeAccount })} />,
+    );
+    ui.stdin.write("/account");
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("/account"));
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("🗑 删除账户"));
+    ui.stdin.write("3"); // 数字直选第 3 行 🗑(行 aaa,➕,🗑)→ 进删除模式
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("删除哪个账户"));
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("➕ 添加新账户"));
+    expect(ui.lastFrame()).toContain("❯ ● aaa");
+    expect(removeAccount).not.toHaveBeenCalled();
+  });
+
   it("/model 无参:弹选择器,↓ + ⏎ 选中 → 复用 runCommand 落地", async () => {
     let ran = "";
     const { lastFrame, stdin } = render(
