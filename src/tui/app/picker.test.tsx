@@ -51,10 +51,15 @@ describe("usePicker / PickerList", () => {
   });
 
   it("数字键选可见窗口里的第 N 项", async () => {
-    const { onDone, press } = await mount(mk(15), { initial: 14 });
-    // 选中末项时窗口为 item-6..item-15,数字 1 = item-6
-    await press("1");
-    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("v6"));
+    const { ui, onDone, press } = await mount(mk(15), { initial: 14 });
+    // 15 项:"1" 可能是 1 或 1x,先跳到第 1 项等下一位;再按 "2" → 12 直接选中
+    await press("1", "❯  1. item-1");
+    expect(onDone).not.toHaveBeenCalled();
+    await press("6"); // 16 越界,忽略
+    expect(onDone).not.toHaveBeenCalled();
+    expect(ui.lastFrame()).toContain("❯  1. item-1");
+    await press("2");
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("v12"));
   });
 
   it("0 项显示空态,方向键/回车无效,Esc 可关闭", async () => {
@@ -75,23 +80,35 @@ describe("usePicker / PickerList", () => {
     expect(f).not.toContain("item-11");
     expect(f).toContain(t("ui.resume.moreBelow", 5)); // 下方还有 5 项
     for (let i = 0; i < 14; i++) await press(DOWN);
-    await vi.waitFor(() => expect(ui.lastFrame()).toContain("❯    item-15")); // 第 10 个可见行没有对应数字键,不编号
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("❯ 15. item-15")); // 编号是全局序号,滚动后不变
     f = ui.lastFrame()!;
     expect(f).toContain(t("ui.resume.more", 5)); // 上方 5 项滚出窗口
     expect(f).toContain("item-6");
     expect(f).not.toMatch(/item-5\b/);
   });
 
-  it("编号由列表按可见窗口渲染,屏幕上的编号就是选中该行的数字键", async () => {
+  it("编号是全局序号且滚动不变;键入的编号即选中该行", async () => {
     const { ui, onDone, press } = await mount(mk(15));
     for (let i = 0; i < 12; i++) await press(DOWN);
-    await vi.waitFor(() => expect(ui.lastFrame()).toContain("item-13"));
-    const m = ui.lastFrame()!.match(/(\d)\. item-(\d+)/); // 首个带编号的可见行
-    expect(m).not.toBeNull();
-    const [, shown, n] = m!;
-    expect(shown).toBe("1"); // 滚动后窗口首行仍编号 1
-    await press(shown!);
-    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith(`v${n}`));
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain("❯ 13. item-13"));
+    expect(ui.lastFrame()).toContain(" 6. item-6"); // 窗口首行仍是它自己的序号,不重新从 1 编
+    await press("9"); // 90 > 15,不可能再有下一位 → 立即选中
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("v9"));
+  });
+
+  it("多位编号可用回车确认前缀;其它键打断输入", async () => {
+    const { onDone, press } = await mount(mk(15));
+    await press("1", "❯  1. item-1");
+    await press(DOWN, "❯  2. item-2"); // ↓ 打断,半截编号作废
+    await press("1", "❯  1. item-1");
+    await press("\r");
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("v1"));
+  });
+
+  it("≤9 项时数字键立即选中", async () => {
+    const { onDone, press } = await mount(mk(5));
+    await press("3");
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("v3"));
   });
 
   it("digits:false 时不渲染编号", async () => {
