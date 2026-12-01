@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { mkdtempSync, readFileSync, unlinkSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createSessionStore, loadState, findResumable, listSessions, loadMeta } from "./log.js";
+import { createSessionStore, loadState, findResumable, listSessions, loadMeta, resumeFailure } from "./log.js";
+import { setLang } from "../i18n/i18n.js";
 import type { ChatMessage } from "../client/types.js";
 
 let base: string;
@@ -26,10 +27,41 @@ describe("SessionStore", () => {
   it("save failure is visible and leaves the prior snapshot intact", () => {
     const store = createSessionStore(base);
     store.saveState(stateInput());
-    mkdirSync(path.join(store.dir, "state.json.tmp"));
-    expect(() => store.saveState({ ...stateInput(), backgroundWait: true })).toThrow();
+    chmodSync(store.dir, 0o500); // 目录不可写:临时文件建不出来
+    try { expect(() => store.saveState({ ...stateInput(), backgroundWait: true })).toThrow(); } finally { chmodSync(store.dir, 0o700); }
     expect(loadState(base, store.id)?.backgroundWait).toBeUndefined();
     expect(loadState(base, store.id)?.messages).toEqual(msgs());
+  });
+  it("state.json 写入中断(残留 .tmp)时读到上一份完整快照", () => {
+    const s = createSessionStore(base);
+    s.saveState(stateInput("/w"));
+    writeFileSync(path.join(s.dir, "state.json.tmp"), '{"id":"half-writ'); // 崩溃时写了一半的临时文件
+    expect(loadState(base, s.id)?.messages).toEqual(msgs());
+    expect(findResumable(base, "/w")?.id).toBe(s.id);
+    s.saveState({ ...stateInput("/w"), title: "下一份" }); // 残留 .tmp 不妨碍后续写入
+    expect(loadState(base, s.id)?.title).toBe("下一份");
+  });
+  it("只有 session.db、没有 state.json 的旧会话:读不到状态,并给出无法续写的原因", () => {
+    setLang("zh");
+    try {
+      mkdirSync(path.join(base, "old"));
+      writeFileSync(path.join(base, "old", "session.db"), "sqlite");
+      expect(loadState(base, "old")).toBeNull();
+      expect(resumeFailure(base, "old")).toMatch(/old.*state\.json.*无法续写/);
+      expect(resumeFailure(base, "nope")).toContain("未找到会话 nope");
+    } finally { setLang("en"); }
+  });
+  it("state.json 存在但解析不了:提示文件损坏,而不是未找到", () => {
+    setLang("zh");
+    try {
+      mkdirSync(path.join(base, "bad"));
+      writeFileSync(path.join(base, "bad", "state.json"), "{\"id\":");
+      writeFileSync(path.join(base, "bad", "session.db"), "sqlite");
+      expect(loadState(base, "bad")).toBeNull();
+      expect(resumeFailure(base, "bad")).toMatch(/bad.*state\.json.*无法解析/);
+      setLang("en");
+      expect(resumeFailure(base, "bad")).toMatch(/cannot be parsed/);
+    } finally { setLang("en"); }
   });
   it("旧会话 state.json 里残留 mode:'plan' 仍能载入,消息完整", () => {
     const store = createSessionStore(base);
@@ -103,8 +135,8 @@ describe("SessionStore", () => {
   });
 
   it("首条任务摘录经过持久保存和对话压缩仍保留,清空后允许下一条任务重新命名", () => {
-    const s = createSessionStore(base, undefined, { cwd: base, durable: true });
-    try {
+    const s = createSessionStore(base);
+    {
       s.saveState({ ...stateInput(base), title: "手动标题", taskTitle: "修复登录" });
       s.saveState({ ...stateInput(base), title: "手动标题", taskTitle: "修复登录", messages: [{ role: "user", content: "继续压缩后的任务" }] });
       expect(loadState(base, s.id)?.taskTitle).toBe("修复登录");
@@ -115,7 +147,7 @@ describe("SessionStore", () => {
       expect(loadMeta(base, s.id)?.summary).toBeUndefined();
       s.saveState({ ...stateInput(base), title: "手动标题", taskTitle: "整理索引" });
       expect(loadMeta(base, s.id)?.summary).toBe("整理索引");
-    } finally { s.close?.(); }
+    }
   });
 
   it("首条用户消息超长时摘录截断到 60 字符并加省略号,单行(换行/多空格压成单空格)", () => {

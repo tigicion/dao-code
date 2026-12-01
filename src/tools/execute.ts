@@ -1,4 +1,4 @@
-import { toolBatch, toolExecution } from "../session/tool_execution.js";
+import { toolBatch } from "../session/tool_execution.js";
 import type { ToolCall, ToolMessage } from "../client/types.js";
 import type { Capability, ToolContext } from "./types.js";
 import type { ToolRegistry } from "./registry.js";
@@ -33,7 +33,7 @@ const SAFE_CAPS = new Set<Capability>(["read", "network"]);
 const MAX_CONCURRENCY = 8; // 安全工具批的并发上限,避免一口气打满 fd / 连接
 
 // 工具结果是否表示失败(非零退出/超时/中断/Error)——用于错误级联、审计 ok 判定、反思层失败信号。
-export const looksFailed = (content: string): boolean =>
+const looksFailed = (content: string): boolean =>
   content.startsWith("Error") || /\[exit ([1-9]\d*)\]|\[超时|\[已中断\]/.test(content);
 
 // PreToolUse 钩子产物(== ctx.preToolHook 的返回);executeToolCalls 在裁决阶段每工具只跑一次,
@@ -46,7 +46,7 @@ function applyUpdatedInput(argsJson: string, outcome: PreHookOutcome | undefined
   return outcome?.updatedInput ? JSON.stringify(outcome.updatedInput) : argsJson;
 }
 
-async function dispatchUnjournaled(
+async function dispatchOne(
   tc: ToolCall,
   registry: ToolRegistry,
   ctx: ToolContext,
@@ -86,17 +86,6 @@ async function dispatchUnjournaled(
   }
 }
 
-async function dispatchOne(tc: ToolCall, registry: ToolRegistry, ctx: ToolContext, preOutcome?: PreHookOutcome, effectiveArgs?: string): Promise<ToolMessage> {
-  const store=ctx.durableStore;
-  if(!store)return dispatchUnjournaled(tc,registry,ctx,preOutcome,effectiveArgs);
-  const scope=ctx.toolScope??"root";
-  const cached=store.beforeTool({scope,id:tc.id,name:tc.function.name,args:effectiveArgs??tc.function.arguments},registry.get(tc.function.name)?.capability!=="read");
-  if(cached)return cached;
-  const result=await toolExecution.run({scope,id:tc.id},()=>dispatchUnjournaled(tc,registry,ctx,preOutcome,effectiveArgs));
-  store.afterTool(scope,tc.id,result);
-  return result;
-}
-
 const rejectMsg = (tc: ToolCall, content: string): ToolMessage => ({
   role: "tool",
   tool_call_id: tc.id,
@@ -125,37 +114,15 @@ async function executeBatch(
 ): Promise<ToolMessage[]> {
   const results = new Map<string, ToolMessage>();
 
-  // -1. headless 会话"第一步必须先用 TodoWrite"硬拦截(ctx.todoWriteRequired 字段背景见
-  // types.ts):这一批里含 TodoWrite → 标记完成,本批其余调用照常放行;不含 → 整批拒绝执行,
-  // 一条都不派发。只检查"第一步",done 置为 true 后本会话不再检查。
-  if (ctx.headless && ctx.todoWriteRequired && !ctx.todoWriteRequired.done) {
-    if (toolCalls.some((tc) => tc.function.name === "TodoWrite")) {
-      ctx.todoWriteRequired.done = true;
-    } else {
-      const reason = "[操作被拒绝] 这是无人值守的 headless 会话,运行时要求第一步必须先调用 " +
-        "TodoWrite 把任务拆成具体子步骤——本次调用未执行,请先建计划再继续。";
-      for (const tc of toolCalls) results.set(tc.id, rejectMsg(tc, reason));
-    }
-  }
-  const runnable = toolCalls.filter((tc) => !results.has(tc.id));
-
   // 0. PreToolUse 钩子:每工具只跑一次,缓存结果(裁决阶段 block/permissionDecision 与派发阶段
   //    updatedInput/additionalContext 共用同一次执行,绝不重复跑 hook 命令)。
   // 安全不变量:hook 的 updatedInput 改写后的【最终入参】是裁决与派发的唯一真相——
   // 先 apply 再 gate.decide/敏感检测,杜绝"按原参放行、按改写参(可能 rm -rf)执行"的绕过。
   const preHooks = new Map<string, PreHookOutcome>();
   const effArgs = new Map<string, string>(); // tc.id → updatedInput apply 后的最终入参
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     let outcome: PreHookOutcome | undefined;
-    if(ctx.preToolHook) {
-      const store=ctx.durableStore,scope=ctx.toolScope??"root",id=`${tc.id}:prehook`;
-      const cached=store?.beforeTool({scope,id,name:`PreToolUse:${tc.function.name}`,args:tc.function.arguments},true);
-      if(cached)outcome=JSON.parse(String(cached.content));
-      else {
-        outcome=await ctx.preToolHook(tc.function.name,tc.function.arguments);
-        store?.afterTool(scope,id,{role:"tool",tool_call_id:id,content:JSON.stringify(outcome??{})});
-      }
-    }
+    if (ctx.preToolHook) outcome = await ctx.preToolHook(tc.function.name, tc.function.arguments);
     if (outcome) preHooks.set(tc.id, outcome);
     effArgs.set(tc.id, applyUpdatedInput(tc.function.arguments, outcome));
   }
@@ -163,7 +130,7 @@ async function executeBatch(
   // 1. 逐次裁决:产出"待运行"集合与即时拒绝消息。
   const gatedRequests: ApprovalRequest[] = [];
   const toRun = new Set<string>();
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     const tool = registry.get(tc.function.name);
     const args = effArgs.get(tc.id)!; // 最终入参(已 apply updatedInput);裁决一律基于它
     let decision = tool ? gate.decide(tc.function.name, args, tool) : "allow";
@@ -204,9 +171,8 @@ async function executeBatch(
   }
 
   // S3.3 审计:记录写/执行/网络类工具的最终裁决(放行/拒绝)到 .dao/audit.log。
-  // 只覆盖 runnable(headless TodoWrite 硬拦截拒绝的调用从未进入权限裁决,不在这里记)。
   const auditIso = new Date().toISOString();
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     const cap = registry.get(tc.function.name)?.capability;
     if (cap === "write" || cap === "exec" || cap === "network") {
       auditDecision(ctx.workspaceRoot, auditIso, {

@@ -12,7 +12,6 @@ dao-code 里没有一个模块直接叫"middleware"。这个词借自 AHE 论文
 - **反思/记忆抽取**(`unified_reflect.ts` + `reflect_cadence.ts` + `reflect_result.ts` + `reflect_persist.ts`)
 - **回合健康检测**(`turn_health.ts`)
 - **清理与隔离**(`cleanup.ts`、`worktree.ts`)
-- **可观测性旁路**(`src/obs/`)
 
 本文件把这几处放在一起记录,方便以后要不要抽出一个统一"中间件"层时,先看清现状边界。
 
@@ -70,15 +69,16 @@ dao-code 里没有一个模块直接叫"middleware"。这个词借自 AHE 论文
 
 两者职责边界清晰:一个管"清旧的",一个管"隔离新的"。
 
-## 7. 可观测性旁路(`src/obs/`)
-
-`init.ts`/`backend.ts`/`attrs.ts`/`wrap.ts`,对 Laminar 一类后端做 span 包装:`wrapStreamChat`/`wrapRunTurn`/`wrapToolExec`(`obs/wrap.ts`)分别包一层 LLM 调用、回合、工具执行,记录 token/cache 命中等属性。和上述模块是"旁路观测"关系——不参与控制流决策,只在 loop/execute 外面套一层 span 记录,`isObsOn()` 关闭时零开销直接透传。
-
-
 ## 持久执行与恢复边界
 
-`DurableStore` 是 V2 唯一权威存储：工具意图先于 handler 和工具钩子副作用，结果逐工具提交；assistant 的调用消息先保存，崩溃后用已知结果补齐配对，未知操作保留阻塞记录。子代理使用各自 runId 作为工具 scope，可靠检查点不依赖尽力写入的 JSONL。
+每个会话目录(`~/.dao/projects/<仓库>/sessions/<id>/`)只有三个权威文件:
 
-`recoverBackground` 在启动调度器前获取 owner、装载事件、核实 runner 收据/存活身份、标记进程内代理中断、修复工具配对。只有核实后的等待可以激活；恢复错误和持久化错误均暂停。`BackgroundDelivery` 与 ready TaskWait 的消费 ID 和消息检查点在同一事务中保存，重启不按“最大 seq”跳过尚未投递事件。
+- `state.json` — 消息、用量、标题等会话状态(`src/session/log.ts`)。续写只读它;不再有逐工具预写日志。
+- `background.json` — 后台运行快照、未送达事件、已送达事件 id、等待与暂停状态(`src/session/background_store.ts`)。
+- `owner.lock` — 持有进程身份(pid + 启动时间);持有者还活着时拒绝第二个进程打开同一会话,持有者已不在则接管。
 
-Shell runner 的 `manifest.json`、启动许可、不可重复的 `start.claim`、`terminal.json` 和 stdout/stderr 位于会话 runs 目录。控制连接使用随机能力令牌与 ownerEpoch；取消先持久化，再由 runner 观察真实 close 确认。运行时不使用模型轮询或无界重连。
+两个 JSON 都是临时文件 + fsync + rename 原子写;先写 state.json 再写后台检查点,中间崩溃最多重复送达一次后台结果,不会丢。崩溃时已发出但没有结果的工具调用,续写时补一条"结果未知,先核实"的工具结果。
+
+`recoverBackground`(`src/session/recovery.ts`)在启动调度器前装载 background.json:后台 Shell 读 runner 收据或重连;运行中的子代理以 failed 结算;其他未结束运行标为 interrupted。结果未知或已中断的运行作为需处理事件交给模型,不挡自动唤醒。SIGINT/SIGTERM 退出前同步把后台状态落成 paused,下次 `dao -c` 不自动续跑被停掉的轮次。
+
+Shell runner 的 `manifest.json`、`capability` 令牌、`terminal.json` 和 stdout/stderr 位于会话 runs 目录;控制连接校验令牌与 runId。运行时不使用模型轮询或无界重连。

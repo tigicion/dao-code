@@ -39,7 +39,7 @@ export interface RunAgentParams {
   projectInstructions?: string;
   /** 每条消息回调(活性检测用) */
   onQueryProgress?: () => void;
-  // 以下由 index.ts 装配注入(非外部调用者提供)
+  // 以下由 cli/runtime.ts 装配注入(非外部调用者提供)
   /** API 配置 */
   config?: { baseUrl: string; apiKey: string };
   /** 流式聊天函数 */
@@ -186,15 +186,13 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   // 子代理 ToolContext:独立 readFiles/readMeta(不污染父)
   const subDepth = (toolUseContext.subagentDepth ?? 0) + 1;
   const durableRunId = toolUseContext.taskManager?.get(agentId)?.runId ?? agentId;
-  const saveAgent = () => toolUseContext.durableStore?.saveAgent({taskId:agentId,runId:durableRunId,messages:sub.messages,metadata:{agentType:agentDef.agentType,description,model:resolvedModel}});
+  const saveAgent = () => toolUseContext.backgroundStore?.saveAgent({taskId:agentId,runId:durableRunId,messages:sub.messages,metadata:{agentType:agentDef.agentType,description,model:resolvedModel}});
   saveAgent();
   const subCtx: ToolContext = {
     ...toolUseContext,
     subagentDepth: subDepth,
-    toolScope: durableRunId,
     readFiles: new Set<string>(),
     readMeta: new Map<string, { mtime: number; size: number }>(),
-    pendingUnverifiedWrites: new Set<string>(),
     sessionModel: resolvedModel,
     signal: agentAbortController.signal,
   };

@@ -1,9 +1,6 @@
 import { isPollingLoop, watchBackgroundCompletion } from "./wait_loop.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { statSync, copyFileSync } from "node:fs";
-import { unlink } from "node:fs/promises";
-import path from "node:path";
 import { z } from "zod";
 import { defineTool } from "./types.js";
 import { processManager } from "./process_manager.js";
@@ -11,8 +8,6 @@ import { spillOutput } from "./spill.js";
 import { hasSuspiciousUnicode } from "../permissions/sanitize.js";
 import { scrubbedEnv } from "./safe_env.js";
 import { sandboxSpawn } from "./sandbox.js";
-import { walkFiles } from "./walk.js";
-import { PKG_MGR_TIMEOUT_RE } from "./pkg_mgr_pattern.js";
 import type { ForegroundRegistry } from "../tui/foreground_registry.js";
 
 interface ForegroundResult {
@@ -27,143 +22,6 @@ interface ForegroundResult {
 }
 
 const OUT_CAP = 10 * 1024 * 1024; // 内存中累积输出上限,超出截断(防 OOM)
-// python3 -c/python -c 内联脚本识别:一次性文本/日志分析动不动就现写 python 脚本,是观测到的
-// 真实反模式(session 20260719-194639-mal7 里翻 evolution-log.md 找从未通过的题目,连续 20 次
-// Bash 拼 grep/sed;分析自己的 session 日志又连续 10 次 python3 -c——而且事后核对,那 10 次里
-// 涉及的文件全部 <20KB,一次 Read 就能读完,没有一次真的需要脚本)。两层拦截:
-// 1) 命令里能提取出一个"存在且不大"的文件路径 → 直接第一次就拦,不等它攒够次数;
-// 2) 提取不到路径(纯计算、走 stdin 等)时退回"连续出现"计数,≥3 次才提醒一次,避免
-//    偶尔一次正当的 JSON/结构化解析(Grep 做不到)也被念叨。
-const PYTHON_INLINE_RE = /(?:^|[\s;&|])python3?\s+-c\b/;
-// 粗略识别命令里提到的、看起来像数据/文本文件的路径(带引号或裸词,以常见文本类扩展名结尾)。
-const FILE_PATH_RE = /(['"]?)([.\w/][\w./-]*\.(?:jsonl?|md|txt|log|csv|ya?ml|toml|ini|tsv))\1/g;
-// 门槛跟 Read 工具自己的默认单次读取上限(2000 行)对齐:没必要为了精确算行数先整份读进内存,
-// 常见文本行密度下 200KB 大致对应几千行量级,用字节数打个粗略折算够用了。
-const SMALL_FILE_BYTES = 200 * 1024;
-
-function findSmallReferencedFile(command: string, cwd: string): { rel: string; bytes: number } | null {
-  const re = new RegExp(FILE_PATH_RE.source, "g");
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(command))) {
-    const rel = m[2]!;
-    const abs = path.isAbsolute(rel) ? rel : path.join(cwd, rel);
-    try {
-      const st = statSync(abs);
-      if (st.isFile() && st.size <= SMALL_FILE_BYTES) return { rel, bytes: st.size };
-    } catch { /* 路径解析失败或文件不存在,不是本次拦截的目标,试下一个候选 */ }
-  }
-  return null;
-}
-
-// 粗略识别命令里提到的、看起来像数据库主文件的路径(带引号或裸词,以常见数据库扩展名结尾)。
-// 真实撞见(db-wal-recovery 复测,2026-07-27):模型对可能已损坏的数据库跑 `sqlite3.connect()`
-// 这类"看起来只读"的查询,SQLite 自己检测到 WAL 校验不过就把 WAL 文件删了,原始证据从此
-// 不可逆丢失——之前只在工具描述里加过一句"先备份再探查"的文字提示(c122b8a),但这条提示
-// 只是软性建议、不是硬约束,同一天(iteration 12)和这次复测都验证过模型不一定会想起来照做。
-// 改成硬约束:命令里引用了数据库主文件,就在真正执行前自动备份它和它的 WAL/SHM/journal
-// 边车文件(哪怕命令文本里没有直接提到这些边车文件——它们正是最容易被隐式改写/删除的那批,
-// 例:命令只写了 `main.db`,但真正会被 SQLite 静默消耗掉的是 `main.db-wal`)。零阻塞、
-// 零额外确认——备份只是多一份磁盘拷贝,不会误伤任何正当操作,唯一的成本是极少量的磁盘空间。
-// 扩展名不止 SQLite:同样"打开/修复即可能被引擎自动改写"的单文件存储还有 Redis(.rdb/.aof——
-// `redis-check-aof --fix` 这类修复命令会把 AOF 原地截断到最后一条完整命令)、Firebird/
-// Interbase(.fdb/.gdb)、KeePass(.kdbx)、dBase/FoxPro(.dbf)。挂载镜像(mount 不带
-// `-o ro`)、git 历史取证(gc/prune 清掉悬空对象)这类不是靠文件后缀识别的场景暂不在此列,
-// 需要按命令名单独判断,和这里的"认后缀"机制不同构,留给以后有真实场景撞见时再单独设计。
-// 扩展名后缀加 (?![\w]) 边界:纯 "db" 是 "db3"/"dbf" 的前缀,alternation 按列出顺序匹配、
-// 不是按最长匹配优先——不加这个边界的话 "table.dbf" 会被 "db" 抢先截断匹配掉,吞掉合法的
-// "f" 尾巴,导致按错误的文件名("table.db")去找文件,实际存在的是"table.dbf"因而找不到。
-const DB_MAIN_FILE_RE = /(['"]?)([.\w/][\w./-]*\.(?:db|db3|sqlite3?|mdb|accdb|rdb|aof|fdb|gdb|kdbx|dbf)(?!\w))\1/gi;
-const DB_SIDECAR_SUFFIXES = ["-wal", "-shm", "-journal"];
-const DB_BACKUP_SUFFIX = ".dao-backup";
-
-function findUnbackedDbFiles(command: string, cwd: string): { rel: string; abs: string }[] {
-  const re = new RegExp(DB_MAIN_FILE_RE.source, "gi");
-  const candidates = new Set<string>();
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(command))) {
-    const rel = m[2]!;
-    candidates.add(rel);
-    for (const suf of DB_SIDECAR_SUFFIXES) candidates.add(rel + suf);
-  }
-  const out: { rel: string; abs: string }[] = [];
-  for (const rel of candidates) {
-    const abs = path.isAbsolute(rel) ? rel : path.join(cwd, rel);
-    try {
-      if (!statSync(abs).isFile()) continue;
-    } catch { continue; } // 路径解析失败或文件不存在,不是备份目标
-    try {
-      statSync(abs + DB_BACKUP_SUFFIX);
-      continue; // 已经备份过(哪怕是更早一次调用备份的),不重复覆盖——要保留的是最早的干净版本
-    } catch { /* 还没备份过 */ }
-    out.push({ rel, abs });
-  }
-  return out;
-}
-
-function backupDbFilesBeforeExec(command: string, cwd: string): string | null {
-  const targets = findUnbackedDbFiles(command, cwd);
-  if (!targets.length) return null;
-  const backed: string[] = [];
-  for (const t of targets) {
-    try {
-      copyFileSync(t.abs, t.abs + DB_BACKUP_SUFFIX);
-      backed.push(t.rel);
-    } catch { /* 备份本身失败(权限/磁盘满等)不阻断原命令,只是少一层保险 */ }
-  }
-  if (!backed.length) return null;
-  return `[自动备份] 检测到命令涉及数据库文件,已在执行前备份到同名 + ${DB_BACKUP_SUFFIX} 后缀` +
-    `(${backed.join("、")})——有些"看起来只读"的操作(如对可能损坏的数据库跑查询)可能被数据库` +
-    `引擎自动修复/重写甚至删除原始文件,先备份可以保住能验证假设的原始证据。`;
-}
-
-// 会话结束时清理本次运行产生的所有 .dao-backup 文件——它们只是执行过程中的安全网,任务结束后
-// 留在工作区没有意义,还可能被判分脚本当成意外多出来的文件。递归扫全部工作区(复用 walkFiles,
-// 跳过 node_modules/.git 等常见目录),逐个删除;单个文件删除失败(权限等)不影响其它文件,
-// 也不影响会话正常退出。
-export async function cleanupDbBackups(workspaceRoot: string): Promise<number> {
-  let n = 0;
-  for await (const { abs } of walkFiles(workspaceRoot)) {
-    if (!abs.endsWith(DB_BACKUP_SUFFIX)) continue;
-    try {
-      await unlink(abs);
-      n++;
-    } catch { /* 删除失败不影响会话退出,顶多留一个无害的备份文件 */ }
-  }
-  return n;
-}
-
-// 进程内存活的连续计数(第 2 层兜底用),不跟着 ctx 走(ctx 每次调用都是新对象,存不住跨调用状态)。
-let pythonInlineStreak = 0;
-let pythonInlineNudged = false;
-
-// 运行时崩溃信号(检测 exec_shell 的 stdout+stderr/退出码,不针对任何具体题面写死)——真实撞见:
-// gpt2-codegolf 0801-hardgate 复测,headless"第一步必须用TodoWrite"硬拦截已生效(见
-// types.ts todoWriteRequired 字段),模型第一步确实建了计划,但计划全程只勾状态、内容一字
-// 未拆细,最终 gpt2.c 编译通过却运行时崩 malloc(): corrupted top size——崩溃这条新信息
-// 出现的那一刻,清单本该被更新(比如新增一项"排查内存越界"),但机制只管过"第一步",没管
-// "运行时冒出会改变计划的新信息时要不要回头改计划"这道缺口。这里补上:检测到崩溃特征后,
-// 复用同一个 todoWriteRequired 硬拦截 gate 重新武装(done=false),下一批工具调用如果不含
-// TodoWrite 会被 executeToolCalls 拒绝——不新增拦截逻辑,只是多一个"何时重新触发"的入口。
-const CRASH_SIGNATURES = [
-  /Segmentation fault/i,
-  /core dumped/i,
-  /\bSIG(SEGV|ABRT|ILL|FPE|BUS)\b/,
-  /malloc\(\):\s*(corrupted|invalid)/i,
-  /free\(\):\s*(invalid|double free)/i,
-  /double free or corruption/i,
-  /stack smashing detected/i,
-  /AddressSanitizer/,
-  /^Aborted(?:\s*\(core dumped\))?\s*$/m,
-];
-// 128+信号号:132=SIGILL,134=SIGABRT,135=SIGBUS,136=SIGFPE,139=SIGSEGV。不含137(SIGKILL)——
-// 常是外部超时/OOM killer/沙箱终止,不代表程序自身逻辑有 bug,不该触发"计划要不要改"的重估。
-const CRASH_EXIT_CODES = new Set([132, 134, 135, 136, 139]);
-
-function matchesCrashSignature(output: string, exitCode: number): boolean {
-  if (CRASH_EXIT_CODES.has(exitCode)) return true;
-  return CRASH_SIGNATURES.some((re) => re.test(output));
-}
-
 function runForeground(
   command: string,
   cwd: string,
@@ -305,81 +163,23 @@ export const execShellTool = defineTool({
     }
     if (args.service && !args.background) return "service=true 只能和 background=true 一起用(常驻服务要在后台跑)。命令未执行。";
     if (args.background) {
-      // 后台命令一定会真正执行,备份放在这里(不像下面 foreground 分支,还有可能被
-      // python-inline 小文件拦截提前返回、命令根本没跑,那种情况不该白白备份一次)。
-      const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
-      ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行——不判定是否针对某个具体文件,任何一次执行都算已有反馈
       const id = await processManager.startManaged(args.command, (ctx.cwd ?? ctx.workspaceRoot), { service: args.service });
-      const started = args.service
+      return args.service
         ? `已在后台启动常驻服务(id=${id}),会话不会等它结束。报告服务可用前先实际探测就绪(如 curl 端口、看日志里的就绪行);不再需要时用 JobStop ${id} 停止。`
         : `已在后台启动(id=${id})。把不依赖结果的事做完,一句话说明状态后结束回合;结果会作为新消息送达,不要等待或轮询。JobOutput 仅用于具体进度查询。`;
-      return dbBackupNotice ? `${dbBackupNotice}\n${started}` : started;
     }
-    const isPythonInline = PYTHON_INLINE_RE.test(args.command);
-    if (isPythonInline) {
-      // 第 1 层:命令里能认出一个"存在且不大"的文件 → 不等攒够次数,第一次就拦下来不执行,
-      // 直接告诉它 Read/Grep 一次到位——这才是"根本上第一次就引导对",而不是纵容它先错3次。
-      const small = findSmallReferencedFile(args.command, ctx.cwd ?? ctx.workspaceRoot);
-      if (small) {
-        return `不用写 python 脚本——${small.rel} 只有 ${(small.bytes / 1024).toFixed(1)}KB,一次 Read 就能读完,` +
-          `或用 Grep 定位关键字,都比现写 -c 脚本更快。命令未执行;如果这份数据确实需要脚本才能处理` +
-          `(比如要跨多个文件聚合、算法本身复杂),说明理由后可以重新发起。`;
-      }
-      pythonInlineStreak += 1;
-    } else { pythonInlineStreak = 0; pythonInlineNudged = false; }
-    // 执行前自动备份命令里涉及的数据库文件(及其 WAL/SHM/journal 边车文件)——硬约束,
-    // 不依赖模型记不记得先备份;备份本身不阻塞、不影响命令是否执行,只是多一份磁盘拷贝。
-    const dbBackupNotice = backupDbFilesBeforeExec(args.command, ctx.cwd ?? ctx.workspaceRoot);
-    ctx.pendingUnverifiedWrites?.clear(); // 真实发起了一次执行(即便报错/中断)——不判定是否针对某个具体文件,任何一次执行都算已有反馈
     // 主代理在前台写"循环 + sleep"等后台任务:任一后台任务完成就提前结束这条轮询(子代理不适用)。
     const watcher = !ctx.subagentDepth && isPollingLoop(args.command) ? watchBackgroundCompletion(ctx, ctx.signal) : undefined;
     const r = await runForeground(args.command, (ctx.cwd ?? ctx.workspaceRoot), watcher?.signal ?? ctx.signal, args.dangerouslyDisableSandbox, ctx.headless, ctx.foregroundRegistry);
     const finishedBy = watcher?.finishedBy();
     watcher?.dispose();
     if (r.converted) return r.stdout; // Ctrl+B 转后台:干净返回,不走下面 exit code/运行时长的拼接
-    if (ctx.headless && ctx.todoWriteRequired && matchesCrashSignature(r.stdout + r.stderr, r.code)) {
-      ctx.todoWriteRequired.done = false; // 崩溃是会改变计划的新信息,重新武装"下一步先过TodoWrite"这道 gate
-    }
     const parts: string[] = [];
-    if (dbBackupNotice) parts.push(dbBackupNotice);
     if (r.stdout.trim()) parts.push(r.stdout.trimEnd());
     if (r.stderr.trim()) parts.push(`[stderr]\n${r.stderr.trimEnd()}`);
     parts.push(finishedBy
       ? `[轮询已提前结束,运行 ${Math.round(r.elapsedMs / 1000)}s] 后台任务「${finishedBy}」已完成,结果会作为新消息送达。不要用循环等待后台任务,结束回合即可。`
       : r.aborted ? `[已中断,运行 ${Math.round(r.elapsedMs / 1000)}s]` : `[exit ${r.code},运行 ${Math.round(r.elapsedMs / 1000)}s]`);
-    if (isPythonInline && pythonInlineStreak >= 3 && !pythonInlineNudged) {
-      pythonInlineNudged = true;
-      parts.push(
-        `[提示] 连续 ${pythonInlineStreak} 次用 python3 -c 内联脚本做一次性分析——简单文本/日志搜索优先用 Grep` +
-        `(支持 context/glob/type,一次到位、不占审批);要通读一份文件再决策,用 Read 一口气读完,别反复换关键词试探;` +
-        `确实需要的复杂解析/多步逻辑,Write 成一个 .py 文件再跑,比每次现写现丢更容易复用调试;范围广、要点分散的调查` +
-        `可以考虑派 explore 子代理去做。`,
-      );
-    }
-    // 包管理器命令(apt-get/apt/dpkg)被中断打断,可能把 dpkg 事务留在半途(interrupted 态)——
-    // 不自动恢复的话,这个损坏会悄悄传染到本次会话之后所有包管理操作,甚至连累到别处
-    // (真实撞见:merge-diff-arc-agi-task 任务,算法本身完全正确,纯因为早先一次 apt-get
-    // 被前台超时强杀在事务中途、dpkg 卡在 interrupted 态,导致 verifier 自己装 curl/uv 也
-    // 失败、pytest 从未跑起来,判了 0 分——这是第2次独立复现同一个具体机制,不是孤立事件)。
-    // 触发条件原本是"仅我们自己的超时打断"(显式排除用户主动 abort)——去掉 timeout 机制后,
-    // DAO 自己已经不会再主动打断任何前台命令,abort(ESC/信号中断)成了这类命令唯一还会被
-    // 打断的途径,所以改成在 abort 时也触发;dpkg --configure -a 本身幂等、安全,多跑一次
-    // 不会有副作用,失败也不影响本次调用正常返回。
-    if (r.aborted && PKG_MGR_TIMEOUT_RE.test(args.command)) {
-      let fix = await runForeground("dpkg --configure -a", (ctx.cwd ?? ctx.workspaceRoot));
-      if (fix.code !== 0) {
-        // 真实撞见(merge-diff-arc-agi-task 复测):第一次恢复尝试就失败过——猜测是刚被杀掉的
-        // 包管理器进程还没来得及释放 dpkg 锁,恢复命令撞了个空。等一小段时间再试一次,
-        // dpkg --configure -a 本身幂等安全,重试不会有副作用,只是给锁释放留出窗口。
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        fix = await runForeground("dpkg --configure -a", (ctx.cwd ?? ctx.workspaceRoot));
-      }
-      parts.push(
-        fix.code === 0
-          ? "[自动恢复] 检测到包管理器命令被中断打断,已跑 `dpkg --configure -a` 修复 dpkg 状态,可以重试。"
-          : `[自动恢复失败] 检测到包管理器命令被中断打断,尝试 \`dpkg --configure -a\` 修复但仍失败(已重试1次)——继续前建议手动确认 dpkg 状态。${fix.stderr.trim() ? `\n[恢复命令输出]\n${fix.stderr.trim()}` : ""}`,
-      );
-    }
     return spillOutput(parts.join("\n"), (ctx.cwd ?? ctx.workspaceRoot));
   },
 });

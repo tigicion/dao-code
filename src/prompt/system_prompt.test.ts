@@ -91,19 +91,34 @@ describe("buildSystemPrompt (zh)", () => {
     expect(p).toContain("/skillify");
   });
 
-  it("injects env snapshot when provided", () => {
-    const p = buildSystemPrompt({
-      modelId: "m",
-      toolSummaries: "- a:b",
-      envSnapshot: "- 可用语言/工具: node v20.0.0\n- Git 分支: master (干净)",
-    });
-    expect(p).toContain("可用语言/工具: node v20.0.0");
-    expect(p).toContain("Git 分支: master (干净)");
+  it("系统提示 Environment 段含平台与 git 分支,不含工具链版本", () => {
+    const base = { modelId: "m", toolSummaries: "- a:b", cwd: "/w", platform: "darwin" };
+    const zh = buildSystemPrompt({ ...base, git: { isRepo: true, branch: "master" } });
+    expect(zh).toContain("- 平台:darwin");
+    expect(zh).toContain("- Git 仓库:是,当前分支 master");
+    const en = buildSystemPrompt({ ...base, lang: "en", git: { isRepo: true, branch: "master" } });
+    expect(en).toContain("- Platform: darwin");
+    expect(en).toContain("- Git repository: yes, current branch master");
+    for (const p of [zh, en]) {
+      for (const s of ["node v", "python3", "可用语言", "Available languages", "Top-level", "顶层", "{env_snapshot}", "{date}", "{git}", "日期:", "Date:"]) {
+        expect(p).not.toContain(s);
+      }
+    }
   });
 
-  it("renders no stray placeholder text when env snapshot is omitted", () => {
-    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b" });
-    expect(p).not.toContain("{env_snapshot}");
+  it("Environment 段:非 git 仓库 / 分离 HEAD / 未提供", () => {
+    const b = { modelId: "m", toolSummaries: "- a:b" };
+    expect(buildSystemPrompt({ ...b, git: { isRepo: false } })).toContain("- Git 仓库:否");
+    expect(buildSystemPrompt({ ...b, lang: "en", git: { isRepo: false } })).toContain("- Git repository: no");
+    expect(buildSystemPrompt({ ...b, git: { isRepo: true } })).toContain("- Git 仓库:是(分离 HEAD)");
+    expect(buildSystemPrompt({ ...b, lang: "en", git: { isRepo: true } })).toContain("- Git repository: yes (detached HEAD)");
+    const none = buildSystemPrompt(b);
+    expect(none).toContain("- Git 仓库:(未知)");
+  });
+
+  it("同样输入两次构建字节一致(前缀稳定)", () => {
+    const o = { modelId: "m", toolSummaries: "- a:b", cwd: "/w", platform: "linux", git: { isRepo: true, branch: "main" } };
+    expect(buildSystemPrompt(o)).toBe(buildSystemPrompt(o));
   });
 
   it("interactive 省略/true → 不出现无人值守的会话特定指引", () => {
@@ -118,18 +133,6 @@ describe("buildSystemPrompt (zh)", () => {
     expect(p).toContain("会话特定指引");
     expect(p).toContain("AskUserQuestion 不会有人来回答");
     expect(p).toContain("合理默认");
-  });
-
-  it("interactive: false → 强制要求开局先用 TodoWrite 拆子步骤(headless 没有中途纠偏机会)", () => {
-    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", interactive: false });
-    expect(p).toContain("第一步必须先调用 TodoWrite 把任务拆成具体子步骤");
-  });
-
-  it("interactive 省略/true → 不出现 headless 专属的 TodoWrite 强制要求(交互式让模型自己判断)", () => {
-    const p1 = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b" });
-    const p2 = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", interactive: true });
-    expect(p1).not.toContain("第一步必须先调用 TodoWrite 把任务拆成具体子步骤");
-    expect(p2).not.toContain("第一步必须先调用 TodoWrite 把任务拆成具体子步骤");
   });
 
   it("行动纪律区分'设计决定'与'行为预测':说'让我测试一下'却用文字模拟结果算破戒", () => {
@@ -225,18 +228,6 @@ describe("buildSystemPrompt (en)", () => {
     expect(p).toContain("Session-Specific Guidance");
     expect(p).toContain("AskUserQuestion has no one to answer it");
     expect(p).toContain("reasonable default");
-  });
-
-  it("interactive: false → requires TodoWrite plan up front (no one available to redirect mid-course)", () => {
-    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en", interactive: false });
-    expect(p).toContain("the first step must be calling TodoWrite to break the task into concrete sub-steps");
-  });
-
-  it("interactive omitted/true → no headless-only TodoWrite requirement (interactive lets the model judge)", () => {
-    const p1 = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en" });
-    const p2 = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b", lang: "en", interactive: true });
-    expect(p1).not.toContain("the first step must be calling TodoWrite to break the task into concrete sub-steps");
-    expect(p2).not.toContain("the first step must be calling TodoWrite to break the task into concrete sub-steps");
   });
 
   it("interactive 省略/true → no unattended-session guidance", () => {

@@ -305,16 +305,9 @@ async function afterTools(tc: TurnCtx, calls: ToolCall[], results: ToolMessage[]
 export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   try { return await runTurnInner(deps); }
   catch (error) {
-    // 补齐悬空的 tool_call,否则下一次请求 400。有 durable 日志时按记录还原结果。
-    const store = deps.ctx.durableStore;
-    const scope = deps.ctx.toolScope ?? "root";
-    try { deps.session.messages = repairToolPairs(deps.session.messages, store, scope); }
-    catch { deps.session.messages = repairToolPairs(deps.session.messages); }
-    if (store) {
-      // 只有本回合停了;后台代理可能仍在执行工具。
-      try { store.markInterruptedTools(scope); } catch { /* 保留原始错误 */ }
-      try { await deps.onCheckpoint?.(); } catch { /* 存储不可用时修复后的历史仍留在内存 */ }
-    }
+    // 补齐悬空的 tool_call(结果未知,先核实),否则下一次请求 400。
+    deps.session.messages = repairToolPairs(deps.session.messages);
+    try { await deps.onCheckpoint?.(); } catch { /* 存储不可用时修复后的历史仍留在内存 */ }
     return deps.signal?.aborted
       ? { kind: "interrupted", reason: "user" }
       : { kind: "failed", error: error instanceof Error ? error : new Error(String(error)) };
@@ -382,8 +375,8 @@ async function runTurnInner(deps: TurnDeps): Promise<TurnOutcome> {
       return { kind: "completed" };
     }
 
-    // durable 模式下执行前先落盘(崩溃后可按日志判断哪些工具已执行)。
-    if (deps.ctx.durableStore) await deps.onCheckpoint?.();
+    // 执行前先落盘:崩溃后续写能看到这批 tool_call,补"结果未知,先核实"而不是凭空丢掉。
+    await deps.onCheckpoint?.();
     // 模型答完、执行前被取消:每个 tool_call 必须配一条结果,否则下次请求 400。
     if (signal?.aborted) {
       session.messages.push(...calls.map((c): ToolMessage => ({ role: "tool", tool_call_id: c.id, content: "[已取消] 用户中断本回合,未执行该工具。" })));

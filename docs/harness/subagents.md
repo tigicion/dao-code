@@ -68,31 +68,31 @@ interface AgentDef {
 
 ## 后台并行 + 异步回灌
 
-`SessionScheduler` 是 TTY、REPL 和一次性 CLI 启动主回合、消费后台结果的唯一入口。同一会话至多有一个主回合;执行期间到达的结果只在工具调用/结果配对完整后的安全边界注入。
+`SessionScheduler` 是 Ink 交互态和一次性(headless,含管道 stdin)运行启动主回合、消费后台结果的唯一入口。同一会话至多有一个主回合;执行期间到达的结果只在工具调用/结果配对完整后的安全边界注入。
 
 主会话做完独立工作后,单独调用 `TaskWait({ids:["agent-a","proc-1"],mode:"all"})`。`any` 等任一完成,`all` 等全部成功;任一失败、取消确认或 attention 可提前解除等待。非目标任务的普通成功结果在显式等待期间暂存。手动 TaskCreate 待办和前台任务不能等待;子代理不暴露 TaskWait。
 
-工具立即返回 ready 或 waiting,不会占用一个等待后台结束的工具 Promise。`runTurn` 先保存配对结果,再返回 `TurnOutcome.waiting`;调度器重新检查完成条件,避免保存期间发生完成导致漏唤醒。等待期间没有模型请求或结果查询定时器。未显式等待的一次性/非 TTY 入口在尚有后台执行时建立兼容性等待,维持进程存活。
+工具立即返回 ready 或 waiting,不会占用一个等待后台结束的工具 Promise。`runTurn` 先保存配对结果,再返回 `TurnOutcome.waiting`;调度器重新检查完成条件,避免保存期间发生完成导致漏唤醒。等待期间没有模型请求或结果查询定时器。未显式等待的一次性运行在尚有后台执行时建立兼容性等待,维持进程存活。
 
 - 用户输入解除原等待,优先处理新意图;后台工作继续。
 - Esc 暂停自动续跑,保留未消费的结果;新输入恢复。暂停不等于取消后台任务。
 - TaskStop/KillShell 发出取消请求;真实执行先进入 canceling,执行器退出后才确认 canceled。无法取消的 adopt Promise 不伪报停止。
 - TaskUpdate 只允许手动待办改变终态;真实执行由生命周期结算。
-- V2 会话通过 `dao -c [id]`、TTY/REPL `/resume <id>` 恢复原 sessionId。SQLite WAL/FULL 保存任务、事件、等待和工具检查点；消息追加与事件确认同事务提交。已有活 owner 时拒绝并发恢复。
-- 显式后台 Bash 由独立 runner 执行。DAO 被 SIGKILL 后命令继续，重启可认证接回；离线完成依靠持久终态收据导入，不重跑命令。普通退出/SIGTERM 请求取消；`/quit --keep-background` 保留 runner。Ctrl+B 接管的旧式进程标记 `legacy-adopted`，不承诺跨进程恢复。
-- 有效 waiting 自动恢复；paused、运行中的中断回合、unknown 和未决工具保持暂停。暂停不是终态，不产生自动模型请求。连接断开只做有限次数本地 I/O 重连，耗尽后需核实。
-- 子代理仍在 DAO 进程内执行。崩溃后显示 interrupted，检查点按 run 保存；`/recovery continue <taskId> <指令>` 显式创建新 run。旧运行的工具不自动重放。
-- `/recovery` 展示未决操作和任务。先只读核实，再由用户 `/recovery resolve <scope> <toolCallId> <具体核实决定>` 处理工具结果；未知 Shell 用 `/recovery decide <taskId> <completed|failed|canceled> <证据>`。普通“继续”不解除副作用阻塞。
-- JSON 旧存档只迁移历史，不能接回旧任务；V2 JSON 导出标记为历史快照，SQLite 损坏、版本不兼容不静默回退。新恢复机制支持本地 macOS/Linux，Windows 和网络文件系统不支持。
+- 会话通过 `dao -c [id]` 或交互态 `/resume <id>` 恢复原 sessionId。消息只存 `state.json`;后台运行快照、未送达事件、已送达事件 id、等待和子代理消息存 `background.json`,两者都是临时文件 + fsync + rename 原子写。先写 state.json 再写后台检查点:中间崩溃最多重复送达一次后台结果,不会丢。会话目录的 `owner.lock` 记录持有进程的身份(pid + 启动时间),持有者还活着时拒绝第二个进程恢复同一会话。
+- 显式后台 Bash 由独立 runner 执行。DAO 被 SIGKILL 后命令继续，重启可认证接回；离线完成依靠持久终态收据导入，不重跑命令。停止时先核实 runner 仍是当初那个进程(pid + 启动时间,防 pid 复用),再向它发 SIGTERM,由它停掉整个进程组并写终态收据;runner 已不在但命令进程还活着时,核实命令进程身份后直接停它的进程组;都对不上就不发信号,结果按未知上报。普通退出/SIGTERM 请求取消；`/quit --keep-background` 保留 runner。Ctrl+B 接管的旧式进程标记 `legacy-adopted`，不承诺跨进程恢复。
+- 有效 waiting 自动恢复；上次是 paused/running 或有待处理后台结果时先暂停一次,用户发消息即继续。结果未知(unknown)或已中断(interrupted)的运行不挡自动唤醒,作为需要处理的事件交给模型。连接断开只做有限次数本地 I/O 重连，耗尽后按结果未知上报。
+- 子代理仍在 DAO 进程内执行,不支持续跑:重启时仍在跑的子代理以 failed 结算并送达模型,由模型决定是否重新派发。旧运行的工具不自动重放。
+- 崩溃时已发出但没有结果的工具调用,续写时补一条"结果未知,先核实"的工具结果:模型必须先只读核实实际效果,禁止自动重试。
+- 只有 `session.db`(旧版 SQLite 存储)的会话:没有 state.json 时无法续写;有 state.json 时只恢复消息,后台状态为空,不迁移。background.json 损坏时拒绝打开,不静默回退。恢复机制支持本地 macOS/Linux。
 
-主要实现位于 `src/agent/background_runtime.ts`、`background_delivery.ts`、`session_scheduler.ts` 和 `src/tools/task_wait.ts`。`--obs` 可记录等待登记/激活/解除、唤醒原因、投递和去重事件,不附带任务正文;Runtime diagnostics 提供请求数、等待期请求数、累计等待时长、队列及订阅数。
+主要实现位于 `src/agent/background_runtime.ts`、`background_delivery.ts`、`session_scheduler.ts` 和 `src/tools/task_wait.ts`。Runtime diagnostics 提供请求数、等待期请求数、累计等待时长、队列及订阅数。
 
 确定性验收命令:
 
 ```sh
 npx vitest run src/agent/background_runtime.test.ts src/agent/session_scheduler.test.ts src/agent/background_wait.integration.test.ts
 node scripts/verify-background-wait.mjs
-node scripts/verify-background-wait.mjs --repl
+node scripts/verify-background-wait.mjs --stdin
 ```
 
 CLI 脚本使用脚本化模型响应及真实 Shell/FIFO,验证等待期零请求与一次唤醒,不访问模型服务。真实模型是否遵循 TaskWait 指引需另行回放验收。
@@ -101,7 +101,7 @@ CLI 脚本使用脚本化模型响应及真实 Shell/FIFO,验证等待期零请�
 第二期验收入口（真实进程测试需要本机子进程、文件通知与本地 socket 权限）：
 
 ```sh
-npx vitest run src/session/durable_store.test.ts src/tools/managed_shell.test.ts
+npx vitest run src/session/background_store.test.ts src/tools/managed_shell.test.ts
 node --import tsx scripts/verify-background-recovery.ts
 bun build src/index.ts --compile --outfile /tmp/dao-recovery
 DAO_RECOVERY_TEST_BINARY=/tmp/dao-recovery node --import tsx scripts/verify-background-recovery.ts
@@ -109,7 +109,7 @@ node --import tsx scripts/verify-background-recovery-live.mjs running
 # 其他真实 GLM 场景：offline、all、paused、agent、unknown
 ```
 
-真实模型验收脚本使用当前 GLM-5.3-joybuilder 配置，创建隔离临时工作区；记录请求计数、稳定 runId、启动次数和恢复状态，不记录 API 密钥。`running/offline/all` 应正常处理结果，`paused/agent/unknown` 恢复后保持暂停且主模型请求为零。
+真实模型验收脚本使用当前 GLM-5.3-joybuilder 配置，创建隔离临时工作区；记录请求计数、稳定 runId、启动次数和恢复状态，不记录 API 密钥。`running/offline/all` 应正常处理结果。`paused/agent/unknown` 重启时因上次暂停或有待处理的后台结果先暂停一次、主模型请求为零,用户发消息即继续;`agent` 场景里中断的子代理以 failed 结算(不再是 interrupted),`unknown` 结果作为需要处理的事件交给模型,不再挡住之后的自动唤醒。
 
 交互模式按 `Ctrl+T` 查看已登记子代理的本地实时记录,`↑/↓` 选任务、`PgUp/PgDn` 翻历史、`Esc` 关闭且不中断任务;面板不消费通知或 TaskOutput 游标。
 

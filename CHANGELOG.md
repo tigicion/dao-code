@@ -4,6 +4,37 @@
 
 ## [Unreleased]
 
+### 变更(精简,破坏性)
+
+- 不再自动加载工作区 `.env`(包括 `DEEPSEEK_API_KEY` / `ARK_API_KEY` / `DAO_*`),请改在 shell 里 `export`。原因:不受信任仓库的 `.env` 能在信任检查之前设置 `DAO_TRUST` / `DAO_AUTO_APPROVE`。
+- 删除 `--obs`(Laminar 观测旁路),现在是未知参数,退出码 2。
+- 删除 `/recovery`。崩溃后续写时,已发出但没有结果的工具调用补一条"结果未知,先核实"的结果。
+- 删除代码库地图与 `DAO_REPO_MAP_TOKENS`。
+- 删除非 TTY 的 readline REPL:管道 stdin 读完后作为一条一次性提示词运行,管道里的 `/命令` 不再分发。
+- 会话改存 `state.json` + `background.json`(会话锁 `owner.lock`),移除 SQLite / `better-sqlite3`。只有 `session.db` 的旧会话续写时只恢复消息,后台运行不恢复;不带 id 的 `dao -c` 找不到本版本之前创建的会话,请用 `dao -c <id>`。
+- 系统提示的环境段不再列出工具链版本。
+
+### 变更
+
+- headless 运行不再强制首步调用 `TodoWrite`。
+- `Write` 不再拒绝对同一文件的第二次整文件重写。
+- `Bash` 不再自动备份数据库文件,也不再自动运行 `dpkg --configure -a`。
+- 内置斜杠命令优先于同名的自定义命令与技能;`/help` 由命令表生成。
+- 选择器显示的行号与数字键一致。
+- 结果未知或已中断的后台运行不再挡住自动唤醒,作为需要处理的事件交给模型。
+- stdin 是终端而 stdout 被重定向(如 `dao > log`)时,在 stderr 提示正在等输入(Ctrl-D 结束)。
+
+### 修复
+
+- `/config` 可以正常使用。
+- Ctrl-C / SIGTERM 退出时先把后台状态落成 paused,`dao -c` 不再自动续跑被停掉的轮次。
+
+### 工程
+
+- `index.ts` 拆为组合根,参数解析、子命令、装配、headless 与交互运行移到 `src/cli/*`;斜杠命令合并为 `src/commands/slash.ts` 单一命令表;`App.tsx` 拆出行渲染、状态栏、选项构造与输入编辑,七个选择器合并为通用 `usePicker`。
+- 删除启动时的工具链探测、补投递队列与逐工具预写日志。
+- 移除依赖 `better-sqlite3`、`@types/better-sqlite3`、`web-tree-sitter`、`tree-sitter-wasms`、`@lmnr-ai/lmnr`。
+
 ## [0.6.0] - 2026-12-01
 
 ### 变更(破坏性)

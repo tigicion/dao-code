@@ -3,6 +3,10 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { render } from "ink-testing-library";
 import { App } from "./App.js";
 import type { AppDeps } from "./types.js";
+import { createSlashCommands, type SlashDeps } from "../../commands/slash.js";
+
+// 真实内置命令表(建表不触碰依赖):补全与暂停判断照实际表走。
+const COMMANDS = createSlashCommands({} as SlashDeps).list();
 import { setLang } from "../../i18n/i18n.js";
 
 const delay = (ms = 40) => new Promise((r) => setTimeout(r, ms));
@@ -10,6 +14,7 @@ const DOWN = "\x1B[B";
 
 function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
   return {
+    commands: COMMANDS,
     welcome: {
       info: { model: "m", thinking: "max", cwd: "/x", version: "0.1.0", branch: "main" },
       caps: { tier: "none", isTTY: true, columns: 80 },

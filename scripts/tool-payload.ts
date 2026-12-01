@@ -1,5 +1,5 @@
 // 统计每轮发给模型的内置工具 payload(函数名+描述+参数 schema 的 JSON 字符数/字节数)。
-// 口径:src/tools/ 下所有导出的工具对象注册进 registry(不连 MCP,不含按配置注册的 LSP/RepoMap),
+// 口径:src/tools/ 下所有导出的工具对象注册进 registry(不连 MCP,不含按配置注册的 LSP),
 // 取默认模式下真正发给模型的 tools 数组。用法:npx tsx scripts/tool-payload.ts [en]
 import { readdirSync } from "node:fs";
 import path from "node:path";
@@ -8,8 +8,8 @@ import { ToolRegistry } from "../src/tools/registry.js";
 import type { Tool } from "../src/tools/types.js";
 
 const toolsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "tools");
-// 按配置/条件注册的不计入默认口径:LSP/RepoMap 需配置开启,ToolSearch 仅在配置了 MCP 时注册。
-const CONFIG_GATED = new Set(["LSP", "lsp", "RepoMap", "repo_map", "ToolSearch"]);
+// 按配置/条件注册的不计入默认口径:LSP 需配置开启,ToolSearch 仅在配置了 MCP 时注册。
+const CONFIG_GATED = new Set(["LSP", "lsp", "ToolSearch"]);
 const lang = process.argv[2] === "en" ? "en" : "zh";
 
 const registry = new ToolRegistry();

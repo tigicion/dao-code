@@ -3,8 +3,8 @@ import {mkdirSync} from "node:fs";
 import path from "node:path";
 import {durableText} from "../session/durable_file.js";
 import {clampOutput} from "../tools/output.js";
-import { toolBatch, toolExecution } from "../session/tool_execution.js";
-import type { DurableStore, BackgroundCheckpoint } from "../session/durable_store.js";
+import { toolBatch } from "../session/tool_execution.js";
+import type { BackgroundStore, BackgroundCheckpoint } from "../session/background_store.js";
 import { spillOutput } from "../tools/spill.js";
 import { randomUUID } from "node:crypto";
 import { isTerminal, type BackgroundEvent, type ExecutionEvent, type ExecutionSnapshot, type ExecutionSource, type WaitHandle, type WaitRequest } from "./background_types.js";
@@ -12,13 +12,13 @@ import { isTerminal, type BackgroundEvent, type ExecutionEvent, type ExecutionSn
 /** In-memory event inbox. Only the scheduler acknowledges events; observers never consume them. */
 export class BackgroundRuntime {
   sessionId: string = randomUUID();
-  store?: DurableStore;
+  store?: BackgroundStore;
   fault?: Error;
   private desiredState: BackgroundCheckpoint["state"] = "idle";
   private consumed = new Set<string>();
   private readyWaits = new Set<string>();
   private disposedCheckpoint?: BackgroundCheckpoint;
-  bind(store: DurableStore) {
+  bind(store: BackgroundStore) {
     this.store = store; this.sessionId = store.sessionId;
     this.disposedCheckpoint=undefined;this.fault=undefined;this.consumed.clear();this.readyWaits.clear();this.activated.clear();this.seq=0;
     this.runs.clear(); this.latest.clear(); this.inbox.clear(); this.waits.clear();
@@ -41,13 +41,9 @@ export class BackgroundRuntime {
   private seq = 0;
   readonly counters = { waitsRegistered: 0, waitsReleased: 0, wakesScheduled: 0, eventsDelivered: 0, eventsDeduplicated: 0, modelRequests: 0, modelRequestsWhileWaiting: 0, waitDurationMs: 0 };
   private activated = new Map<string, number>();
-  record(name: string, fields: Record<string, string | number> = {}) {
-    try { this.trace?.(name, { sessionId: this.sessionId, ...fields }); } catch { /* diagnostics never control execution */ }
-  }
   activate(handle: WaitHandle) {
     if (!this.waits.has(handle.waitId)) throw new Error("等待已失效。");
     this.activated.set(handle.waitId, Date.now());
-    this.record("wait_activated", { waitId: handle.waitId, count: handle.targets.length });
   }
   modelRequested() { this.counters.modelRequests++; if (this.activated.size) this.counters.modelRequestsWhileWaiting++; }
   diagnostics() { return { ...this.counters, activeWaits: this.waits.size, subscribers: this.listeners.size, pendingEvents: this.inbox.size }; }
@@ -58,14 +54,14 @@ export class BackgroundRuntime {
   private listeners = new Set<() => void>();
   private unsubscribers: (() => void)[];
   private closed = false;
-  constructor(sources: ExecutionSource[] = [], private workspaceRoot = process.cwd(), private trace?: (name: string, fields: Record<string, string | number>) => void) {
+  constructor(sources: ExecutionSource[] = [], private workspaceRoot = process.cwd()) {
     this.unsubscribers = sources.map((s) => s.subscribe((e) => this.publish(e)));
   }
   renderResult(text: string) {
     if(!this.store)return spillOutput(text,this.workspaceRoot,24000);
     if(text.length<=24000)return text;
     const hash=createHash("sha256").update(text).digest("hex"),dir=path.join(this.store.dir,"results"),file=path.join(dir,`${hash}.txt`);
-    mkdirSync(dir,{recursive:true,mode:0o700});durableText(file,text);this.store.addAttachment(file,hash);
+    mkdirSync(dir,{recursive:true,mode:0o700});durableText(file,text);
     return clampOutput(text,24000)+`\n[完整输出已持久保存：${file}]`;
   }
   subscribe(cb: () => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
@@ -77,12 +73,9 @@ export class BackgroundRuntime {
     const batch = event.snapshot.batch ?? old?.batch ?? (event.type === "started" ? toolBatch.getStore() : undefined);
     const s = batch ? { ...event.snapshot, batch } : event.snapshot;
     if (event.type !== "started" && !old) return; // old session/run after a reset
-    if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; this.record("event_deduplicated", { taskId: s.taskId, runId: s.runId }); return; }
+    if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; return; }
     const producesEvent = event.type !== "progress" && event.type !== "started" && (event.type !== "message" || event.requiresAttention);
-    try { if (!producesEvent) this.store?.atomic(()=>{
-      this.store!.saveRun(s);
-      if(event.type==="started" && s.kind==="agent")this.store!.setLaunch(s.runId,{tool:toolExecution.getStore()});
-    }); } catch (error) { this.fault=error as Error; this.notify(); return; }
+    try { if (!producesEvent) this.store?.saveRun(s); } catch (error) { this.fault=error as Error; this.notify(); return; }
     this.runs.set(s.runId, { ...s });
     if (event.type === "started") this.latest.set(s.taskId, s.runId);
     if (producesEvent) {
@@ -114,7 +107,6 @@ export class BackgroundRuntime {
   acknowledge(ids: string[]) {
     let count = 0; for (const id of ids) { this.consumed.delete(id); if (this.inbox.delete(id)) count++; }
     this.counters.eventsDelivered += count;
-    if (count) this.record("event_delivered", { count });
     this.gc();
   }
   prepare(request: WaitRequest): { handle: WaitHandle; ready: boolean } {
@@ -128,7 +120,7 @@ export class BackgroundRuntime {
     });
     const handle: WaitHandle = { waitId: randomUUID(), sessionId: this.sessionId, targets, mode: request.mode, observedSeq: this.seq };
     this.waits.set(handle.waitId, handle);
-    this.counters.waitsRegistered++; this.record("wait_registered", { waitId: handle.waitId, count: targets.length, mode: handle.mode });
+    this.counters.waitsRegistered++;
     return { handle, ready: this.ready(handle) };
   }
   ready(handle: WaitHandle): boolean {
@@ -150,7 +142,6 @@ export class BackgroundRuntime {
       const durationMs = started === undefined ? 0 : Date.now() - started;
       this.activated.delete(handle.waitId);
       this.counters.waitsReleased++; this.counters.waitDurationMs += durationMs;
-      this.record("wait_released", { waitId: handle.waitId, durationMs });
     }
     this.gc();
   }
