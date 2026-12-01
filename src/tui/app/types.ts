@@ -8,6 +8,10 @@ import type { Provider } from "../../config/profiles.js";
 import type { AccountModels } from "../../config/model_catalog.js";
 import type { ContentPart } from "../../client/types.js";
 import type { TabAttention } from "../tab_attention.js";
+import type { Semantic } from "../theme.js";
+
+// 语义色 → 当前背景下的终端色值(随 /theme 切换)。
+export type Paint = (sem: Semantic) => string;
 
 // transcript 里一条已完成的条目(进 <Static>,终端原生滚动)。
 export type TranscriptItem =

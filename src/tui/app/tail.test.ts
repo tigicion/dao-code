@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { tail } from "./App.js";
+import { tail } from "./format.js";
 
 describe("tail(软换行感知的动态区限高)", () => {
   it("全部放得下:原样返回", () => {
