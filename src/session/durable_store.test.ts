@@ -27,13 +27,13 @@ describe("durable recovery transactions", () => {
     it("persists a handle-free wait and restores it event-driven", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); const first = new Session("system", "test"); const firstScheduler = new SessionScheduler({ runtime: r, session: first, save: () => s.saveBackground(r.checkpoint()), user: async () => { }, run: async () => ({ kind: "completed" }) }); firstScheduler.recover(); firstScheduler.submit("go"); await firstScheduler.settled(); expect(firstScheduler.status().state).toBe("waiting"); const stored = s.background()!; expect(stored.state).toBe("waiting"); expect(stored.wait).toBeUndefined(); expect(JSON.stringify(stored)).not.toMatch(/"mode"|"targets"/); s.close(); const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: restored, session, save: () => next.saveBackground(restored.checkpoint()), user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.settled(); expect(scheduler.status().state).toBe("waiting"); expect(calls).toBe(0); restored.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); await scheduler.finished(); expect(calls).toBe(1); expect(next.pendingEvents()).toHaveLength(0); scheduler.close(); });
     it("preserves paused state even when completion arrives offline", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.setState("paused"); s.saveBackground(r.checkpoint()); r.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: r, session, save: () => { }, user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.finished(); expect(scheduler.status().state).toBe("paused"); expect(calls).toBe(0); expect(s.pendingEvents()).toHaveLength(1); scheduler.close(); });
     it("fails closed for corrupt or future database versions", () => { const s = open(); s.db.exec("PRAGMA user_version=99"); s.close(); expect(() => open(s.dir)).toThrow(/版本/); writeFileSync(path.join(s.dir, "session.db"), "corrupt"); expect(() => open(s.dir)).toThrow(); });
-    it("unknown recovery clears the old wait before persisting paused", async () => {
+    it("重启时等待目标结果未知:不再暂停,直接带着 unknown 事件唤醒模型并清掉旧等待", async () => {
         const store=open(),runtime=new BackgroundRuntime();runtime.bind(store);
         runtime.publish({type:"started",snapshot:run});runtime.prepare({ids:[run.taskId],mode:"all"});
         store.saveBackground(runtime.checkpoint());runtime.publish({type:"unknown",snapshot:{...run,status:"unknown"},eventId:"unknown"});
         let calls=0;const scheduler=new SessionScheduler({runtime,session:new Session("sys","test"),save:()=>store.saveBackground(runtime.checkpoint()),user:async()=>{},run:async()=>{calls++;return {kind:"completed"};}});
         scheduler.recover();store.saveBackground(runtime.checkpoint());await scheduler.finished();
-        expect(store.background()?.state).toBe("paused");expect(store.background()?.wait).toBeUndefined();expect(runtime.activeWaits).toBe(0);expect(calls).toBe(0);scheduler.close();
+        expect(store.background()?.state).toBe("idle");expect(store.background()?.wait).toBeUndefined();expect(runtime.activeWaits).toBe(0);expect(calls).toBe(1);expect(store.pendingEvents()).toHaveLength(0);scheduler.close();
     });
     it("旧 all 等待记录:部分完成不唤醒,全部完成才唤醒;之后的新等待不再带句柄", async () => {
         const s = open(); const r = new BackgroundRuntime(); r.bind(s);
@@ -60,6 +60,25 @@ describe("durable recovery transactions", () => {
 });
 
 describe("重启恢复:中断的子代理", () => {
+    it("已中断的后台运行不再挡住自动唤醒:中断事件和之后的新结果都直接交给模型", async () => {
+        const s = open(); const r = new BackgroundRuntime(); r.bind(s);
+        r.publish({ type: "started", snapshot: run });
+        r.publish({ type: "interrupted", snapshot: { ...run, status: "interrupted" }, requiresAttention: true, eventId: "run-1:interrupted" });
+        s.saveBackground(r.checkpoint());
+        let calls = 0; const session = new Session("sys", "test");
+        const scheduler = new SessionScheduler({ runtime: r, session, save: () => s.saveBackground(r.checkpoint()), user: async () => {}, run: async () => { calls++; return { kind: "completed" }; } });
+        scheduler.recover(); await scheduler.finished();
+        scheduler.submit("继续"); await scheduler.finished(); // 重启后有待处理事件:先暂停,用户发一条消息
+        expect(calls).toBe(1);
+        expect(r.snapshot("shell-1")?.status).toBe("interrupted");
+        const next = { ...run, taskId: "shell-2", runId: "run-2" };
+        r.publish({ type: "started", snapshot: next });
+        r.publish({ type: "completed", snapshot: { ...next, status: "completed" } });
+        await scheduler.finished();
+        expect(calls).toBe(2); // 没有用户输入也被唤醒
+        expect(scheduler.status().state).toBe("idle");
+        scheduler.close();
+    });
     it("重启时仍在跑的子代理直接标 failed(不再要求 /recovery continue),用户一发消息就能继续且收到失败结果", async () => {
         const { recoverBackground } = await import("./recovery.js");
         const { createTaskManager } = await import("../agent/tasks.js");

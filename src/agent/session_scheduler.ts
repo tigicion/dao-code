@@ -41,13 +41,12 @@ export class SessionScheduler {
     this.state="recovering";
     const b=this.deps.runtime.store?.background();
     if(!b) {this.state="idle";this.notify();return;}
-    const unsafe=this.deps.runtime.snapshots().some(s=>s.status==="unknown"||s.status==="interrupted");
-    if(b.state==="waiting" && b.wait && !unsafe) {
+    if(b.state==="waiting" && b.wait) {
       this.wait=b.wait;
       try {this.deps.runtime.ready(b.wait);this.state="waiting";this.deps.runtime.activate(b.wait);}
       catch(error){this.state="paused";this.deps.notice?.(`[等待恢复失败] ${String(error)}`);}
-    } else if(b.state==="waiting" && !b.wait && !unsafe && this.deps.runtime.awaited().length) this.state="waiting";
-    else this.state=b.state==="paused"||b.state==="running"||unsafe||this.deps.runtime.events().length?"paused":"idle";
+    } else if(b.state==="waiting" && !b.wait && this.deps.runtime.awaited().length) this.state="waiting";
+    else this.state=b.state==="paused"||b.state==="running"||this.deps.runtime.events().length?"paused":"idle";
     if(this.state==="paused") {this.wait??=b.wait;this.release();this.deps.runtime.setState("paused",true);this.deps.notice?.(t("sched.recoveryPaused") + "\n");}
     this.notify();this.schedule();
   }
@@ -125,9 +124,6 @@ export class SessionScheduler {
   }
   private async pump() {
     if (this.active || !this.canRun()) return;
-    if(!this.inputs.length && this.deps.runtime.snapshots().some(s=>s.status==="unknown"||s.status==="interrupted")) {
-      this.pause(); this.deps.notice?.(t("sched.needsVerify") + "\n");return;
-    }
     this.active = true;
     const epoch = this.epoch;
     this.release(); this.state = "running";
