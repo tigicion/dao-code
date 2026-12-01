@@ -2,7 +2,7 @@
 import { SessionScheduler } from "../agent/session_scheduler.js";
 import { sanitizeHistoryForResume } from "../agent/loop.js";
 import { withCurrentSystemPrompt } from "../session/resume_prompt.js";
-import { createSessionStore, findResumable, loadState } from "../session/log.js";
+import { createSessionStore, findResumable, loadState, resumeFailure } from "../session/log.js";
 import { runHooks } from "../hooks/hooks.js";
 import type { Runtime } from "./runtime.js";
 
@@ -18,12 +18,14 @@ export async function readStdinPrompt(input: NodeJS.ReadableStream): Promise<str
 export async function runHeadless(rt: Runtime, prompt: string, write: (s: string) => void = (s) => process.stdout.write(s)): Promise<void> {
   const { session, opts, workspaceRoot, sessionsDir, backgroundRuntime } = rt;
   const previous = opts.continue ? (opts.resumeId ? loadState(sessionsDir, opts.resumeId) : findResumable(sessionsDir, workspaceRoot)) : null;
+  // 指名续写却读不到:报错退出,不悄悄另起新会话。
+  if (opts.continue && opts.resumeId && !previous) throw new Error(resumeFailure(sessionsDir, opts.resumeId));
   if (previous) {
-    session.messages = withCurrentSystemPrompt(previous.storageVersion === 2 ? previous.messages : sanitizeHistoryForResume(previous.messages), rt.systemPrompt);
+    session.messages = withCurrentSystemPrompt(sanitizeHistoryForResume(previous.messages), rt.systemPrompt);
     session.setModel(previous.model);
     Object.assign(session.usage, previous.usage);
   }
-  const store = createSessionStore(sessionsDir, previous?.id, { cwd: workspaceRoot, durable: true });
+  const store = createSessionStore(sessionsDir, previous?.id);
   await rt.bindStore(store);
   // hook:SessionStart 注入 + UserPromptSubmit 裁决 + SessionEnd(与交互态同等防护;一次性运行同样触发 SessionEnd)。
   await rt.injectSessionStart();

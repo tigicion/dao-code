@@ -2,6 +2,7 @@
 // 分发顺序:命令表(含内置 prompt 命令) → 自定义命令(.dao/commands) → 可 /调用的技能 → 未知命令提示。
 import type { Session } from "../session/session.js";
 import type { SessionStore } from "../session/log.js";
+import type { DurableStore } from "../session/durable_store.js";
 import type { SessionScheduler } from "../agent/session_scheduler.js";
 import type { TaskManager } from "../agent/tasks.js";
 import type { BackgroundRuntime } from "../agent/background_runtime.js";
@@ -74,7 +75,7 @@ export interface SlashDeps {
   session: Session;
   scheduler: SessionScheduler;
   persist(): void;
-  bindStore(store: SessionStore): Promise<void>;
+  bindStore(store: SessionStore, background?: DurableStore): Promise<void>;
   workspaceRoot: string;
   sessionsDir: string;
   systemPrompt: string;
@@ -112,7 +113,7 @@ const ORDER = [
   "rewind", "branch", "rename", "export", "copy", "btw", "config", "effort", "status", "plugin",
   "account", "simplify", "remember", "debug-session", "skillify", "batch",
   "loop", "theme", "lang", "bypass", "goal", "clear", "compact", "cost", "session",
-  "audit", "help", "exit", "recovery", "coordinator",
+  "audit", "help", "exit", "coordinator",
 ];
 
 /** 命令名只允许 [a-zA-Z0-9:_-];含 / . 等字符的(如文件路径)不是命令。 */

@@ -3,7 +3,7 @@ import {mkdirSync} from "node:fs";
 import path from "node:path";
 import {durableText} from "../session/durable_file.js";
 import {clampOutput} from "../tools/output.js";
-import { toolBatch, toolExecution } from "../session/tool_execution.js";
+import { toolBatch } from "../session/tool_execution.js";
 import type { DurableStore, BackgroundCheckpoint } from "../session/durable_store.js";
 import { spillOutput } from "../tools/spill.js";
 import { randomUUID } from "node:crypto";
@@ -61,7 +61,7 @@ export class BackgroundRuntime {
     if(!this.store)return spillOutput(text,this.workspaceRoot,24000);
     if(text.length<=24000)return text;
     const hash=createHash("sha256").update(text).digest("hex"),dir=path.join(this.store.dir,"results"),file=path.join(dir,`${hash}.txt`);
-    mkdirSync(dir,{recursive:true,mode:0o700});durableText(file,text);this.store.addAttachment(file,hash);
+    mkdirSync(dir,{recursive:true,mode:0o700});durableText(file,text);
     return clampOutput(text,24000)+`\n[完整输出已持久保存：${file}]`;
   }
   subscribe(cb: () => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
@@ -75,10 +75,7 @@ export class BackgroundRuntime {
     if (event.type !== "started" && !old) return; // old session/run after a reset
     if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; return; }
     const producesEvent = event.type !== "progress" && event.type !== "started" && (event.type !== "message" || event.requiresAttention);
-    try { if (!producesEvent) this.store?.atomic(()=>{
-      this.store!.saveRun(s);
-      if(event.type==="started" && s.kind==="agent")this.store!.setLaunch(s.runId,{tool:toolExecution.getStore()});
-    }); } catch (error) { this.fault=error as Error; this.notify(); return; }
+    try { if (!producesEvent) this.store?.saveRun(s); } catch (error) { this.fault=error as Error; this.notify(); return; }
     this.runs.set(s.runId, { ...s });
     if (event.type === "started") this.latest.set(s.taskId, s.runId);
     if (producesEvent) {

@@ -46,14 +46,13 @@ describe("managed shell durable boundaries (real processes)", () => {
             if (kind === "inaccessible") chmodSync(badTemp, 0o700);
         }
     }, 15000);
-    it("records a spawn error before grant as failed without blocking the next command", async () => {
+    it("records a spawn error before grant as failed", async () => {
         const store = open(), runtime = new BackgroundRuntime();
         runtime.bind(store);
         await expect(ManagedShell.start(store, "printf never", path.join(store.dir, "missing-cwd"),
             event => runtime.publish(event))).rejects.toThrow(/命令未执行.*ENOENT/);
         expect(store.runs()[0]?.status).toBe("failed");
         expect(runtime.events().map(event => event.type)).toEqual(["failed"]);
-        expect(() => store.beforeTool({ scope: "root", id: "next", name: "Bash", args: "{}" }, true)).not.toThrow();
         runtime.dispose();
     });
     it("preserves runner crash diagnostics and the known failure across recovery", async () => {
@@ -75,7 +74,6 @@ describe("managed shell durable boundaries (real processes)", () => {
         await recoverBackground(restoredStore, restored, createTaskManager());
         expect(restored.snapshot(failed.taskId)?.status).toBe("failed");
         expect(restored.events().map(event => event.type)).toEqual(["failed"]);
-        expect(() => restoredStore.beforeTool({ scope: "root", id: "next", name: "Bash", args: "{}" }, true)).not.toThrow();
         expect(existsSync(path.join(store.dir, "starts"))).toBe(false);
         restored.dispose();
     });

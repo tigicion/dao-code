@@ -1,4 +1,3 @@
-import { toolExecution } from "../session/tool_execution.js";
 import { createConnection, type Socket } from "node:net";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -178,7 +177,7 @@ export class ManagedShell {
             throw new Error(sb.error);
         const manifest: RunnerManifest = { sessionId: store.sessionId, taskId, runId, command, cwd, endpoint: runnerEndpoint(runId), spawnSpec: sb ?? undefined, ...(opts.service ? { service: true } : {}) };
         store.saveRun(snapshot);
-        store.setLaunch(runId, { granted: false, tool: toolExecution.getStore() });
+        store.setLaunch(runId, { granted: false });
         durableJson(path.join(dir, "manifest.json"), manifest);
         writeFileSync(path.join(dir, "capability"), randomUUID(), { mode: 0o600 });
         emit({ type: "started", snapshot });

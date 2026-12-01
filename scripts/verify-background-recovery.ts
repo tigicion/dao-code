@@ -44,7 +44,7 @@ if (worker) {
         id = await processManager.startManaged(command, dir);
     const wait = new WaitControl(runtime);
     wait.request({ ids: [id], mode: "all" });
-    store.save({ id: store.sessionId, cwd: dir, model: "test", mode: "normal", messages: [], usage: { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 }, updatedAt: Date.now(), done: false }, runtime.checkpoint());
+    store.saveBackground(runtime.checkpoint());
     wait.commit();
     writeFileSync(path.join(dir, "ready"), id);
     await new Promise(() => { });
@@ -65,7 +65,7 @@ else {
     await recoverBackground(store, runtime, tasks);
     const session = new Session("test", "test");
     let modelCalls = 0;
-    const scheduler = new SessionScheduler({ runtime, session, user: async () => { }, save: () => store.save({ ...store.state()!, messages: session.messages }, runtime.checkpoint()), run: async () => { modelCalls++; return { kind: "completed" }; } });
+    const scheduler = new SessionScheduler({ runtime, session, user: async () => { }, save: () => store.saveBackground(runtime.checkpoint()), run: async () => { modelCalls++; return { kind: "completed" }; } });
     scheduler.recover();
     assert.equal(modelCalls, 0);
     await scheduler.finished();

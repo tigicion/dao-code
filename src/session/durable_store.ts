@@ -1,11 +1,10 @@
-import { randomUUID, createHash } from "node:crypto";
-import { chmodSync, readFileSync, existsSync, mkdirSync, realpathSync, statfsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, realpathSync, statfsSync } from "node:fs";
 import path from "node:path";
 import { openSqlite, transaction, type SqlDatabase } from "./sqlite.js";
 import { identityAlive, processIdentity, type ProcessIdentity } from "./process_identity.js";
-import type { PersistedState } from "./log.js";
 import type { BackgroundEvent, ExecutionSnapshot, WaitHandle } from "../agent/background_types.js";
-import type { ChatMessage, ToolMessage } from "../client/types.js";
+import type { ChatMessage } from "../client/types.js";
 export interface BackgroundCheckpoint {
     sessionId: string;
     state: "idle" | "running" | "waiting" | "paused";
@@ -14,14 +13,6 @@ export interface BackgroundCheckpoint {
     events: BackgroundEvent[];
     seq: number;
     consumed: string[];
-}
-export interface ToolRecord {
-    scope: string;
-    id: string;
-    name: string;
-    args: string;
-    state: "started" | "result_committed" | "outcome_unknown";
-    result?: ToolMessage;
 }
 export interface AgentRecord {
     taskId: string;
@@ -38,7 +29,7 @@ const SCHEMA_VERSION = 2;
 const decode = <T>(row: unknown): T | undefined => row ? JSON.parse((row as {
     json: string;
 }).json) as T : undefined;
-/** All authoritative state shares one SQLite transaction domain. No JSON fallback on failure. */
+/** 后台执行记录(运行/事件/子代理消息)与会话所有权;会话消息只在 state.json。 */
 export class DurableStore {
     readonly instanceId = randomUUID();
     readonly db: SqlDatabase;
@@ -74,7 +65,6 @@ export class DurableStore {
             this.db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, delivered INTEGER);
-        CREATE TABLE IF NOT EXISTS tools (scope TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(scope,id));
         CREATE TABLE IF NOT EXISTS agents (run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, json TEXT NOT NULL);
         PRAGMA user_version=2;`);
             const owner = transaction(this.db, () => {
@@ -128,17 +118,14 @@ export class DurableStore {
             }
         });
     }
-    state() { return this.readMeta<PersistedState>("checkpoint"); }
     background() { return this.readMeta<BackgroundCheckpoint>("background"); }
-    save(state: PersistedState, background?: BackgroundCheckpoint) {
+    /** 落后台检查点,并把已交给模型的事件标为已送达。 */
+    saveBackground(background: BackgroundCheckpoint) {
         this.atomic(() => {
             const revision = (this.readMeta<number>("revision") ?? 0) + 1;
-            if (background) {
-                for (const id of background.consumed)
-                    this.db.prepare("UPDATE events SET delivered=? WHERE id=? AND delivered IS NULL").run(revision, id);
-                this.putMeta("background", { ...background, consumed: [], events: background.events.filter(e => !background.consumed.includes(e.eventId)) });
-            }
-            this.putMeta("checkpoint", state);
+            for (const id of background.consumed)
+                this.db.prepare("UPDATE events SET delivered=? WHERE id=? AND delivered IS NULL").run(revision, id);
+            this.putMeta("background", { ...background, consumed: [], events: background.events.filter(e => !background.consumed.includes(e.eventId)) });
             this.putMeta("revision", revision);
         });
     }
@@ -170,54 +157,8 @@ export class DurableStore {
             }).seq) }));
     }
     delivered(id: string) { return !!this.db.prepare("SELECT id FROM events WHERE id=? AND delivered IS NOT NULL").get(id); }
-    addAttachment(file: string, hash: string) {
-        this.atomic(() => { const files = this.readMeta<Record<string, string>>("attachments") ?? {}; files[file] = hash; this.putMeta("attachments", files); });
-    }
-    missingAttachments(): string[] {
-        return Object.entries(this.readMeta<Record<string, string>>("attachments") ?? {}).filter(([file, hash]) => {
-            try {
-                return createHash("sha256").update(readFileSync(file)).digest("hex") !== hash;
-            }
-            catch {
-                return true;
-            }
-        }).map(([file]) => file);
-    }
     setLaunch(runId: string, data: Record<string, unknown>) { this.atomic(() => this.putMeta(`launch:${runId}`, { ...this.launch<Record<string, unknown>>(runId), ...data })); }
     launch<T>(runId: string) { return this.readMeta<T>(`launch:${runId}`); }
-    beforeTool(record: Omit<ToolRecord, "state">, sideEffect: boolean): ToolMessage | undefined {
-        return this.atomic(() => {
-            const existing = decode<ToolRecord>(this.db.prepare("SELECT json FROM tools WHERE scope=? AND id=?").get(record.scope, record.id));
-            if (existing?.state === "result_committed")
-                return existing.result;
-            if (existing || (sideEffect && (this.unresolved().length || this.runs().some(r => r.status === "unknown"))))
-                throw new Error("存在结果未知的操作。请先通过 /recovery 查看并只读核实；未决工具由用户通过 /recovery resolve 处理，unknown 后台任务通过 /recovery decide 处理后再执行。");
-            this.db.prepare("INSERT INTO tools VALUES (?,?,?)").run(record.scope, record.id, JSON.stringify({ ...record, state: "started" }));
-            return undefined;
-        });
-    }
-    afterTool(scope: string, id: string, result: ToolMessage) {
-        this.atomic(() => {
-            const record = decode<ToolRecord>(this.db.prepare("SELECT json FROM tools WHERE scope=? AND id=?").get(scope, id));
-            if (!record)
-                throw new Error("缺少工具执行意图。");
-            this.db.prepare("UPDATE tools SET json=? WHERE scope=? AND id=?").run(JSON.stringify({ ...record, state: "result_committed", result }), scope, id);
-        });
-    }
-    toolRecords(): ToolRecord[] { return this.db.prepare("SELECT json FROM tools").all().map(r => decode<ToolRecord>(r)!); }
-    unresolved() { return this.toolRecords().filter(r => r.state === "outcome_unknown"); }
-    markInterruptedTools(scope?: string) {
-        this.atomic(() => { for (const r of this.toolRecords())
-            if (r.state === "started" && (scope === undefined || r.scope === scope))
-                this.db.prepare("UPDATE tools SET json=? WHERE scope=? AND id=?").run(JSON.stringify({ ...r, state: "outcome_unknown" }), r.scope, r.id); });
-    }
-    resolveTool(scope: string, id: string, explanation: string) {
-        if (!explanation.trim())
-            throw new Error("请明确填写核实结果或处理决定。");
-        const record=this.toolRecords().find(r=>r.scope===scope&&r.id===id);
-        if(record?.state!=="outcome_unknown")throw new Error("只允许处理尚未核实的操作。");
-        this.afterTool(scope, id, { role: "tool", tool_call_id: id, content: `[用户处理未决操作] ${explanation}` });
-    }
     saveAgent(record: AgentRecord) { this.atomic(() => this.db.prepare("INSERT INTO agents VALUES (?,?,?) ON CONFLICT(run_id) DO UPDATE SET json=excluded.json").run(record.runId, record.taskId, JSON.stringify(record))); }
     agents(): AgentRecord[] { return this.db.prepare("SELECT json FROM agents ORDER BY rowid").all().map(r => decode<AgentRecord>(r)!); }
     close() {
@@ -230,24 +171,5 @@ export class DurableStore {
             this.closed = true;
             this.db.close();
         }
-    }
-}
-export function readDurableState(dir: string): PersistedState | undefined {
-    const file = path.join(dir, "session.db");
-    if (!existsSync(file))
-        return undefined;
-    const db = openSqlite(file, true);
-    try {
-        if ((db.prepare("PRAGMA user_version").get() as {
-            user_version: number;
-        }).user_version !== SCHEMA_VERSION)
-            throw new Error("会话版本不兼容。");
-        const state = decode<PersistedState>(db.prepare("SELECT json FROM meta WHERE key='checkpoint'").get());
-        if (!state)
-            throw new Error("会话缺少可信检查点，不能恢复为空会话。");
-        return state;
-    }
-    finally {
-        db.close();
     }
 }

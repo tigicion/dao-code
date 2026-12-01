@@ -5,8 +5,9 @@ import { SessionScheduler } from "../agent/session_scheduler.js";
 import { sanitizeHistoryForResume } from "../agent/loop.js";
 import { plainEvents, type TurnEvents } from "../tui/render.js";
 import { withCurrentSystemPrompt } from "../session/resume_prompt.js";
-import { createSessionStore, logEvents, findResumable, loadState, listSessions, firstUserExcerpt } from "../session/log.js";
+import { createSessionStore, logEvents, findResumable, loadState, listSessions, firstUserExcerpt, resumeFailure } from "../session/log.js";
 import { auditEnabled } from "../session/audit_switch.js";
+import { t } from "../i18n/i18n.js";
 import { LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "../prompt/system_prompt.js";
 import { createSlashCommands } from "../commands/slash.js";
 import { transcriptFromMessages } from "../commands/session_cmds.js";
@@ -32,19 +33,18 @@ function resumePrevious(rt: Runtime): { resumeId?: string; items: TranscriptItem
   if (!opts.continue) return { items: [] };
   const prev = opts.resumeId ? loadState(rt.sessionsDir, opts.resumeId) : findResumable(rt.sessionsDir, rt.workspaceRoot);
   if (!prev) {
-    // 给了明确 id 但没找到:提示一下,而不是静默从零开始,让人误以为续上了。
-    return { items: opts.resumeId ? [{ id: 0, kind: "notice", text: `[未找到会话 ${opts.resumeId},本次将开始新会话]` }] : [] };
+    // 给了明确 id 但读不到:提示原因并说明另起新会话,而不是静默从零开始,让人误以为续上了。
+    return { items: opts.resumeId ? [{ id: 0, kind: "notice", text: `[${resumeFailure(rt.sessionsDir, opts.resumeId)}${t("session.resume.startNew")}]` }] : [] };
   }
   // 清洗一遍再装载:防止磁盘上的旧历史里混进过半截/非法 JSON 的 tool_call(下一轮请求会撞 400)。
-  session.messages = withCurrentSystemPrompt(prev.storageVersion === 2 ? prev.messages : sanitizeHistoryForResume(prev.messages), rt.systemPrompt);
-  if (prev.backgroundWait && prev.storageVersion !== 2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
+  session.messages = withCurrentSystemPrompt(sanitizeHistoryForResume(prev.messages), rt.systemPrompt);
   session.setModel(prev.model);
   session.usage.promptTokens += prev.usage.promptTokens;
   session.usage.completionTokens += prev.usage.completionTokens;
   session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
   session.usage.cacheMissTokens += prev.usage.cacheMissTokens;
   const recap = transcriptFromMessages(prev.messages);
-  recap.unshift({ id: 0, kind: "notice", text: prev.backgroundWait ? "[已恢复上次会话;旧后台等待未恢复,请重新确认任务状态]" : "[已恢复上次会话]" });
+  recap.unshift({ id: 0, kind: "notice", text: "[已恢复上次会话]" });
   return { resumeId: prev.id, items: recap.map((it, i) => ({ ...it, id: i + 1 })), title: prev.title, taskTitle: prev.taskTitle };
 }
 
@@ -66,7 +66,7 @@ export async function runInteractive(rt: Runtime, { welcome, firstRun }: Interac
   rt.silenceSubagents();
   const fileCache = await scanFiles(workspaceRoot);
   const resumed = resumePrevious(rt);
-  await rt.bindStore(createSessionStore(rt.sessionsDir, resumed.resumeId, { cwd: workspaceRoot, durable: true }));
+  await rt.bindStore(createSessionStore(rt.sessionsDir, resumed.resumeId));
   state.exitSessionId = state.store.id; // 退出时给 resume 提示
   try {
     if (auditEnabled(process.env, "SKILL")) {
@@ -74,8 +74,8 @@ export async function runInteractive(rt: Runtime, { welcome, firstRun }: Interac
         JSON.stringify(rt.skills.map((s) => ({ name: s.name, description: s.description, whenToUse: s.whenToUse ?? "" }))));
     }
   } catch { /* 快照失败不影响 */ }
-  state.sessionTitle = state.store.durable?.state()?.title ?? resumed.title; // /rename 设置
-  state.taskTitle = state.store.durable?.state()?.taskTitle ?? resumed.taskTitle ?? firstUserExcerpt(session.messages);
+  state.sessionTitle = resumed.title; // /rename 设置
+  state.taskTitle = resumed.taskTitle ?? firstUserExcerpt(session.messages);
   if (state.longTask && !rt.opts.continue) session.messages.push({ role: "system", content: rt.lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
   await rt.injectSessionStart();
   const persist = () =>

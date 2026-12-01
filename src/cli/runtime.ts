@@ -4,7 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { recoverBackground, repairToolPairs } from "../session/recovery.js";
-import type { SessionStore } from "../session/log.js";
+import { loadState, type SessionStore } from "../session/log.js";
+import { DurableStore } from "../session/durable_store.js";
 import { BackgroundRuntime } from "../agent/background_runtime.js";
 import type { SessionScheduler } from "../agent/session_scheduler.js";
 import type { TurnOutcome } from "../agent/background_types.js";
@@ -433,15 +434,17 @@ export async function buildRuntime(opts: CliOptions, cred: ResolvedCredential, b
   const taskManager = createTaskManager();
   ctx.taskManager = taskManager;
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot);
-  const bindStore = async (store: SessionStore) => {
-    state.store = store; ctx.durableStore = store.durable; ctx.toolScope = "root";
+  // background:调用方已提前打开(先拿会话所有权)时传入;否则在这里打开。会话消息只在 state.json。
+  const bindStore = async (store: SessionStore, background = new DurableStore(store.dir, store.id, workspaceRoot)) => {
+    state.store = store; ctx.durableStore = background;
     cacheSink = createCacheAuditSink(store.dir);
     skillSink = createSkillAuditSink(store.dir);
     ctx.toolAudit = createToolAuditSink(store.dir); ctx.permAudit = createPermAuditSink(store.dir, getMode);
-    await recoverBackground(store.durable!, backgroundRuntime, taskManager);
-    store.bindBackground?.(() => backgroundRuntime.checkpoint());
-    session.messages = repairToolPairs(session.messages, store.durable!);
-    store.saveState({ cwd: workspaceRoot, model: session.model, title: store.durable?.state()?.title, taskTitle: store.durable?.state()?.taskTitle, messages: session.messages, usage: { ...session.usage } });
+    store.bindBackground?.(background, () => backgroundRuntime.checkpoint());
+    await recoverBackground(background, backgroundRuntime, taskManager);
+    session.messages = repairToolPairs(session.messages);
+    const prev = loadState(path.dirname(store.dir), store.id);
+    store.saveState({ cwd: workspaceRoot, model: session.model, title: prev?.title, taskTitle: prev?.taskTitle, messages: session.messages, usage: { ...session.usage } });
   };
   const preserveStop = () => { try { backgroundRuntime.setState("paused", true); } catch {} };
   process.once("SIGTERM", preserveStop); process.once("SIGINT", preserveStop);

@@ -1,4 +1,4 @@
-// 会话类斜杠命令:清空/压缩/用量/恢复/分支/命名/回退/导出/复制/备注/会话信息/审计/恢复决定/退出。
+// 会话类斜杠命令:清空/压缩/用量/恢复/分支/命名/回退/导出/复制/备注/会话信息/审计/退出。
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import path from "node:path";
@@ -6,11 +6,11 @@ import { todoStore } from "../tools/todo_store.js";
 import { sanitizeHistoryForResume } from "../agent/loop.js";
 import { withCurrentSystemPrompt } from "../session/resume_prompt.js";
 import { createSessionStore, loadState, listSessions, firstUserExcerpt } from "../session/log.js";
+import { DurableStore } from "../session/durable_store.js";
 import { formatCacheReport } from "../session/cache_audit.js";
 import { summarizeToolTrace, formatToolReport } from "../tools/tool_audit.js";
 import { summarizePermTrace, formatPermReport } from "../permissions/perm_audit.js";
 import { readAllSkillTraces, summarizeSkillTrace, formatSkillReport } from "../skills/skill_audit.js";
-import { decideRecovery } from "../session/recovery.js";
 import type { ChatMessage } from "../client/types.js";
 import type { TranscriptItem } from "../tui/app/types.js";
 import type { SlashCommand, SlashDeps } from "./slash.js";
@@ -25,28 +25,6 @@ export function transcriptFromMessages(messages: ChatMessage[]): TranscriptItem[
       out.push({ id: id++, kind: "assistant", text: m.content });
   }
   return out;
-}
-
-// /recovery:列出未决工具与后台任务;resolve/decide 记录用户的核实决定。
-function recoveryCommand(deps: SlashDeps, line: string): string {
-  const { session, state, backgroundRuntime, workspaceRoot } = deps;
-  const store = state.store.durable;
-  if (!store) return "当前会话没有持久恢复存储。";
-  const [, verb, scope, id, ...rest] = line.trim().split(/\s+/);
-  const recordDecision = (text: string) => {
-    session.messages.push({ role: "user", content: `[用户恢复决定] ${text}` });
-    state.store.saveState({ cwd: workspaceRoot, model: session.model, title: store.state()?.title, taskTitle: store.state()?.taskTitle, messages: session.messages, usage: { ...session.usage } });
-  };
-  if (verb === "resolve") {
-    store.atomic(() => { store.resolveTool(scope ?? "", id ?? "", rest.join(" ")); recordDecision(line); });
-    return "已记录核实决定；请发送下一条指令继续。";
-  }
-  if (verb === "decide") {
-    const usage = decideRecovery(store, backgroundRuntime, scope ?? "", id ?? "", rest.join(" "), () => recordDecision(line));
-    return usage ?? "已记录该任务的核实结果；请发送下一条指令继续。";
-  }
-  return JSON.stringify({ tasks: backgroundRuntime.snapshots(), unresolved: store.unresolved().map((r) => ({ scope: r.scope, id: r.id, tool: r.name, args: r.args })) }, null, 2)
-    + "\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 或确认已中断的后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>";
 }
 
 export function sessionCommands(deps: SlashDeps): SlashCommand[] {
@@ -82,13 +60,14 @@ export function sessionCommands(deps: SlashDeps): SlashCommand[] {
         if (id === state.store.id) return { handled: true, output: "当前已在此会话。" };
         if (taskManager.running().length) return { handled: true, output: "仍有子代理运行，请先停止后再切换。" };
         scheduler.pause(); await scheduler.settled(); deps.persist();
-        const next = createSessionStore(sessionsDir, id, { cwd: deps.workspaceRoot, durable: true });
+        const next = createSessionStore(sessionsDir, id);
+        const background = new DurableStore(next.dir, next.id, deps.workspaceRoot); // 先拿到会话所有权,失败时当前会话不受影响
         processManager.detach(); taskManager.clearRestored();
         scheduler.reset(); state.store.close?.(); state.store = next;
-        session.messages = withCurrentSystemPrompt(st.storageVersion === 2 ? st.messages : sanitizeHistoryForResume(st.messages), deps.systemPrompt);
+        session.messages = withCurrentSystemPrompt(sanitizeHistoryForResume(st.messages), deps.systemPrompt);
         session.setModel(st.model); Object.assign(session.usage, st.usage); state.sessionTitle = st.title;
         state.taskTitle = st.taskTitle ?? firstUserExcerpt(st.messages);
-        await deps.bindStore(next); state.exitSessionId = next.id;
+        await deps.bindStore(next, background); state.exitSessionId = next.id;
         deps.persist(); scheduler.recover();
         // 重放末段对话作回顾,让用户一眼看到"上次做到哪"(只取文本 user/assistant,末 6 条)。
         const tail = transcriptFromMessages(st.messages).slice(-6);
@@ -211,10 +190,6 @@ export function sessionCommands(deps: SlashDeps): SlashCommand[] {
         const head = `审计 · 会话 ${id ?? store.id} · 目录 ${dir}\n`;
         return { handled: true, output: head + sections.join("\n\n") };
       },
-    },
-    {
-      name: "recovery", help: "cmd.recovery", pauses: "withArgs", hidden: true,
-      run: async (_args, line) => ({ handled: true, output: recoveryCommand(deps, line) }),
     },
     {
       name: "exit", aliases: ["quit"], help: "cmd.exit", pauses: true,

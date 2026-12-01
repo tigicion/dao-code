@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -28,7 +28,7 @@ function fakeRuntime(root: string) {
     backgroundRuntime,
     hooks: [],
     state: {} as Runtime["state"],
-    bindStore: async (store: SessionStore) => { rt.state.store = store; await backgroundRuntime.bind(store.durable!); },
+    bindStore: async (store: SessionStore) => { rt.state.store = store; },
     injectSessionStart: async () => {},
     gateUserPrompt: async () => ({ blocked: false }),
     runMainTurn,
@@ -54,6 +54,19 @@ describe("headless", () => {
     const [id] = readdirSync(rt.sessionsDir);
     const state = JSON.parse(readFileSync(path.join(rt.sessionsDir, id!, "state.json"), "utf8"));
     expect(JSON.stringify(state.messages)).toContain("版本号是多少");
+  });
+
+  it("-c <id> 指向只有 session.db 没有 state.json 的旧会话:给出无法续写提示并失败退出,不跑回合", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "dao-headless-"));
+    dirs.push(root);
+    const { rt, runMainTurn } = fakeRuntime(root);
+    (rt.opts as { continue: boolean; resumeId?: string }).continue = true;
+    (rt.opts as { continue: boolean; resumeId?: string }).resumeId = "legacy";
+    mkdirSync(path.join(rt.sessionsDir, "legacy"), { recursive: true });
+    writeFileSync(path.join(rt.sessionsDir, "legacy", "session.db"), "sqlite");
+    await expect(runHeadless(rt, "继续", () => {})).rejects.toThrow(/legacy.*state\.json/);
+    expect(runMainTurn).not.toHaveBeenCalled();
+    expect(readdirSync(rt.sessionsDir)).toEqual(["legacy"]); // 没有另起新会话
   });
 
   it("空 stdin 得到空提示", async () => {

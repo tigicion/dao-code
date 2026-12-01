@@ -595,9 +595,10 @@ describe("runTurn", () => {
       write: () => {},
       onCheckpoint: () => { checkpoints++; },
     });
-    // 两次工具轮都落盘;最后纯文本收尾那轮走的是"直接 return"早退路径(没有新工具结果要保护),
+    // 两次工具轮各在执行前、结果回灌后落盘一次(执行前那次让崩溃后续写看得到这批 tool_call);
+    // 最后纯文本收尾那轮走的是"直接 return"早退路径(没有新工具结果要保护),
     // 不额外触发——回合末外层的 persist() 已经会存一次完整最终状态,不依赖这里补。
-    expect(checkpoints).toBe(3);
+    expect(checkpoints).toBe(5);
   });
 
   it("主动压缩:shouldCompact=true 时每次请求前都以 pressure 调 compact", async () => {

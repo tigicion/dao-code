@@ -191,7 +191,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   const subCtx: ToolContext = {
     ...toolUseContext,
     subagentDepth: subDepth,
-    toolScope: durableRunId,
     readFiles: new Set<string>(),
     readMeta: new Map<string, { mtime: number; size: number }>(),
     sessionModel: resolvedModel,

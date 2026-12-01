@@ -7,6 +7,7 @@ import { openSync, closeSync, readSync, statSync, mkdirSync, writeFileSync, appe
 import path from "node:path";
 import { scrubbedEnv } from "./safe_env.js";
 import { sandboxSpawn } from "./sandbox.js";
+import { t } from "../i18n/i18n.js";
 
 // 杀整个进程组(detached 下 child 是组长,-pid 杀它及其 shell 派生的所有孙进程,避免孤儿)。
 function killTree(child: ChildProcess, sig: NodeJS.Signals): void {
@@ -234,7 +235,7 @@ class ProcessManager {
   poll(id: string): PollResult {
     const managed=this.managed.get(id);
     if(managed) {
-      if(managed.snapshot.status==="unknown")throw new Error("后台执行状态待核实；请使用 /recovery，不要持续查询结果。");
+      if(managed.snapshot.status==="unknown")throw new Error(t("bg.unknownStatus"));
       const offset=this.managedOffsets.get(id)??{out:0,err:0};
       const out=readNewBytes(path.join(managed.dir,"stdout.log"),offset.out),err=readNewBytes(path.join(managed.dir,"stderr.log"),offset.err);
       this.managedOffsets.set(id,{out:out.newOffset,err:err.newOffset});

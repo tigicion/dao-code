@@ -118,7 +118,7 @@ else {
         assert.equal(exit.code, 0);
         const { DurableStore } = await import(pathToFileURL(path.join(repo, 'src/session/durable_store.ts')));
         const store = new DurableStore(path.join(workspace, '.dao/sessions', sessionId), sessionId, workspace);
-        const state = store.state(), runs = store.runs(), pending = store.pendingEvents(), unresolved = store.unresolved();
+        const state = JSON.parse(readFileSync(path.join(workspace, '.dao/sessions', sessionId, 'state.json'), 'utf8')), runs = store.runs(), pending = store.pendingEvents();
         store.close();
         const calls = state.messages.flatMap(m => m.tool_calls ?? []).map(t => ({ name: t.function.name, args: JSON.parse(t.function.arguments) }));
         const requests = events.filter(e => e.stage === 'after' && e.type === 'http' && e.isRoot);
@@ -138,8 +138,8 @@ else {
         if (scenario === 'agent')
             assert(runs.some(r => r.status === 'interrupted'));
         if (scenario === 'unknown')
-            assert(unresolved.some(r => r.name === 'Bash'));
-        const summary = { pass: true, scenario, evidence: root, sessionId, starts, rootRequestsAfterResume: requests.length, rootRequestsWhileWaiting: 0, queryCalls: 0, runs: runs.map(r => ({ taskId: r.taskId, runId: r.runId, status: r.status })), pendingEvents: pending.length, unresolved: unresolved.length };
+            assert(runs.some(r => r.status === 'unknown'));
+        const summary = { pass: true, scenario, evidence: root, sessionId, starts, rootRequestsAfterResume: requests.length, rootRequestsWhileWaiting: 0, queryCalls: 0, runs: runs.map(r => ({ taskId: r.taskId, runId: r.runId, status: r.status })), pendingEvents: pending.length };
         writeFileSync(path.join(root, 'summary.json'), JSON.stringify(summary, null, 2));
         console.log(JSON.stringify(summary, null, 2));
     }
