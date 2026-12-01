@@ -1,0 +1,28 @@
+src/tui/app/App.test.tsx
+  s_3cf4669a359d78::t_8bf8789cfe108b 19
+  s_3cf4669a359d78::t_1d91c877aeef89 931,935,947-991
+src/tui/app/turn_events.ts
+  s_3cf4669a359d78::t_7930f6808352ff 4,32-35,44-47,63-65,70,72-74,86-90,152,157
+src/i18n/messages/zh.ts
+  s_3cf4669a359d78::t_7930f6808352ff 160-161
+src/tui/app/Row.tsx
+  s_3cf4669a359d78::t_c107406cb226fc 6,10-13,57-60,63,101
+src/i18n/messages/en.ts
+  s_3cf4669a359d78::t_7930f6808352ff 160-161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "eff10d06c8cbf36ef804e211903c9d683328c414",
+  "prompts": {},
+  "sessions": {
+    "s_3cf4669a359d78": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36662575-bf4a-4d46-af81-99c736ef9f16",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "huaruoxu1 <huaruoxu1@jd.com>"
+    }
+  }
+}
