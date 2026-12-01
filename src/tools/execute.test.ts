@@ -292,7 +292,6 @@ describe("headless 会话不再强制首步 TodoWrite", () => {
     const { gate } = gateWith(true);
     const hctx = { ...ctx, headless: true };
     const out = await executeToolCalls([call("a", "Read")], reg(), hctx, gate);
-    expect(out[0]!.content).not.toContain("[操作被拒绝]");
     expect(out[0]!.content).toBe("READ");
   });
 });

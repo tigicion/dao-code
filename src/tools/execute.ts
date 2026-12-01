@@ -125,15 +125,13 @@ async function executeBatch(
 ): Promise<ToolMessage[]> {
   const results = new Map<string, ToolMessage>();
 
-  const runnable = toolCalls.filter((tc) => !results.has(tc.id));
-
   // 0. PreToolUse 钩子:每工具只跑一次,缓存结果(裁决阶段 block/permissionDecision 与派发阶段
   //    updatedInput/additionalContext 共用同一次执行,绝不重复跑 hook 命令)。
   // 安全不变量:hook 的 updatedInput 改写后的【最终入参】是裁决与派发的唯一真相——
   // 先 apply 再 gate.decide/敏感检测,杜绝"按原参放行、按改写参(可能 rm -rf)执行"的绕过。
   const preHooks = new Map<string, PreHookOutcome>();
   const effArgs = new Map<string, string>(); // tc.id → updatedInput apply 后的最终入参
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     let outcome: PreHookOutcome | undefined;
     if(ctx.preToolHook) {
       const store=ctx.durableStore,scope=ctx.toolScope??"root",id=`${tc.id}:prehook`;
@@ -151,7 +149,7 @@ async function executeBatch(
   // 1. 逐次裁决:产出"待运行"集合与即时拒绝消息。
   const gatedRequests: ApprovalRequest[] = [];
   const toRun = new Set<string>();
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     const tool = registry.get(tc.function.name);
     const args = effArgs.get(tc.id)!; // 最终入参(已 apply updatedInput);裁决一律基于它
     let decision = tool ? gate.decide(tc.function.name, args, tool) : "allow";
@@ -192,9 +190,8 @@ async function executeBatch(
   }
 
   // S3.3 审计:记录写/执行/网络类工具的最终裁决(放行/拒绝)到 .dao/audit.log。
-  // 只覆盖 runnable(headless TodoWrite 硬拦截拒绝的调用从未进入权限裁决,不在这里记)。
   const auditIso = new Date().toISOString();
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     const cap = registry.get(tc.function.name)?.capability;
     if (cap === "write" || cap === "exec" || cap === "network") {
       auditDecision(ctx.workspaceRoot, auditIso, {
