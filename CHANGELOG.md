@@ -4,6 +4,31 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
+### 变更(破坏性)
+
+- 删除 Anthropic provider;配置里已有的 anthropic 账户在加载时丢弃。
+- 删除价格估算:状态栏与 `/cost` 不再显示 ￥,删除 `DAO_MAX_BUDGET` / `DAO_MAX_BUDGET_HARD` / `DAO_PRICE_*`。`/cost` 保留 token 用量与缓存命中率。
+- 删除写死的模型表。模型清单与属性(上下文窗口、输出上限、图片输入)改为线上获取:当前账户 `/models` > models.dev 全局索引 > 默认值。
+
+### 变更
+
+- 编码套餐的 `/model` 只列套餐清单:火山、智谱取 models.dev 套餐条目,千帆取 tokenplan 端点自己的 `/models`;不再列出火山端点返回的整个方舟平台目录。
+- 账户 `/models` 剔除服务端标明不能调工具、不输出文本或即将退役的条目。
+- 新账户初始模型:编码套餐直接探针渠道默认模型;其它端点目录里有默认模型就用它,不再自动追"最新发布"的模型。
+- models.dev 数据提取后缓存到 `~/.dao/cache/models-dev.json`(6 小时有效,失败退避 10 分钟);安装包内置发版时的快照,内网/离线首次运行也能查到模型属性。快照整体替换不合并,deprecated 的模型不收录。
+
+### 修复
+
+- 带版本号的模型 ID(如 `doubao-seed-2-1-pro-260628`,256K)不在旧表里时被当作 1M 窗口。
+- 官方端点判断在 baseUrl 带尾斜杠时各处结论不一致。
+
+### 工程
+
+- 模型目录逻辑收敛到 `model_catalog.ts` 与 `models_dev.ts`;`validate_key.ts` 只保留 `probeModel`。删除 `account_models.ts`、`plan_models.ts`、`auth_wizard.ts`、`session/cost.ts` 与 `commands.ts` 里不可达的 `/model` 分支。
+- `bundle` / `prepublishOnly` 先运行 `scripts/sync-models-dev.ts` 刷新内置快照。
+
 ## [0.5.18] - 2026-12-01
 
 ### 变更(精简,破坏性)
