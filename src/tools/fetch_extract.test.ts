@@ -4,7 +4,7 @@ import { DEFAULTS } from "../config/profiles.js";
 
 describe("resolveExtractModel", () => {
   it("envOverride 存在时优先于一切", () => {
-    expect(resolveExtractModel("custom-model", "anthropic", "claude-opus-4-8")).toBe("custom-model");
+    expect(resolveExtractModel("custom-model", "openai", "gpt-6-astra")).toBe("custom-model");
     expect(resolveExtractModel("custom-model", "deepseek", "deepseek-v4-pro")).toBe("custom-model");
   });
 
@@ -23,8 +23,7 @@ describe("resolveExtractModel", () => {
     expect(resolveExtractModel("inherit", "deepseek", "deepseek-v4-pro", DEFAULTS.deepseek.baseUrl)).toBe("deepseek-v4-pro");
   });
 
-  it("非 DeepSeek 系 provider(anthropic/openai)回退主模型", () => {
-    expect(resolveExtractModel(undefined, "anthropic", "claude-opus-4-8")).toBe("claude-opus-4-8");
+  it("非 DeepSeek 系 provider(openai)回退主模型", () => {
     expect(resolveExtractModel(undefined, "openai", "gpt-5")).toBe("gpt-5");
   });
 });

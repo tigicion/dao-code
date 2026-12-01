@@ -2,7 +2,7 @@
 // 多 key 切换 = 切 profile;多 provider = profile 带不同 provider;未来订阅 = 另一种凭证类型。
 // 不引入"用户(user)"概念——DAO 是本地 CLI,DeepSeek 无账号体系,user 等于给不存在的登录服务器建模。
 
-export type Provider = "deepseek" | "anthropic" | "openai" | "volcengine" | "qianfan" | "zhipu";
+export type Provider = "deepseek" | "openai" | "volcengine" | "qianfan" | "zhipu";
 
 export interface Profile {
   provider: Provider;
@@ -26,131 +26,101 @@ export const DEFAULTS: Record<Provider, { baseUrl: string; model: string }> = {
   // 智谱 GLM 编码套餐(Coding Plan):套餐 key 须打专属 Coding 端点(OpenAI Chat Completion 协议),
   // 与平台通用端点 open.bigmodel.cn/api/paas/v4 的 key 不通用(官方文档 coding-plan/quick-start)。
   zhipu: { baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.3" },
-  anthropic: { baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5" },
   openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-6-astra" },
 };
 
-// 模型自身的属性:上下文窗口与是否支持图片输入不再是散落的 if-else/Set 平行结构,
-// 而是模型条目的字段——加新模型必须显式写 contextWindow(漏写直接编译不过)。
+export const PROVIDERS = Object.keys(DEFAULTS) as Provider[];
+export const isProvider = (value: unknown): value is Provider =>
+  typeof value === "string" && (PROVIDERS as string[]).includes(value);
+
+/** 端点比较的唯一口径:去掉尾部斜杠。 */
+export const normalizeBaseUrl = (url: string): string => url.replace(/\/+$/, "");
+
+/** 是否为该 provider 的官方端点(而非自定义网关)。所有"内置 vs 网关"的分支都走这里。 */
+export function isOfficialEndpoint(provider: Provider, baseUrl: string): boolean {
+  return normalizeBaseUrl(baseUrl) === DEFAULTS[provider].baseUrl;
+}
+
+/** 按 baseUrl 反查官方 provider;自定义网关返回 undefined。 */
+export function officialProviderOf(baseUrl: string): Provider | undefined {
+  return PROVIDERS.find((provider) => isOfficialEndpoint(provider, baseUrl));
+}
+
+/**
+ * 编码套餐端点(按订阅计费)。/model 只列套餐清单:
+ * - 火山、智谱:端点的 /models 是整个平台目录,套餐清单取 models.dev 的对应条目(value);
+ * - 千帆:tokenplan 端点的 /models 本身就是套餐清单(value 为 null)。
+ */
+export const PLAN_CATALOGS: Partial<Record<Provider, string | null>> = {
+  volcengine: "volcengine-coding-plan",
+  zhipu: "zhipuai-coding-plan",
+  qianfan: null,
+};
+
+export const isPlanEndpoint = (provider: Provider, baseUrl: string): boolean =>
+  provider in PLAN_CATALOGS && isOfficialEndpoint(provider, baseUrl);
+
+// 模型属性。没有写死的模型表——模型会持续发布和下线,属性一律来自线上:
+// 当前账户目录报告的值 > models.dev 全局索引 > 默认值。
 export interface ModelInfo {
   id: string;
   contextWindow: number; // tok
   vision?: boolean; // 支持图片输入
-  maxOutputTokens?: number; // 已核实的输出上限,省略时沿用调用方设置
+  maxOutputTokens?: number; // 输出上限,省略时沿用调用方设置
 }
 
-// 核对日期 2026-10-22;来源与兼容策略见 docs/architecture/models.md。
-// 清单只包含编码/工具调用模型;旧网关模型属性另行保留,不把路由别名当成固定模型。
-export const MODELS_BY_PROVIDER: Record<Provider, ModelInfo[]> = {
-  deepseek: [
-    { id: "deepseek-v4-pro", contextWindow: 1_000_000 },
-    { id: "deepseek-flash", contextWindow: 1_000_000, vision: true },
-  ],
-  volcengine: [
-    { id: "deepseek-v4-pro", contextWindow: 1_000_000 },
-    { id: "deepseek-v4-flash", contextWindow: 1_000_000 },
-    { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, vision: true },
-    { id: "deepseek-v4.1-flash-economy", contextWindow: 1_000_000, vision: true },
-    { id: "doubao-seed-2.1-pro", contextWindow: 1_024_000, vision: true },
-    { id: "doubao-seed-2.1-lite", contextWindow: 1_024_000, vision: true },
-    { id: "doubao-seed-2.0-mini", contextWindow: 256_000, vision: true },
-    { id: "doubao-seed-evolving", contextWindow: 1_024_000, vision: true },
-    { id: "glm-5.3", contextWindow: 1_000_000 },
-    { id: "glm-5.3-flash", contextWindow: 1_000_000, vision: true },
-    { id: "kimi-k2.8-preview", contextWindow: 1_000_000, vision: true },
-    { id: "kimi-k3", contextWindow: 1_000_000, vision: true },
-    // 控制台路由可变:采用官方工具配置的保守窗口,切换目标后可 /context-window 覆盖。
-    { id: "ark-code-latest", contextWindow: 256_000, vision: true, maxOutputTokens: 32_000 },
-  ],
-  qianfan: [
-    { id: "deepseek-v4-pro", contextWindow: 1_000_000 },
-    { id: "deepseek-v4.1-flash-1017", contextWindow: 1_000_000, vision: true },
-    { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, vision: true },
-    { id: "deepseek-v4-pro-0813", contextWindow: 1_000_000 },
-    { id: "deepseek-v4-flash-0731", contextWindow: 1_000_000 },
-    { id: "glm-5.3", contextWindow: 1_000_000 },
-    { id: "glm-5.3-flash", contextWindow: 1_000_000, vision: true },
-    { id: "glm-5.2", contextWindow: 1_000_000 },
-    { id: "glm-5.1", contextWindow: 198_000 },
-    // 既有账户兼容项,非当前 Token Plan 公布清单;不推断已退役。
-    { id: "kimi-k2.6", contextWindow: 256_000, vision: true },
-    { id: "ernie-5.1", contextWindow: 128_000, maxOutputTokens: 65_536 },
-  ],
-  zhipu: [
-    { id: "glm-5.3", contextWindow: 1_000_000 },
-    { id: "glm-5.3-flash", contextWindow: 1_000_000, vision: true },
-  ],
-  anthropic: [
-    { id: "claude-opus-5-5", contextWindow: 1_000_000, vision: true },
-    { id: "claude-fable-5-1", contextWindow: 1_000_000, vision: true },
-    { id: "claude-sonnet-5-5", contextWindow: 1_000_000, vision: true },
-    { id: "claude-haiku-5-5", contextWindow: 1_000_000, vision: true },
-  ],
-  openai: [
-    { id: "gpt-6-astra", contextWindow: 1_050_000, vision: true, maxOutputTokens: 128_000 },
-    { id: "gpt-6.1-sol", contextWindow: 1_050_000, vision: true, maxOutputTokens: 128_000 },
-    { id: "gpt-6-luna", contextWindow: 1_050_000, vision: true, maxOutputTokens: 128_000 },
-    { id: "gpt-5", contextWindow: 400_000, vision: true, maxOutputTokens: 128_000 },
-  ],
-};
+/** 线上目录给出的模型属性;字段缺失表示来源没说。 */
+export type ReportedModelInfo = { id: string } & Partial<Omit<ModelInfo, "id">>;
 
-// 自定义网关的兼容属性(如京东网关的 GLM-5.2),独立于官方渠道当前公布的窗口。
-// 这张表不增加 /model 选择项,只为能力查询保留旧模型。
-// 旧模型维持已验证行为;渠道已停止推荐的型号不影响自定义网关的使用。
-const LEGACY_MODELS: readonly ModelInfo[] = [
-  { id: "glm-5.2", contextWindow: 200_000 },
-  { id: "glm-5.1", contextWindow: 1_000_000 },
-  { id: "kimi-k2.7-code", contextWindow: 256_000, vision: true, maxOutputTokens: 32_000 },
-  { id: "minimax-m3", contextWindow: 1_000_000, vision: true },
-];
+// 两个来源都按小写 ID 索引。reported 只保存当前账户的,切账户时清空。
+const reported = new Map<string, ReportedModelInfo>();
+let known: Record<string, ReportedModelInfo> = {};
 
-// 未知模型(自定义网关,如 GLM-5.3-joybuilder)的窗口回退值。
+// 两个来源都查不到时的窗口回退值;真正的兜底是撞上限后的反应式压缩。
 const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 
-// 扁平索引:小写模型 id → 属性;显式兼容属性最后覆盖。
-const MODEL_INDEX: ReadonlyMap<string, ModelInfo> = new Map(
-  [...Object.values(MODELS_BY_PROVIDER).flat(), ...LEGACY_MODELS].map(
-    (m) => [m.id.toLowerCase(), m] as const,
-  ),
-);
+export function rememberReportedModels(models: readonly ReportedModelInfo[]): void {
+  reported.clear();
+  for (const m of models) reported.set(m.id.toLowerCase(), m);
+}
 
-// 支持图片输入的模型名(提示文案展示用);查表判断走 supportsVision。
-export const VISION_MODEL_IDS: readonly string[] = [
-  ...new Set(
-    [...Object.values(MODELS_BY_PROVIDER).flat(), ...LEGACY_MODELS]
-      .filter((m) => m.vision)
-      .map((m) => m.id),
-  ),
-];
+export function forgetReportedModels(): void {
+  reported.clear();
+}
 
-/** 当前 model 是否支持图片输入。不在索引中的模型一律视为不支持。 */
+/** 载入 models.dev 全局索引(键为小写 ID)。 */
+export function rememberKnownModels(models: Record<string, ReportedModelInfo>): void {
+  known = models;
+}
+
+/** 模型属性的唯一查询口,模型名忽略大小写。 */
+export function modelInfo(model: string): ModelInfo {
+  const key = model.toLowerCase();
+  const info: ModelInfo = { id: model, contextWindow: DEFAULT_CONTEXT_WINDOW };
+  for (const source of [known[key], reported.get(key)]) {
+    if (source?.contextWindow) info.contextWindow = source.contextWindow;
+    if (source?.maxOutputTokens) info.maxOutputTokens = source.maxOutputTokens;
+    if (source?.vision !== undefined) info.vision = source.vision;
+  }
+  return info;
+}
+
+/** 当前 model 是否支持图片输入。没有来源确认的模型一律视为不支持。 */
 export function supportsVision(model: string): boolean {
-  return MODEL_INDEX.get(model.toLowerCase())?.vision === true;
+  return modelInfo(model).vision === true;
 }
 
 /**
- * 官方端点优先使用渠道公布窗口;自定义网关使用已验证的兼容属性,未知模型回退 1M。
  * 用于初始化 CONTEXT_WINDOW 和 /model 切换时联动(用户手动 /context-window 或
  * DAO_CONTEXT_WINDOW 覆盖时,手动值优先,不随模型切换改变)。
- * 模型名忽略大小写;保留可选渠道参数以兼容现有调用。
  */
-export function contextWindowFor(model: string, provider?: Provider, baseUrl?: string): number {
-  return modelInfoFor(model, provider, baseUrl)?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-}
-
-function modelInfoFor(model: string, provider?: Provider, baseUrl?: string): ModelInfo | undefined {
-  const normalizedBase = baseUrl?.replace(/\/+$/, "");
-  provider ??= (Object.keys(DEFAULTS) as Provider[]).find(key => DEFAULTS[key].baseUrl === normalizedBase);
-  if (provider && (!baseUrl || baseUrl.replace(/\/+$/, "") === DEFAULTS[provider].baseUrl)) {
-    const info = MODELS_BY_PROVIDER[provider].find(m => m.id.toLowerCase() === model.toLowerCase());
-    if (info) return info;
-  }
-  return MODEL_INDEX.get(model.toLowerCase());
+export function contextWindowFor(model: string): number {
+  return modelInfo(model).contextWindow;
 }
 
 /** 限制已知模型的输出天花板,避免长输出重试发送超过服务端上限的预算。 */
-export function outputLimitFor(model: string, requested: number, baseUrl?: string): number {
-  return Math.min(requested, modelInfoFor(model, undefined, baseUrl)?.maxOutputTokens ?? requested);
+export function outputLimitFor(model: string, requested: number): number {
+  return Math.min(requested, modelInfo(model).maxOutputTokens ?? requested);
 }
 
 function isV2(raw: unknown): raw is ProfilesConfig {
@@ -159,7 +129,11 @@ function isV2(raw: unknown): raw is ProfilesConfig {
 
 // 旧版 { apiKey, baseUrl?, model? } 或 v2 → 规范化的 v2(内存形态)。null/损坏 → 全新空档案。
 export function migrateConfig(raw: unknown): ProfilesConfig {
-  if (isV2(raw)) return raw;
+  if (isV2(raw)) {
+    // 已下线的 provider(如 anthropic)的档案直接丢弃,避免 DEFAULTS[provider] 查空。
+    const profiles = Object.fromEntries(Object.entries(raw.profiles ?? {}).filter(([, p]) => isProvider(p?.provider)));
+    return { ...raw, profiles };
+  }
   const legacy = (raw && typeof raw === "object" ? raw : {}) as {
     apiKey?: unknown;
     baseUrl?: unknown;
@@ -188,21 +162,4 @@ export interface ResolvedCredential {
   baseUrl: string;
   model: string;
   source: string; // "env:DEEPSEEK_API_KEY" | "env:ARK_API_KEY" | "profile:<name>"
-}
-
-// 解析当前生效凭证:只看激活 profile 的 key(文件内联或钥匙串)。
-// 不读环境变量——交互模式只有 profile 一条路径;headless 通过 --api-key CLI 参数传入。
-// 没有 key → null(需要 onboarding 或 headless 传参)。
-export function resolveActive(cfg: ProfilesConfig): ResolvedCredential | null {
-  const p = cfg.profiles[cfg.activeProfile];
-  if (p && p.key) {
-    return {
-      key: p.key,
-      provider: p.provider,
-      baseUrl: p.baseUrl,
-      model: p.model,
-      source: `profile:${cfg.activeProfile}`,
-    };
-  }
-  return null;
 }

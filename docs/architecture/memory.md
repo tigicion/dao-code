@@ -50,7 +50,7 @@
 - **触发唯一来源** = 回合边界监控层(与挑战者/纠偏 fork、advisor 共用同一信号源)。
 - **importance 退居 tiebreaker**:type(确定性先验)+ uses(行为真值)为主;importance 改 3 档粗粒度,只当冷启动先验;留存偏重 uses,猜错会被时间纠偏。
 - **tier 与 confidence 解耦**:层级走作用域(type 驱动);confidence 喂 provisional/晋升,不决定存哪层。
-- **flash 成本**:批量裁判 + verdict 缓存 + 推迟到 confirmed 晋升时才精确去重,频率高也不线性涨;计入 `DAO_MAX_BUDGET`。
+- **flash 成本**:批量裁判 + verdict 缓存 + 推迟到 confirmed 晋升时才精确去重,频率高也不线性涨。
 
 ---
 

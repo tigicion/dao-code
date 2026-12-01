@@ -37,7 +37,7 @@ const ZH = (v: string) => `dao-code v${v} —— 终端编程助手
   --goal                   长任务自主模式:自动批准、连续推进、分阶段编排
   --yolo                   启动即自动批准(灾难命令仍需确认)
   --model <名>             指定模型
-  --provider <名>          指定 provider(deepseek/volcengine/qianfan/zhipu/anthropic/openai)
+  --provider <名>          指定 provider(deepseek/volcengine/qianfan/zhipu/openai)
   --api-key <key>          临时使用此 key(不落盘)
 
 权限
@@ -82,7 +82,7 @@ Session
   --goal                   long-task autonomous mode: auto-approve, keep going, staged orchestration
   --yolo                   start with auto-approve (catastrophic commands still ask)
   --model <name>           model to use
-  --provider <name>        provider (deepseek/volcengine/qianfan/zhipu/anthropic/openai)
+  --provider <name>        provider (deepseek/volcengine/qianfan/zhipu/openai)
   --api-key <key>          use this key for this run only (not saved)
 
 Permissions

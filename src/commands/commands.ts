@@ -1,6 +1,4 @@
 import type { Session } from "../session/session.js";
-import type { Provider } from "../config/profiles.js";
-import { MODELS_BY_PROVIDER } from "../config/profiles.js";
 import { todoStore } from "../tools/todo_store.js";
 import { switchLang, getLang, type Lang } from "../i18n/i18n.js";
 
@@ -17,7 +15,7 @@ function looksLikeCommand(name: string): boolean {
   return /^[a-zA-Z0-9:_-]+$/.test(name);
 }
 
-export function dispatchCommand(input: string, session: Session, provider: Provider = "deepseek"): CommandResult {
+export function dispatchCommand(input: string, session: Session): CommandResult {
   const trimmed = input.trim();
   if (!trimmed.startsWith("/")) return { handled: false };
   const parts = trimmed.slice(1).split(/\s+/);
@@ -27,28 +25,14 @@ export function dispatchCommand(input: string, session: Session, provider: Provi
   const arg = parts.slice(1).join(" ");
 
   switch (cmd) {
-    case "model": {
-      const known = (MODELS_BY_PROVIDER[provider] ?? MODELS_BY_PROVIDER.deepseek).map((m) => m.id);
-      if (arg) {
-        if (!known.includes(arg)) {
-          return { handled: true, output: `✗ ${provider} 下未知模型「${arg}」,可选:${known.join(" / ")}` };
-        }
-        session.setModel(arg);
-        return { handled: true, output: `已切换模型:${arg}` };
-      }
-      const idx = known.indexOf(session.model);
-      const next = known[(idx + 1) % known.length] ?? known[0]!;
-      session.setModel(next);
-      return { handled: true, output: `已切换模型:${next}` };
-    }
     case "clear":
       session.clear();
       todoStore.reset();
       return { handled: true, output: "已清空对话(保留系统设定)" };
     case "compact":
       return { handled: true, compact: true };
-    // TODO(跨会话 usage 聚合,先不做):现 /cost 只给【本会话】token+¥+命中率。跨会话趋势(按天/周花销、
-    //   token 趋势、哪个会话/模型最贵)未做;数据已在各会话 cache.jsonl 里,可加个 `dao usage` 脚本聚合,非核心。
+    // TODO(跨会话 usage 聚合,先不做):现 /cost 只给【本会话】token+命中率。跨会话趋势(按天/周
+    //   token 趋势、哪个会话/模型用量最大)未做;数据已在各会话 cache.jsonl 里,可加个 `dao usage` 脚本聚合,非核心。
     case "cost":
       return { handled: true, output: session.usageSummary() };
     case "lang": {

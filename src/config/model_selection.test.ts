@@ -8,8 +8,8 @@ describe("模型选择", () => {
       expect(defaultAuxiliaryModel({ provider, baseUrl: "https://gateway.example/v1", model })).toBe(model);
     }
   });
-  it.each(["anthropic", "openai", "volcengine", "qianfan"] as Provider[])("%s 的非 DeepSeek 主模型不会被换成 DeepSeek", (provider) => {
-    const model = provider === "anthropic" || provider === "openai" ? DEFAULTS[provider].model : "kimi-k2.8-preview";
+  it.each(["openai", "volcengine", "qianfan"] as Provider[])("%s 的非 DeepSeek 主模型不会被换成 DeepSeek", (provider) => {
+    const model = provider === "openai" ? DEFAULTS[provider].model : "kimi-k2.8-preview";
     expect(defaultAuxiliaryModel({ provider, baseUrl: DEFAULTS[provider].baseUrl, model })).toBe(model);
   });
   it("已知官方端点保留同族便宜档，尾斜线不影响识别", () => {
