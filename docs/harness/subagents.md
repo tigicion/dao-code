@@ -85,7 +85,7 @@ interface AgentDef {
 - `/recovery` 展示未决操作和任务。先只读核实，再由用户 `/recovery resolve <scope> <toolCallId> <具体核实决定>` 处理工具结果；未知 Shell 用 `/recovery decide <taskId> <completed|failed|canceled> <证据>`。普通“继续”不解除副作用阻塞。
 - JSON 旧存档只迁移历史，不能接回旧任务；V2 JSON 导出标记为历史快照，SQLite 损坏、版本不兼容不静默回退。新恢复机制支持本地 macOS/Linux，Windows 和网络文件系统不支持。
 
-主要实现位于 `src/agent/background_runtime.ts`、`background_delivery.ts`、`session_scheduler.ts` 和 `src/tools/task_wait.ts`。`--obs` 可记录等待登记/激活/解除、唤醒原因、投递和去重事件,不附带任务正文;Runtime diagnostics 提供请求数、等待期请求数、累计等待时长、队列及订阅数。
+主要实现位于 `src/agent/background_runtime.ts`、`background_delivery.ts`、`session_scheduler.ts` 和 `src/tools/task_wait.ts`。Runtime diagnostics 提供请求数、等待期请求数、累计等待时长、队列及订阅数。
 
 确定性验收命令:
 

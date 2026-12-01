@@ -41,13 +41,9 @@ export class BackgroundRuntime {
   private seq = 0;
   readonly counters = { waitsRegistered: 0, waitsReleased: 0, wakesScheduled: 0, eventsDelivered: 0, eventsDeduplicated: 0, modelRequests: 0, modelRequestsWhileWaiting: 0, waitDurationMs: 0 };
   private activated = new Map<string, number>();
-  record(name: string, fields: Record<string, string | number> = {}) {
-    try { this.trace?.(name, { sessionId: this.sessionId, ...fields }); } catch { /* diagnostics never control execution */ }
-  }
   activate(handle: WaitHandle) {
     if (!this.waits.has(handle.waitId)) throw new Error("等待已失效。");
     this.activated.set(handle.waitId, Date.now());
-    this.record("wait_activated", { waitId: handle.waitId, count: handle.targets.length });
   }
   modelRequested() { this.counters.modelRequests++; if (this.activated.size) this.counters.modelRequestsWhileWaiting++; }
   diagnostics() { return { ...this.counters, activeWaits: this.waits.size, subscribers: this.listeners.size, pendingEvents: this.inbox.size }; }
@@ -58,7 +54,7 @@ export class BackgroundRuntime {
   private listeners = new Set<() => void>();
   private unsubscribers: (() => void)[];
   private closed = false;
-  constructor(sources: ExecutionSource[] = [], private workspaceRoot = process.cwd(), private trace?: (name: string, fields: Record<string, string | number>) => void) {
+  constructor(sources: ExecutionSource[] = [], private workspaceRoot = process.cwd()) {
     this.unsubscribers = sources.map((s) => s.subscribe((e) => this.publish(e)));
   }
   renderResult(text: string) {
@@ -77,7 +73,7 @@ export class BackgroundRuntime {
     const batch = event.snapshot.batch ?? old?.batch ?? (event.type === "started" ? toolBatch.getStore() : undefined);
     const s = batch ? { ...event.snapshot, batch } : event.snapshot;
     if (event.type !== "started" && !old) return; // old session/run after a reset
-    if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; this.record("event_deduplicated", { taskId: s.taskId, runId: s.runId }); return; }
+    if (old && isTerminal(old.status) && old.status !== "interrupted" && event.type !== "unknown") { this.counters.eventsDeduplicated++; return; }
     const producesEvent = event.type !== "progress" && event.type !== "started" && (event.type !== "message" || event.requiresAttention);
     try { if (!producesEvent) this.store?.atomic(()=>{
       this.store!.saveRun(s);
@@ -114,7 +110,6 @@ export class BackgroundRuntime {
   acknowledge(ids: string[]) {
     let count = 0; for (const id of ids) { this.consumed.delete(id); if (this.inbox.delete(id)) count++; }
     this.counters.eventsDelivered += count;
-    if (count) this.record("event_delivered", { count });
     this.gc();
   }
   prepare(request: WaitRequest): { handle: WaitHandle; ready: boolean } {
@@ -128,7 +123,7 @@ export class BackgroundRuntime {
     });
     const handle: WaitHandle = { waitId: randomUUID(), sessionId: this.sessionId, targets, mode: request.mode, observedSeq: this.seq };
     this.waits.set(handle.waitId, handle);
-    this.counters.waitsRegistered++; this.record("wait_registered", { waitId: handle.waitId, count: targets.length, mode: handle.mode });
+    this.counters.waitsRegistered++;
     return { handle, ready: this.ready(handle) };
   }
   ready(handle: WaitHandle): boolean {
@@ -150,7 +145,6 @@ export class BackgroundRuntime {
       const durationMs = started === undefined ? 0 : Date.now() - started;
       this.activated.delete(handle.waitId);
       this.counters.waitsReleased++; this.counters.waitDurationMs += durationMs;
-      this.record("wait_released", { waitId: handle.waitId, durationMs });
     }
     this.gc();
   }

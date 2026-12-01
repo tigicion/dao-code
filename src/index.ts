@@ -2,7 +2,6 @@
 import { decideRecovery, recoverBackground, repairToolPairs } from "./session/recovery.js";
 import type { SessionStore } from "./session/log.js";
 import { runShellRunner } from "./tools/shell_runner.js";
-import { getBackend } from "./obs/backend.js";
 import { BackgroundRuntime } from "./agent/background_runtime.js";
 import { SessionScheduler } from "./agent/session_scheduler.js";
 import type { TurnOutcome } from "./agent/background_types.js";
@@ -24,11 +23,9 @@ import { probeModel } from "./config/validate_key.js";
 import { discoverModels, prepareAccount, fetchModelIds, type AccountModels } from "./config/model_catalog.js";
 import { runtimeKeychain, noopKeychain, keychainAvailable, keychainDelete } from "./config/keychain.js";
 import { migrateLegacyDir } from "./config/migrate_dirs.js";
-import { streamChat as streamChatRaw, isContextLengthError, isRateLimitError } from "./client/client.js";
-import { runTurn as runTurnRaw, sanitizeHistoryForResume } from "./agent/loop.js";
-import { executeToolCalls as executeToolCallsRaw } from "./tools/execute.js";
-import { initObs, wrapStreamChat, wrapRunTurn, wrapToolExec, flushObs, setObsSession, setObsMeta, obsStatus } from "./obs/index.js";
-import { applyDotenv } from "./config/env_file.js";
+import { streamChat, isContextLengthError, isRateLimitError } from "./client/client.js";
+import { runTurn, sanitizeHistoryForResume } from "./agent/loop.js";
+import { executeToolCalls } from "./tools/execute.js";
 import { ToolRegistry } from "./tools/registry.js";
 import { readFileTool } from "./tools/read_file.js";
 import { writeFileTool } from "./tools/write_file.js";
@@ -136,28 +133,10 @@ async function main() {
   };
   const cleanupForce = () => { if (!cleaned) { cleaned = true; } try { processManager.reset(); } catch {} };
   process.on("exit", cleanup);
-  process.on("SIGINT", async () => { cleanupForce(); await flushObs(); process.exit(130); });
-  process.on("SIGTERM", async () => { cleanupForce(); await flushObs(); process.exit(143); });
+  process.on("SIGINT", () => { cleanupForce(); process.exit(130); });
+  process.on("SIGTERM", () => { cleanupForce(); process.exit(143); });
 
   const rawArgs = process.argv.slice(2);
-  // 启动即加载工作目录 .env(如 LMNR_PROJECT_API_KEY):仅补未设置的键,真实 env 变量优先。
-  // 放在 initObs 之前,让 --obs 无需手动 export 即可从 .env 拿到 key。
-  await applyDotenv(`${process.cwd()}/.env`);
-  // 观测旁路:仅 --obs 时动态 import Laminar 初始化;三个包装 const 遮蔽原 import 名,
-  // 关闭时 wrap* 返回原函数(引用相等、零开销),main() 内所有引用自动走包装版。
-  await initObs(rawArgs.includes("--obs"));
-  setObsMeta({ version: VERSION }); // trace 级元数据:按 dao 版本号过滤(空开销,obs 关时被忽略)
-  // obs 状态标签(交互模式可见,避免降级了却无声无息);未请求观测则返回空串(不显示)。
-  const obsLabel = (): string => {
-    const s = obsStatus();
-    if (!s.requested) return "";
-    return s.on ? `obs→${s.endpoint}` : "obs降级(检查 LMNR_PROJECT_API_KEY)";
-  };
-  const streamChat = wrapStreamChat(streamChatRaw);
-  const runTurn = wrapRunTurn(runTurnRaw);
-  // wrapToolExec 的 ToolExecFn 刻意用 unknown 解耦 obs↔core;strictFunctionTypes 下
-  // 具体入参函数无法逆变赋给 unknown 入参签名,故在组合根用 cast 桥接(仅入参类型,返回值仍为 ToolMessage[])。
-  const executeToolCalls = wrapToolExec(executeToolCallsRaw as unknown as Parameters<typeof wrapToolExec>[0]);
   // --help/--version 必须在任何初始化(读配置/连 API)之前拦下,否则整句会被当 prompt 发给模型。
   if (isHelpRequest(rawArgs)) {
     process.stdout.write(helpText(resolveLang(process.env, await readUserLang()), VERSION));
@@ -270,7 +249,7 @@ async function main() {
   const providerIdx = rawArgs.indexOf("--provider");
   const cliProviderRaw = providerIdx >= 0 ? rawArgs[providerIdx + 1] : undefined;
   const cliProvider = isProvider(cliProviderRaw) ? cliProviderRaw : undefined;
-  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--obs", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
+  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
   // 同时把每个 flag 后面的参数值也加进 flags(避免被拼成 prompt)
   if (cliApiKey) flags.add(cliApiKey);
   if (cliProviderRaw) flags.add(cliProviderRaw);
@@ -393,7 +372,6 @@ async function main() {
     cwd: workspaceRoot,
     version: VERSION,
     branch: gitBranch,
-    obs: obsLabel() || undefined, // 带 --obs 时在欢迎屏显示观测状态(开→地址 / 降级),不请求则不显示
   };
   const welcome = { info: welcomeInfo, caps, bg, maxim: randomMaxim() };
 
@@ -945,13 +923,13 @@ async function main() {
   // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
   const taskManager = createTaskManager();
   ctx.taskManager = taskManager; // Agent/JobOutput/JobStop 共用同一个实例
-  const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot, (name, fields) => getBackend()?.event(name, fields));
+  const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot);
   let activeScheduler: SessionScheduler | undefined;
   let activeStore: SessionStore | undefined;
   let keepBackgroundOnExit = false;
   const bindStore = async (store: SessionStore) => {
     activeStore=store;ctx.durableStore=store.durable;ctx.toolScope="root";
-    setObsSession(store.id);cacheSink=createCacheAuditSink(store.dir);
+    cacheSink=createCacheAuditSink(store.dir);
     toolAudit=createToolAuditSink(store.dir);permAudit=createPermAuditSink(store.dir,getMode);skillSink=createSkillAuditSink(store.dir);
     ctx.toolAudit=toolAudit;ctx.permAudit=permAudit;
     await recoverBackground(store.durable!,backgroundRuntime,taskManager);
@@ -1167,7 +1145,6 @@ async function main() {
       if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model);Object.assign(session.usage,previous.usage); }
       const store = createSessionStore(sessionsDir,previous?.id,{cwd:workspaceRoot,durable:true});
       await bindStore(store);
-      setObsSession(store.id);
       cacheSink = createCacheAuditSink(store.dir);
       toolAudit = createToolAuditSink(store.dir);
       permAudit = createPermAuditSink(store.dir, getMode);
@@ -1248,7 +1225,6 @@ async function main() {
       let store = createSessionStore(sessionsDir, resumeId, {cwd:workspaceRoot,durable:true});
       await bindStore(store);
       exitSessionId = store.id; // 记下,退出时给 resume 提示
-      setObsSession(store.id); // obs:让 turn span 带上 session id,trace 可按 session 分组/查找
       // 缓存审计:主+子+fork+后台+三工具调用全写进 store.dir/cache.jsonl(常驻静默;DAO_CACHE_AUDIT=0 关)。
       cacheSink = createCacheAuditSink(store.dir);
       toolAudit = createToolAuditSink(store.dir);
@@ -1560,7 +1536,7 @@ async function main() {
             session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
             session.setModel(st.model);Object.assign(session.usage,st.usage);sessionTitle=st.title;
             taskTitle = st.taskTitle ?? firstUserExcerpt(st.messages);
-            await bindStore(store); exitSessionId=store.id;setObsSession(store.id);
+            await bindStore(store); exitSessionId=store.id;
             persist();scheduler.recover();
             // 重放末段对话作回顾,让用户一眼看到"上次做到哪"(只取文本 user/assistant,末 6 条)。
             const recap = transcriptFromMessages(st.messages);
@@ -1643,7 +1619,7 @@ async function main() {
           if (name === "status") {
             const pct = Math.round((contextTokens() / CONTEXT_WINDOW) * 100);
             const flags = [yolo ? "免审批" : "", longTask ? "长任务" : ""].filter(Boolean).join("/") || "—";
-            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${getMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}${obsLabel() ? ` · ${obsLabel()}` : ""}\n${session.usageSummary()}` };
+            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${getMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}\n${session.usageSummary()}` };
           }
           if (name === "plugin") {
             if (installedPlugins.length === 0) return { handled: true, output: "未装插件。装:dao plugin add <git-url|路径>(插件根需 plugin.json + skills/)。" };
@@ -1871,7 +1847,6 @@ async function main() {
       let store = createSessionStore(sessionsDir, resumeId, {cwd:workspaceRoot,durable:true});
       await bindStore(store);
       exitSessionId = store.id;
-      setObsSession(store.id); // obs:session id 注入(同交互路径)
       cacheSink = createCacheAuditSink(store.dir);
       toolAudit = createToolAuditSink(store.dir);
       permAudit = createPermAuditSink(store.dir, getMode);
@@ -1917,7 +1892,7 @@ async function main() {
           processManager.detach();taskManager.clearRestored();scheduler.reset();store.close?.();store=next;
           session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
           session.setModel(st.model);Object.assign(session.usage,st.usage);
-          await bindStore(store);exitSessionId=store.id;setObsSession(store.id);persistRepl();scheduler.recover();
+          await bindStore(store);exitSessionId=store.id;persistRepl();scheduler.recover();
           return {handled:true,output:`已恢复会话 ${id}。`};
         }
       });
@@ -1946,7 +1921,7 @@ async function main() {
 // 收尾后显式退出:HTTP keep-alive socket 等滞留 handle 会让 Node 排不空事件循环、不自然退出。
 // 要紧的 await(mcp.close 等)都已在 main 内完成。
 (process.argv[2] === "--dao-shell-runner" && process.argv[3] ? runShellRunner(process.argv[3]) : main()).then(
-  async () => { await flushObs(); process.exit(0); },
+  () => { process.exit(0); },
   (err) => {
     console.error("\n" + (err as Error).message);
     process.exit(1);

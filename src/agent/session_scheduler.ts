@@ -101,7 +101,6 @@ export class SessionScheduler {
     if (this.active || this.scheduled || !this.canRun()) return;
     this.scheduled = true;
     this.deps.runtime.counters.wakesScheduled++;
-    this.deps.runtime.record("wake_scheduled", { reason: this.inputs.length ? "user" : this.state === "waiting" ? "wait_ready" : "event", count: this.deps.runtime.events().length });
     queueMicrotask(() => { this.scheduled = false; void this.pump(); this.notify(); });
   }
   private async boundary(): Promise<boolean> {

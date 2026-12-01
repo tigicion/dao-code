@@ -21,11 +21,12 @@ describe("findUnknownFlag", () => {
     expect(findUnknownFlag(["--api-key", "--weird-key", "--provider", "deepseek", "hi"])).toBeUndefined();
     expect(findUnknownFlag(["--allow", "Bash(npm test)", "--add-dir", "/x", "--permission-mode", "yolo"])).toBeUndefined();
     expect(findUnknownFlag(["-c", "20260717-143212-b8wt"])).toBeUndefined();
-    expect(findUnknownFlag(["--eval", "--no-web", "--obs", "--verbose", "--model", "m", "task"])).toBeUndefined();
+    expect(findUnknownFlag(["--eval", "--no-web", "--verbose", "--model", "m", "task"])).toBeUndefined();
   });
   it("未知的 --xxx 报出来,避免被当成提示词发给模型", () => {
     expect(findUnknownFlag(["--hlep"])).toBe("--hlep");
     expect(findUnknownFlag(["--yolo", "--dry-run", "task"])).toBe("--dry-run");
+    expect(findUnknownFlag(["--obs", "x"])).toBe("--obs"); // 观测旁路已删除
   });
   it("单横线 token 和多词提示词里的普通文本不误伤", () => {
     expect(findUnknownFlag(["解释", "ls", "-la", "的含义"])).toBeUndefined();

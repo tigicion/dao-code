@@ -12,7 +12,6 @@ dao-code 里没有一个模块直接叫"middleware"。这个词借自 AHE 论文
 - **反思/记忆抽取**(`unified_reflect.ts` + `reflect_cadence.ts` + `reflect_result.ts` + `reflect_persist.ts`)
 - **回合健康检测**(`turn_health.ts`)
 - **清理与隔离**(`cleanup.ts`、`worktree.ts`)
-- **可观测性旁路**(`src/obs/`)
 
 本文件把这几处放在一起记录,方便以后要不要抽出一个统一"中间件"层时,先看清现状边界。
 
@@ -69,11 +68,6 @@ dao-code 里没有一个模块直接叫"middleware"。这个词借自 AHE 论文
 - `worktree.ts`:给并行子代理创建独立 git worktree + 分支实现隔离(`createWorktree`,14 行),非 git 仓库时优雅回退 `null`。
 
 两者职责边界清晰:一个管"清旧的",一个管"隔离新的"。
-
-## 7. 可观测性旁路(`src/obs/`)
-
-`init.ts`/`backend.ts`/`attrs.ts`/`wrap.ts`,对 Laminar 一类后端做 span 包装:`wrapStreamChat`/`wrapRunTurn`/`wrapToolExec`(`obs/wrap.ts`)分别包一层 LLM 调用、回合、工具执行,记录 token/cache 命中等属性。和上述模块是"旁路观测"关系——不参与控制流决策,只在 loop/execute 外面套一层 span 记录,`isObsOn()` 关闭时零开销直接透传。
-
 
 ## 持久执行与恢复边界
 

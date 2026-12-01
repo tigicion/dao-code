@@ -2,7 +2,7 @@ import type { Lang } from "./i18n/i18n.js";
 
 // 命令行参数表:help 文案、未知参数检查都从这里取,新增参数只改一处。
 const BOOL_FLAGS = [
-  "--yolo", "--goal", "--task", "--coordinator", "--eval", "--verbose", "--debug", "--obs",
+  "--yolo", "--goal", "--task", "--coordinator", "--eval", "--verbose", "--debug",
   "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web",
   "--help", "-h", "--version", "-v",
 ];
@@ -56,7 +56,6 @@ const ZH = (v: string) => `dao-code v${v} —— 终端编程助手
 
 诊断
   --verbose, --debug       输出调试信息
-  --obs                    开启 Laminar 观测(需 LMNR_PROJECT_API_KEY)
   -v, --version            显示版本
   -h, --help               显示本帮助
 
@@ -101,7 +100,6 @@ Isolation (evals/debugging)
 
 Diagnostics
   --verbose, --debug       print debug output
-  --obs                    enable Laminar tracing (needs LMNR_PROJECT_API_KEY)
   -v, --version            print version
   -h, --help               print this help
 
