@@ -1,0 +1,19 @@
+CHANGELOG.md
+  s_3cf4669a359d78::t_041bec66b065fa 23,30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7a6c2e86c9f6611d4c0d66521825521e345caed0",
+  "prompts": {},
+  "sessions": {
+    "s_3cf4669a359d78": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36662575-bf4a-4d46-af81-99c736ef9f16",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "huaruoxu1 <huaruoxu1@jd.com>"
+    }
+  }
+}
