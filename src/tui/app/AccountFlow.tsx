@@ -26,7 +26,7 @@ export function useAccountFlow({ deps, picker, askLine, notice, refreshStatus }:
   // 密钥由首启共用的 InputStep 自行收集,不经过通用问答、输入历史或聊天转录。
   const askKey = (title: string) => new Promise<string>((resolve) => setKeyPrompt({ title, resolve }));
   const reasonText = (r?: string) => r === "no_models" ? t("validate.reason.no_models") :
-    t(["invalid", "unreachable", "http"].includes(r ?? "") ? `ui.reason.${r}` : "ui.reason.unknown");
+    t(["invalid", "unreachable", "timeout", "http"].includes(r ?? "") ? `ui.reason.${r}` : "ui.reason.unknown");
   // 添加账户流程里的 provider 选择器,null 表示取消。
   // "custom" 是自定义网关(OpenAI 兼容,如京东 llm-gw)分支——不新增 Provider 枚举值,落盘仍用 deepseek 请求路径。
   const askProvider = () => picker.open(
