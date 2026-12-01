@@ -1,6 +1,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { t } from "../../i18n/i18n.js";
 import type { TurnEvents } from "../render.js";
+import { truncateWidth } from "../width.js";
 import { parseTodoResult } from "./format.js";
 import type { LiveState, TranscriptItem } from "./types.js";
 
@@ -28,6 +29,10 @@ const toolVerb = (name: string): string => (VERB[name] ? t(VERB[name]!) : name);
 
 // 工具调用的"意图/命令"标签:展示意图而非工具名(Read → 读取 src/foo.ts)。
 function activityLabel(name: string, argsJson: string): string {
+  return rawActivityLabel(name, argsJson).trim(); // 无参数时不留尾随空格(如「读取 」)
+}
+
+function rawActivityLabel(name: string, argsJson: string): string {
   let a: Record<string, unknown> = {};
   try { a = JSON.parse(argsJson) as Record<string, unknown>; } catch {}
   const s = (v: unknown) => (typeof v === "string" ? v : "");
@@ -36,7 +41,10 @@ function activityLabel(name: string, argsJson: string): string {
     case "Read": return `${toolVerb(name)} ${s(a.path)}${a.offset ? ` :${a.offset}` : ""}`;
     case "Grep": return `${toolVerb(name)} ${q(a.pattern)}${a.glob ? ` (${s(a.glob)})` : ""}`;
     case "Glob": return `${toolVerb(name)} ${s(a.glob)}`;
-    case "Bash": return `$ ${s(a.command).split("\n")[0]!.slice(0, 80)}`;
+    case "Bash": { // 首个非空行 + 余下行数;截断必带 …,避免 `rm -rf <半截路径>` 这种误导性标签
+      const cmd = s(a.command).split("\n").map((l) => l.trim()).filter(Boolean);
+      return `$ ${truncateWidth(cmd[0] ?? "", 120)}${cmd.length > 1 ? t("ui.tool.cmdMoreLines", cmd.length - 1) : ""}`;
+    }
     case "JobOutput": return t("ui.tool.execPoll");
     case "JobStop": return t("ui.tool.execKill");
     case "Write": return `${toolVerb(name)} ${s(a.path)}`;
@@ -52,14 +60,18 @@ function activityLabel(name: string, argsJson: string): string {
   }
 }
 
+// exec_shell 结尾行:`[exit 0,运行 12s]`(旧格式 `[exit 0]`)。
+const EXIT_ZERO = /^\[exit 0(?:,运行 (\d+)s)?\]$/;
+
 // 结果只留一行小结(内容做轻;详细结果由模型的后续思考/动作体现)。报错显示首行。
 // Bash 结果末尾恒定拼一行 [exit N](exec_shell.ts)。0 = 成功,没有信息量(没报错就是隐含成功了),
 // 纯噪音;非零 exit(或 [已中断]/[超时,已终止])才有诊断价值,原样保留。只影响【展示】,
 // 不动 events.toolResult 收到的原始 content——model 看到的 context 完整不受影响。
-function stripExitZeroLine(content: string): string {
+function stripExitZeroLine(content: string): { text: string; seconds?: number } {
   const lines = content.split("\n");
-  if (lines.at(-1)?.trim() === "[exit 0]") return lines.slice(0, -1).join("\n");
-  return content;
+  const m = lines.at(-1)?.trim().match(EXIT_ZERO);
+  if (!m) return { text: content };
+  return { text: lines.slice(0, -1).join("\n"), seconds: m[1] ? Number(m[1]) : undefined };
 }
 
 function resultDetail(name: string, ok: boolean, content: string): string {
@@ -71,7 +83,11 @@ function resultDetail(name: string, ok: boolean, content: string): string {
     case "Grep": return content.startsWith("(") ? content : t("ui.detail.matches", n);
     case "Glob": return content.startsWith("(") ? content : t("ui.detail.found", n);
     case "Write": return t("ui.detail.lines", n); // 合成行数,不回显工具层中文(英文 locale 下不漏「N 行」)
-    case "Bash": return lines.filter((l) => l.trim()).slice(-1)[0]?.slice(0, 100) ?? "";
+    case "Bash": { // 成功:输出已在 ⎿ 子块里,不再重复末行,只在耗时 ≥1s 时给出耗时;非零 exit/中断照常显示末行
+      const exit0 = stripExitZeroLine(content);
+      if (exit0.text !== content) return exit0.seconds ? t("ui.detail.elapsed", exit0.seconds) : "";
+      return lines.filter((l) => l.trim()).slice(-1)[0]?.slice(0, 100) ?? "";
+    }
     case "WebSearch": return content.startsWith("(") ? content : t("ui.detail.results", content.split("\n\n").length);
     case "WebFetch": return t("ui.detail.chars", content.length);
     case "Skill": { // 工具返回 `# Skill: <真实名>…`;找不到时返回"未找到 skill…"(也走 ok 分支)
@@ -133,12 +149,12 @@ export function makeTurnEvents({ reasoningRef, setLive, pushItem, nextId, refres
       }
       if (!pushed) {
         // 始终存全量 output/rawArgs(供 ctrl+o 展开);echo 标记默认是否显示输出(Bash/grep 等显,Read 只显计数)。
-        const displayStr = name === "Bash" ? stripExitZeroLine(contentStr) : contentStr;
+        const displayStr = name === "Bash" ? stripExitZeroLine(contentStr).text : contentStr;
         const output = displayStr.trim() ? displayStr.split("\n") : undefined;
         pushItem({
           id: nextId(), kind: "tool",
           label: activityLabel(name, call.function.arguments),
-          detail: resultDetail(name, ok, displayStr), ok, output,
+          detail: resultDetail(name, ok, contentStr), ok, output,
           echo: ECHO_OUTPUT.has(name),
           rawArgs: call.function.arguments,
         });
