@@ -35,7 +35,7 @@ import { scheduleAdd, scheduleList, scheduleRemove } from "./schedule.js";
 import { scheduleTool } from "./tools/schedule_tool.js";
 import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentDirs } from "./plugins.js";
 import { loadProjectInstructions } from "./project_doc.js";
-import { gatherEnvSnapshotData, formatEnvSnapshot, probeTopLevelDir, probeMemory, formatFastEnvFields, wrapDelayedEnvNotice } from "./env_snapshot.js";
+import { readGitHead } from "./git_head.js";
 import { execShellTool } from "./tools/exec_shell.js";
 import { jobOutputTool, jobRows } from "./tools/job_output.js";
 import { jobStopTool } from "./tools/job_stop.js";
@@ -262,8 +262,6 @@ async function main() {
   const argvPrompt = argsAfterPerms.filter((a) => !flags.has(a)).join(" ").trim();
   isHeadlessOneShot = !!argvPrompt; // 回填给上面注册好的 exit cleanup 用
   const workspaceRoot = process.cwd();
-  // 尽早起、晚点等:与下面 onboarding/凭证解析等慢流程重叠执行,常见路径下不额外拖启动时延。
-  const envSnapshotPromise = gatherEnvSnapshotData(workspaceRoot).catch(() => null);
   // 语言先于迁移提示解析:readUserLang 读 ~/.dao/settings.json(缺失→undefined,容错),
   // resolveLang 再回退 env/locale/en;迁移读写 .codeds→.dao 与语言无关,故安全前置。
   setLang(resolveLang(process.env, await readUserLang()));
@@ -357,14 +355,7 @@ async function main() {
   // 让 Ink onboarding 与 runInkApp 共用同一束(首启 banner 由 onboarding 渲染,runInkApp 走 skipBanner)。
   const caps = detectCapabilities(process.env, process.stdout.isTTY ?? false, process.stdout.columns);
   // 实时读取当前 git 分支(每次 getStatus 调用都重读 .git/HEAD,切分支后 StatusBar 立即刷新)。
-  const readGitBranch = (): string | undefined => {
-    try {
-      const head = readFileSync(path.join(workspaceRoot, ".git", "HEAD"), "utf8");
-      return head.match(/ref: refs\/heads\/(.+)/)?.[1]?.trim();
-    } catch {
-      return undefined;
-    }
-  };
+  const readGitBranch = (): string | undefined => readGitHead(workspaceRoot).branch;
   const gitBranch = readGitBranch();
   const welcomeInfo = {
     model: cliModel || resolved?.model || "", // 首启尚无凭证时为空,引导完成后回填(banner 仅展示;runInkApp 首启 skipBanner)
@@ -703,9 +694,9 @@ async function main() {
   // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
   // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
   const interactiveSession = process.stdin.isTTY === true && !argvPrompt;
-  // 快字段(顶层目录/内存)同步瞬时,直接拼进不可变 system prompt。慢字段(工具链/git/网络)
-  // 不再同步 await——见下方 envNoticeQueue,避免网络探测拖慢 Ink 挂载(index.ts 里的 runInkApp)。
-  const envSnapshot = formatFastEnvFields(probeTopLevelDir(workspaceRoot), probeMemory(), lang === "en");
+  // 环境段只放启动时同步读一次、整会话不变的事实(日期、git 仓库/分支),保证系统提示前缀字节稳定。
+  const now = new Date();
+  const startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   // 项目指令原文(DAO.md/AGENTS.md/CLAUDE.md + 用户级):主系统提示词与子代理共用;--no-project-instructions / --eval 跳过。
   const projectInstructionsText = noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot);
   const systemPrompt =
@@ -717,22 +708,13 @@ async function main() {
       memoryIndexTruncated: memoryIndex.truncated,
       cwd: workspaceRoot,
       platform: process.platform,
-      envSnapshot,
+      date: startDate,
+      git: readGitHead(workspaceRoot),
       // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
       projectInstructions: projectInstructionsText,
       lang,
       interactive: interactiveSession,
     }) + agentTypesSection + skillsSectionText;
-
-  // 慢字段(工具链/git/网络):envSnapshotPromise 在 index.ts:297 就已经发起、和 onboarding 等
-  // 慢启动流程并发跑;这里只是等它就绪后格式化打 tag、推进队列。loop.ts 的 drainEnvNotices 在
-  // 下一次面向模型的请求前统一消费——赶上第一条请求就自然随它一起出现,赶不上就在下一次请求
-  // 前补投递,只投一次,不阻塞任何交互界面挂载。
-  const envNoticeQueue: string[] = [];
-  envSnapshotPromise.then((data) => {
-    const formatted = wrapDelayedEnvNotice(formatEnvSnapshot(data, lang === "en"), lang === "en");
-    if (formatted) envNoticeQueue.push(formatted);
-  });
 
   // Ink 交互态注册的审批/提问模态(App 挂载后填入);未填则回退 readline。
   let inkApprovalPrompt: ApprovalPrompt | null = null;
@@ -1093,7 +1075,7 @@ async function main() {
   };
 
   // 主会话的一个用户回合:交互与 headless 共用同一套依赖,只有渲染/边界/落盘不同。
-  // 边界处先回灌 MCP 状态变化与环境探测补充(只在安全边界写历史),再交给调度器投递排队输入/后台结果。
+  // 边界处先回灌 MCP 状态变化(只在安全边界写历史),再交给调度器投递排队输入/后台结果。
   const runMainTurn = (o: { write: (s: string) => void; events?: TurnEvents; signal?: AbortSignal; onBoundary?: () => Promise<boolean>; onCheckpoint?: () => void | Promise<void> }): Promise<TurnOutcome> => {
     const notice = o.events ? (t: string) => o.events!.notice(t) : o.write;
     return withPresence(() => runTurn({
@@ -1121,7 +1103,6 @@ async function main() {
           notice(`\n[MCP] ${n}\n`);
           session.messages.push({ role: "system", content: n });
         }
-        for (const n of envNoticeQueue.splice(0)) session.messages.push({ role: "system", content: n });
         return o.onBoundary ? await o.onBoundary() : false;
       },
     }));

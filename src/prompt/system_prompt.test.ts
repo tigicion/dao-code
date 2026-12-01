@@ -91,19 +91,37 @@ describe("buildSystemPrompt (zh)", () => {
     expect(p).toContain("/skillify");
   });
 
-  it("injects env snapshot when provided", () => {
-    const p = buildSystemPrompt({
-      modelId: "m",
-      toolSummaries: "- a:b",
-      envSnapshot: "- 可用语言/工具: node v20.0.0\n- Git 分支: master (干净)",
-    });
-    expect(p).toContain("可用语言/工具: node v20.0.0");
-    expect(p).toContain("Git 分支: master (干净)");
+  it("系统提示 Environment 段含平台与 git 分支,不含工具链版本", () => {
+    const base = { modelId: "m", toolSummaries: "- a:b", cwd: "/w", platform: "darwin", date: "2026-12-01" };
+    const zh = buildSystemPrompt({ ...base, git: { isRepo: true, branch: "master" } });
+    expect(zh).toContain("- 平台:darwin");
+    expect(zh).toContain("- 日期:2026-12-01");
+    expect(zh).toContain("- Git 仓库:是,当前分支 master");
+    const en = buildSystemPrompt({ ...base, lang: "en", git: { isRepo: true, branch: "master" } });
+    expect(en).toContain("- Platform: darwin");
+    expect(en).toContain("- Date: 2026-12-01");
+    expect(en).toContain("- Git repository: yes, current branch master");
+    for (const p of [zh, en]) {
+      for (const s of ["node v", "python3", "可用语言", "Available languages", "Top-level", "顶层", "{env_snapshot}", "{date}", "{git}"]) {
+        expect(p).not.toContain(s);
+      }
+    }
   });
 
-  it("renders no stray placeholder text when env snapshot is omitted", () => {
-    const p = buildSystemPrompt({ modelId: "m", toolSummaries: "- a:b" });
-    expect(p).not.toContain("{env_snapshot}");
+  it("Environment 段:非 git 仓库 / 分离 HEAD / 未提供", () => {
+    const b = { modelId: "m", toolSummaries: "- a:b" };
+    expect(buildSystemPrompt({ ...b, git: { isRepo: false } })).toContain("- Git 仓库:否");
+    expect(buildSystemPrompt({ ...b, lang: "en", git: { isRepo: false } })).toContain("- Git repository: no");
+    expect(buildSystemPrompt({ ...b, git: { isRepo: true } })).toContain("- Git 仓库:是(分离 HEAD)");
+    expect(buildSystemPrompt({ ...b, lang: "en", git: { isRepo: true } })).toContain("- Git repository: yes (detached HEAD)");
+    const none = buildSystemPrompt(b);
+    expect(none).toContain("- 日期:(未知)");
+    expect(none).toContain("- Git 仓库:(未知)");
+  });
+
+  it("同样输入两次构建字节一致(前缀稳定)", () => {
+    const o = { modelId: "m", toolSummaries: "- a:b", cwd: "/w", platform: "linux", date: "2026-12-01", git: { isRepo: true, branch: "main" } };
+    expect(buildSystemPrompt(o)).toBe(buildSystemPrompt(o));
   });
 
   it("interactive 省略/true → 不出现无人值守的会话特定指引", () => {
