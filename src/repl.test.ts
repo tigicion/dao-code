@@ -1,6 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { runRepl } from "./repl.js";
 import { Session } from "./session/session.js";
+import { createSlashCommands, type SlashDeps } from "./commands/slash.js";
+import { setLang } from "./i18n/i18n.js";
+
+// 真实命令表(/help /exit /compact 等不触碰依赖)。
+const commands = () => { setLang("zh"); return createSlashCommands({ customCommands: new Map(), skills: [] } as unknown as SlashDeps); };
+// 打桩分发、保留真实命令表的暂停标记。
+const stub = (dispatch: () => Promise<{ handled: boolean; output?: string }>) => ({ dispatch, list: () => commands().list() });
 
 function lineFeeder(lines: string[]) {
   let i = 0;
@@ -11,6 +18,7 @@ describe("runRepl", () => {
   it("真实用户消息触发 onUserMessage(斜杠命令不触发)", async () => {
     const got: string[] = [];
     await runRepl({
+      commands: commands(),
       session: new Session("SYS", "m"),
       readLine: lineFeeder(["/help", "画面没显示", "/exit"]),
       runTurn: async () => {},
@@ -26,6 +34,7 @@ describe("runRepl", () => {
     const turns: string[] = [];
     const written: string[] = [];
     await runRepl({
+      commands: commands(),
       session: s,
       readLine: lineFeeder(["hello", "/help", "/exit"]),
       runTurn: async () => { turns.push(s.messages[s.messages.length - 1]!.content as string); },
@@ -40,6 +49,7 @@ describe("runRepl", () => {
     const s = new Session("SYS", "m");
     let turnCount = 0;
     await runRepl({
+      commands: commands(),
       session: s,
       readLine: lineFeeder(["hi"]),
       runTurn: async () => { turnCount++; },
@@ -53,6 +63,7 @@ describe("runRepl", () => {
     const s = new Session("SYS", "m");
     let turnCount = 0;
     await runRepl({
+      commands: commands(),
       session: s,
       readLine: lineFeeder(["   ", "hi"]),
       runTurn: async () => { turnCount++; },
@@ -67,6 +78,7 @@ describe("runRepl", () => {
     let turnCount = 0;
     const written: string[] = [];
     await runRepl({
+      commands: commands(),
       session: s,
       readLine: lineFeeder(["bad", "/exit"]),
       runTurn: async () => { turnCount++; },
@@ -83,6 +95,7 @@ describe("runRepl", () => {
     const s = new Session("SYS", "m");
     let turnCount = 0;
     await runRepl({
+      commands: commands(),
       session: s,
       readLine: lineFeeder(["hi", "/exit"]),
       runTurn: async () => { turnCount++; },
@@ -99,6 +112,7 @@ describe("runRepl", () => {
     const s = new Session("SYS", "m");
     let compacted = 0;
     await runRepl({
+      commands: commands(),
       session: s,
       readLine: lineFeeder(["/compact", "/exit"]),
       runTurn: async () => {},
@@ -121,7 +135,7 @@ describe('REPL shared scheduler', () => {
     try {
       scheduler.submit('start'); await scheduler.settled();
       const repl = runRepl({ scheduler, session, readLine: async () => ++reads === 1 ? command : eof.promise,
-        command: async () => ({ handled: true, output: 'status' }), write: () => {}, compact: async () => {}, runTurn: async () => {} });
+        commands: stub(async () => ({ handled: true, output: 'status' })), write: () => {}, compact: async () => {}, runTurn: async () => {} });
       await tick(); expect(scheduler.status().state).toBe('waiting'); expect(runtime.activeWaits).toBe(0); expect(runtime.waiting).toBe(true);
       task.finish(); await scheduler.finished(); expect(runs).toBe(2); expect(runtime.events()).toEqual([]);
       eof.resolve(null); await repl;
@@ -140,7 +154,7 @@ describe('REPL shared scheduler', () => {
     try {
       scheduler.submit('start'); await tick();
       const repl = runRepl({ scheduler, session, readLine: lineFeeder([command]), write: () => {}, compact: async () => {}, runTurn: async () => {},
-        command: async () => { handled = true; return { handled: true }; } });
+        commands: stub(async () => { handled = true; return { handled: true }; }) });
       await tick(); expect(signal?.aborted).toBe(true); expect(handled).toBe(false);
       stopped.resolve(); await repl; expect(handled).toBe(true);
     } finally { stopped.resolve(); scheduler.close(); }
@@ -154,7 +168,7 @@ describe('REPL shared scheduler', () => {
     const next = deferred<string | null>(); let reads = 0; let runs = 0;
     const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user: async (text) => { session.addUser(text); },
       run: async () => { runs++; return { kind: 'completed' }; } });
-    const repl = runRepl({ scheduler, session, readLine: async () => ++reads === 1 ? 'start' : next.promise,
+    const repl = runRepl({ scheduler, session, commands: commands(), readLine: async () => ++reads === 1 ? 'start' : next.promise,
       runTurn: async () => { throw new Error('legacy path used'); }, compact: async () => {}, write: () => {} });
     await tick(); expect(runs).toBe(1); expect(reads).toBe(2);
     a.finish(); await scheduler.finished(); expect(runs).toBe(2); expect(reads).toBe(2);

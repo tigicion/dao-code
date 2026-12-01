@@ -7,8 +7,7 @@ import { SessionScheduler } from "./agent/session_scheduler.js";
 import type { TurnOutcome } from "./agent/background_types.js";
 import { plainEvents, type TurnEvents } from "./tui/render.js";
 import { createInterface, type Interface } from "node:readline/promises";
-import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
-import { execSync } from "node:child_process";
+import { writeFileSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -35,7 +34,7 @@ import { loadPlugins, pluginsRoot, pluginComponentDirs } from "./plugins.js";
 import { loadProjectInstructions } from "./project_doc.js";
 import { readGitHead } from "./git_head.js";
 import { execShellTool } from "./tools/exec_shell.js";
-import { jobOutputTool, jobRows } from "./tools/job_output.js";
+import { jobOutputTool } from "./tools/job_output.js";
 import { jobStopTool } from "./tools/job_stop.js";
 import { grepFilesTool } from "./tools/grep_files.js";
 import { fileSearchTool } from "./tools/file_search.js";
@@ -58,12 +57,12 @@ import { maybeCleanup } from "./agent/cleanup.js";
 import { maybeCheckUpdate } from "./config/update_check.js";
 import { notify } from "./tui/notifier.js";
 import { acquireWakeLock } from "./tui/wakelock.js";
-import { loadCustomCommands, expandCommand, type CustomCommand } from "./commands/custom.js";
-import { loadSkills, findSkill, callName, skillCatalogLines, skillsSection, userSkillPrompt, type Skill } from "./skills/skills.js";
+import { loadCustomCommands, type CustomCommand } from "./commands/custom.js";
+import { loadSkills, callName, skillCatalogLines, skillsSection, type Skill } from "./skills/skills.js";
 import { BUNDLED_SKILLS } from "./skills/bundled.js";
 import { createSkillSwitches, syncSkills } from "./skills/registry.js";
 import { skillTool } from "./tools/skill.js";
-import { toolSearchTool, shouldRegisterToolSearch, ensureToolSearch } from "./tools/tool_search.js";
+import { toolSearchTool, shouldRegisterToolSearch } from "./tools/tool_search.js";
 import { loadHooks, runHooks } from "./hooks/hooks.js";
 import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
 import { loadLspConfig } from "./lsp/config.js";
@@ -75,19 +74,19 @@ import type { ApprovalGate } from "./approval/types.js";
 import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
 import { PermissionGate } from "./permissions/gate.js";
 import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isRealUnderDir } from "./memory/memory_dir.js";
-import { loadPermissions, mergePermissions, appendPermissionSync, removePermissionSync, enterpriseSettingsPath, type PermissionMode } from "./permissions/settings.js";
+import { loadPermissions, mergePermissions, appendPermissionSync, enterpriseSettingsPath, type PermissionMode } from "./permissions/settings.js";
 import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./prompt/system_prompt.js";
 import { Session } from "./session/session.js";
 import { withCurrentSystemPrompt } from "./session/resume_prompt.js";
 import { createSessionStore, logEvents, findResumable, loadState, listSessions, firstUserExcerpt } from "./session/log.js";
-import { createCacheAuditSink, type CacheAuditSink, formatCacheReport } from "./session/cache_audit.js";
+import { createCacheAuditSink, type CacheAuditSink } from "./session/cache_audit.js";
 import { auditEnabled } from "./session/audit_switch.js";
-import { createToolAuditSink, type ToolAuditSink, summarizeToolTrace, formatToolReport } from "./tools/tool_audit.js";
-import { createPermAuditSink, type PermAuditSink, summarizePermTrace, formatPermReport } from "./permissions/perm_audit.js";
-import { createSkillAuditSink, type SkillAuditSink, readAllSkillTraces, summarizeSkillTrace, formatSkillReport } from "./skills/skill_audit.js";
+import { createToolAuditSink, type ToolAuditSink } from "./tools/tool_audit.js";
+import { createPermAuditSink, type PermAuditSink } from "./permissions/perm_audit.js";
+import { createSkillAuditSink, type SkillAuditSink } from "./skills/skill_audit.js";
 import { runRepl } from "./repl.js";
-import { dispatchCommand, type CommandResult } from "./commands/commands.js";
-import { runBuiltinCommand } from "./commands/builtin.js";
+import { createSlashCommands, type CommandResult, type SlashState } from "./commands/slash.js";
+import { transcriptFromMessages } from "./commands/session_cmds.js";
 import { buildWelcome } from "./tui/banner.js";
 import { detectCapabilities } from "./tui/capabilities.js";
 import { resolveBackground } from "./tui/background.js";
@@ -102,18 +101,6 @@ import { todoStore, formatTodos } from "./tools/todo_store.js";
 import type { ChatMessage } from "./client/types.js";
 import type { ToolContext, ChoiceMeta } from "./tools/types.js";
 import type { TranscriptItem } from "./tui/app/types.js";
-
-// 续跑时,把历史消息重建成可见的 transcript(只回放 user/assistant 文本;工具细节在日志里)。
-function transcriptFromMessages(messages: ChatMessage[]): TranscriptItem[] {
-  const out: TranscriptItem[] = [];
-  let id = 1;
-  for (const m of messages) {
-    if (m.role === "user" && typeof m.content === "string") out.push({ id: id++, kind: "user", text: m.content });
-    else if (m.role === "assistant" && typeof m.content === "string" && m.content.trim())
-      out.push({ id: id++, kind: "assistant", text: m.content });
-  }
-  return out;
-}
 
 async function main() {
   // 退出/中断时清理所有后台进程,避免孤儿(长任务里模型常起 dev server/watch)。
@@ -997,6 +984,32 @@ async function main() {
 
 
   let exitSessionId: string | undefined; // 交互会话 id(供退出时打印 resume 提示;一次性路径无 store)
+  // 斜杠命令表:Ink 与非 TTY 两条路径共用;会话存储与标题按路径各自持有,经 host 读写。
+  const makeSlashCommands = ({ scheduler, persist, sessionsDir, host }: {
+    scheduler: SessionScheduler; persist: () => void; sessionsDir: string;
+    host: Pick<SlashState, "store" | "sessionTitle" | "taskTitle">;
+  }) => createSlashCommands({
+    state: {
+      get store() { return host.store; }, set store(v) { host.store = v; },
+      get sessionTitle() { return host.sessionTitle; }, set sessionTitle(v) { host.sessionTitle = v; },
+      get taskTitle() { return host.taskTitle; }, set taskTitle(v) { host.taskTitle = v; },
+      get exitSessionId() { return exitSessionId; }, set exitSessionId(v) { exitSessionId = v; },
+      get yolo() { return yolo; }, set yolo(v) { yolo = v; },
+      get longTask() { return longTask; }, set longTask(v) { longTask = v; },
+      get contextWindow() { return CONTEXT_WINDOW; }, set contextWindow(v) { CONTEXT_WINDOW = v; },
+      get contextWindowManuallySet() { return contextWindowManuallySet; }, set contextWindowManuallySet(v) { contextWindowManuallySet = v; },
+      get keepBackgroundOnExit() { return keepBackgroundOnExit; }, set keepBackgroundOnExit(v) { keepBackgroundOnExit = v; },
+      get keySource() { return keySource; },
+      get activeProfile() { return profilesCfg.activeProfile; },
+      get profileNames() { return Object.keys(profilesCfg.profiles); },
+    },
+    session, scheduler, persist, bindStore, workspaceRoot, sessionsDir, systemPrompt, lang, cfg,
+    taskManager, backgroundRuntime, processManager, registry, apiTools, mcp, mcpConfigFiles, ctx, contextTokens,
+    skillSwitches, applySkillChanges, skills, customCommands, noMemory, memoryDir,
+    gate: gate as PermissionGate, ruleSources, loadedPerms, getMode, installedPlugins, diskSkills, hooks,
+    modelCommand, recoveryCommand,
+    accounts: { list: listAccounts, add: addAccount, remove: removeAccount, switchTo: switchAccountAndWait, reasonText: accountReasonText },
+  });
   try {
     if (argvPrompt) {
       // 一次性调用(含 eval 每次跑)不蒸馏:蒸馏只属于真实的交互式工作会话,
@@ -1148,6 +1161,11 @@ async function main() {
       });
       activeScheduler = scheduler;
       scheduler.recover();
+      const slash = makeSlashCommands({ scheduler, persist, sessionsDir, host: {
+        get store() { return store; }, set store(v) { store = v; },
+        get sessionTitle() { return sessionTitle; }, set sessionTitle(v) { sessionTitle = v; },
+        get taskTitle() { return taskTitle; }, set taskTitle(v) { taskTitle = v; },
+      } });
       await runInkApp({
         welcome,
         skipBanner: firstRun,
@@ -1157,470 +1175,8 @@ async function main() {
         scheduler,
         bindEvents: (events) => { uiEvents = events; },
         submit: async (text) => { scheduler.submit(text); await scheduler.settled(); },
-        runCommand: async (line) => {
-          const name = line.trim().slice(1).split(/\s+/)[0] ?? "";
-          // 防御：命令名含 / . 等非法字符（如 /Users/xxx/a.png）-> 不是命令，当普通文本。
-          if (!/^[a-zA-Z0-9:_-]+$/.test(name)) return { handled: false };
-          if (name === "quit" && line.includes("--keep-background")) {keepBackgroundOnExit=true;return {handled:true,exit:true};}
-          if(name === "recovery") return {handled:true,output:await recoveryCommand(line)};
-          if (name === "clear") {
-            scheduler.reset();
-            const result = dispatchCommand(line, session);
-            taskTitle = undefined; // 只清自动摘录,保留 /rename 的手动标题。
-            persist();
-            return result;
-          }
-          if (name === "skills") {
-            const [sub, arg] = line.trim().split(/\s+/).slice(1);
-            // 批量:/skills <bundled|installed|all> off|on
-            if ((sub === "bundled" || sub === "installed" || sub === "all") && (arg === "off" || arg === "on")) {
-              const n = skillSwitches.batch(sub, arg === "on");
-              applySkillChanges();
-              const label = sub === "bundled" ? "内置" : sub === "installed" ? "第三方" : "全部";
-              return { handled: true, output: `已${arg === "on" ? "开启" : "关闭"}${label}技能(${n} 个,已生效)` };
-            }
-            if (sub === "off" || sub === "on") {
-              if (!arg || !skillSwitches.isKnown(arg)) return { handled: true, output: `未知技能:${arg ?? "(空)"}。/skills 看列表;批量用 /skills <bundled|installed|all> off|on` };
-              skillSwitches.set(arg, sub === "on");
-              applySkillChanges();
-              return { handled: true, output: `已${sub === "off" ? "禁用" : "启用"}技能 ${arg}(已生效)` };
-            }
-            return { handled: true, output: skillSwitches.formatList() };
-          }
-          if (name === "context") {
-            const used = contextTokens();
-            const pct = Math.round((used / CONTEXT_WINDOW) * 100);
-            const sys = estimateTokens(session.messages.slice(0, 1));
-            // 工具定义 token：用 apiTools（已生成的 JSON schema 描述）粗估
-            const toolTok = apiTools.reduce((s, t) => s + Math.ceil((JSON.stringify(t).length) / 3), 0);
-            // 技能 frontmatter token（on 的技能描述常驻上下文）
-            const onSkills = skillSwitches.rows().filter((r) => r.on);
-            const skillTok = onSkills.reduce((n, r) => n + r.tokens, 0);
-            // 消息历史细分
-            const histMsgs = session.messages.slice(1);
-            let assistantTok = 0, userTok = 0, toolCallTok = 0, toolResultTok = 0;
-            for (const m of histMsgs) {
-              if (m.role === "assistant") {
-                if (typeof m.content === "string") assistantTok += Math.ceil(m.content.length / 3);
-                if (m.tool_calls) for (const tc of m.tool_calls) toolCallTok += Math.ceil((tc.function.name.length + tc.function.arguments.length) / 3);
-              } else if (m.role === "user") {
-                if (typeof m.content === "string") userTok += Math.ceil(m.content.length / 3);
-                else if (Array.isArray(m.content)) for (const p of m.content) { if (p.type === "text") userTok += Math.ceil(p.text.length / 3); else userTok += 100; }
-              } else if (m.role === "tool") {
-                const c = m.content as string | unknown[];
-                const len = typeof c === "string" ? c.length : JSON.stringify(c).length;
-                toolResultTok += Math.ceil(len / 3);
-              }
-            }
-            const histTok = assistantTok + userTok + toolCallTok + toolResultTok;
-            // MCP 工具
-            const mcpToolCount = registry.countMcpTools();
-            const mcpActiveCount = mcp.connectedCount;
-            // 自动压缩缓冲区
-            const bufferTok = Math.round(CONTEXT_WINDOW * 0.15);
-            const freeTok = Math.max(0, CONTEXT_WINDOW - used);
-            // API 实际用量（本会话累计）
-            const u = session.usage;
-            const cacheRatio = u.promptTokens > 0 ? ((u.cacheHitTokens / u.promptTokens) * 100).toFixed(1) : "—";
-            // 优化建议
-            const suggestions: string[] = [];
-            if (used > 0 && toolTok > used * 0.15) suggestions.push(`工具定义占 ${Math.round(toolTok / used * 100)}%（/mcp off 关不用的 server 减少工具数）`);
-            if (toolResultTok > histTok * 0.5) suggestions.push(`工具结果占对话 ${Math.round(toolResultTok / Math.max(1, histTok) * 100)}%（/compact 压缩历史）`);
-            if (skillTok > 5000) suggestions.push(`技能描述占 ~${skillTok.toLocaleString()} tok（/skills off <名> 关不需要的）`);
-            if (pct >= 85) suggestions.push("接近上限，下回合将自动压缩（也可 /compact 主动压缩）");
-            if (suggestions.length === 0) suggestions.push("余量充足，无需操作");
-
-            const fmt = (n: number) => n.toLocaleString();
-            const bar = (ratio: number) => {
-              const w = 20;
-              const filled = Math.round(ratio * w);
-              return "█".repeat(filled) + "░".repeat(w - filled);
-            };
-            const lines = [
-              `上下文用量  ${bar(used / CONTEXT_WINDOW)}  ${fmt(used)} / ${fmt(CONTEXT_WINDOW)} tok (${pct}%)`,
-              `模型: ${session.model}`,
-              "",
-              "┌─ 分类明细 ──────────────────────────────┐",
-              `  系统提示      ${fmt(sys).padStart(8)} tok  ${(sys / CONTEXT_WINDOW * 100).toFixed(1)}%`,
-              `  工具定义      ${fmt(toolTok).padStart(8)} tok  ${(toolTok / CONTEXT_WINDOW * 100).toFixed(1)}%`,
-              mcpToolCount > 0 ? `  MCP 工具      ${mcpToolCount} 个（${mcpActiveCount} server 连接中）` : null,
-              `  技能描述      ${fmt(skillTok).padStart(8)} tok  ${onSkills.length} 个启用`,
-              `  对话历史      ${fmt(histTok).padStart(8)} tok`,
-              `    ├ assistant ${fmt(assistantTok).padStart(8)} tok`,
-              `    ├ user      ${fmt(userTok).padStart(8)} tok`,
-              `    ├ tool_call ${fmt(toolCallTok).padStart(8)} tok`,
-              `    └ tool_result ${fmt(toolResultTok).padStart(6)} tok`,
-              `  压缩缓冲区    ${fmt(bufferTok).padStart(8)} tok  (15% 预留)`,
-              `  剩余空间      ${fmt(freeTok).padStart(8)} tok`,
-              "└──────────────────────────────────────────┘",
-              "",
-              `API 累计:输入 ${fmt(u.promptTokens)} · 输出 ${fmt(u.completionTokens)} · 缓存命中 ${cacheRatio}%`,
-              "",
-              ...suggestions.map((s) => `  • ${s}`),
-            ].filter((l) => l !== null);
-            return { handled: true, output: lines.join("\n") };
-          }
-          if (name === "tasks") {
-            const r = jobRows(taskManager, true);
-            if (r.length === 0) return { handled: true, output: "无运行中的后台任务。" };
-            return { handled: true, output: `后台任务(${r.length}):\n` + r.map((row) => `  ${row}`).join("\n") };
-          }
-          if (name === "mcp") {
-            const rest = line.trim().split(/\s+/).slice(1);
-            const sub = rest[0] ?? "";
-            // /mcp reconnect <name>
-            if (sub === "reconnect" && rest[1]) {
-              mcp.reconnect(rest[1]).then(() => {}).catch(() => {});
-              return { handled: true, output: `正在重连 MCP server「${rest[1]}」…(完成后会通知)` };
-            }
-            // /mcp toggle <name> [on|off]:不带 on/off 时真正"翻转"当前状态(查当前是否禁用取反),
-            // 不再固定解读成"开启"——之前 rest[2] !== "off" 导致不带参数调用永远等于开启,对一个
-            // 已经启用的 server 完全没法用这条命令关掉它,和"toggle"这个名字的直觉相悖。
-            if (sub === "toggle" && rest[1]) {
-              const explicit = rest[2] === "on" ? true : rest[2] === "off" ? false : undefined;
-              const currentlyDisabled = mcp.getServerStatus().find((s) => s.name === rest[1])?.disabled ?? false;
-              const on = explicit ?? currentlyDisabled;
-              mcp.toggle(rest[1], on).then(() => {}).catch(() => {});
-              return { handled: true, output: `正在${on ? "启用" : "禁用"} MCP server「${rest[1]}」…` };
-            }
-            // /mcp add <name> <command> [args...]
-            if (sub === "add" && rest[1] && rest[2]) {
-              const serverName = rest[1]!;
-              const cmd = rest[2]!;
-              const args = rest.slice(3);
-              ensureToolSearch(registry);
-              mcp.addServer(serverName, { command: cmd, args }, mcpConfigFiles).then(() => {}).catch(() => {});
-              return { handled: true, output: `正在添加 MCP server「${serverName}」…` };
-            }
-            // /mcp(无子命令)-- 列表展示
-            const statuses = mcp.getServerStatus();
-            if (statuses.length === 0) return { handled: true, output: "未配置 MCP 服务器。在 ~/.dao/mcp.json 或 <项目>/.dao/mcp.json 写 mcpServers 即可。" };
-            return { handled: true, output: "MCP 服务器:\n" + statuses.map((s) => `  ${s.disabled ? "⊘" : s.ok ? "✓" : "✗"} ${s.name} · ${s.tools} 工具${s.error ? ` · ${s.error}` : ""}${s.disabled ? " · 已禁用" : ""}`).join("\n") + "\n\n用法: /mcp reconnect <name> | /mcp toggle <name> [on|off] | /mcp add <name> <command> [args...]" };
-          }
-          if (name === "diff") {
-            try {
-              const status = execSync("git status --short", { cwd: workspaceRoot, encoding: "utf8" }).trim();
-              const stat = execSync("git diff --stat", { cwd: workspaceRoot, encoding: "utf8" }).trim();
-              if (!status && !stat) return { handled: true, output: "无未提交变更。" };
-              return { handled: true, output: (status ? `变更文件:\n${status}\n` : "") + (stat ? `\n${stat}` : "") };
-            } catch (e) { return { handled: true, output: `git 失败(可能非 git 仓库):${(e as Error).message}` }; }
-          }
-          if (name === "doctor") {
-            const checks: string[] = [];
-            checks.push(cfg.apiKey ? `✓ API key 已配置(来源 ${keySource})` : "✗ 缺 API key，请用 /account add 添加账户");
-            try { checks.push(`✓ dao 在 PATH:${execSync("command -v dao", { encoding: "utf8" }).trim()}`); }
-            catch { checks.push("✗ dao 不在 PATH(把 ~/.local/bin 加进 PATH)"); }
-            if (process.platform === "darwin") {
-              try { execSync(`codesign -v "${process.execPath}" 2>&1`); checks.push("✓ 二进制签名有效"); }
-              catch { checks.push("✗ 二进制签名无效 → 重装:npm run bundle:install"); }
-            }
-            checks.push(`· 工作区 ${workspaceRoot} · 模型 ${session.model} · ${mcp.getServerStatus().length} 个 MCP 服务器`);
-            return { handled: true, output: "dao doctor:\n" + checks.map((c) => "  " + c).join("\n") };
-          }
-          if (name === "memory") {
-            if (noMemory) return { handled: true, output: "记忆已关闭(--no-memory / --eval)" };
-            let idx = "";
-            try { idx = readFileSync(path.join(memoryDir, "MEMORY.md"), "utf8").trim(); } catch { /* 无索引 */ }
-            return { handled: true, output: `记忆目录:${memoryDir}\n\n${idx || "(暂无)"}` };
-          }
-          if (name === "permissions") {
-            const parts = line.trim().split(/\s+/);
-            const g = (gate as PermissionGate).sessionGrants();
-            if (parts[1] === "remove" && parts[2]) {
-              const v = parts.slice(2).join(" ");
-              for (const key of ["allow", "additionalDirectories"] as const) {
-                const src = ruleSources.get(`${key}:${v}`);
-                if (src && removePermissionSync(src, key, v)) {
-                  const list = loadedPerms[key]; const k = list.indexOf(v); if (k >= 0) list.splice(k, 1);
-                  for (const sl of [g.rules, g.dirs]) { const m = sl.indexOf(v); if (m >= 0) sl.splice(m, 1); }
-                  ruleSources.delete(`${key}:${v}`);
-                  return { handled: true, output: `✓ 已移除:${v}(从 ${src})` };
-                }
-              }
-              return { handled: true, output: `✗ 没在已加载的 settings 文件里找到:${v}` };
-            }
-            const src = (key: string, v: string) => ruleSources.get(`${key}:${v}`) ?? "本会话";
-            const rules = [...new Set([...loadedPerms.allow, ...g.rules])];
-            const dirs = [...new Set([...loadedPerms.additionalDirectories, ...g.dirs])];
-            return { handled: true, output:
-              `权限(模式 ${getMode() === "bypassPermissions" ? "免审批" : "默认"})\n` +
-              `边界目录(工作区外也可写):\n${dirs.length ? dirs.map((d) => `  ${d}  (${src("additionalDirectories", d)})`).join("\n") : "  (无)"}\n` +
-              `放行规则:\n${rules.length ? rules.map((r) => `  ${r}  (${src("allow", r)})`).join("\n") : "  (无)"}\n` +
-              `移除:/permissions remove <目录或规则>` };
-          }
-          if (name === "session") {
-            const title = sessionTitle ? sessionTitle : "(未命名,用 /rename 命名)";
-            const cachePath = path.join(store.dir, "cache.jsonl");
-            return { handled: true, output:
-              `会话 · ${store.id}\n` +
-              `  标题:${title}\n` +
-              `  目录:${store.dir}\n` +
-              `  工作区:${workspaceRoot}\n` +
-              `  模型:${session.model} · 权限:${getMode()}\n` +
-              `  消息:${session.messages.length} 条\n` +
-              `  缓存审计:${cachePath}(/audit cache 查看)` };
-          }
-          if (name === "audit") {
-            const parts = line.trim().split(/\s+/);
-            const sub = parts[1];
-            const id = parts[2];
-            const dir = id ? path.join(sessionsDir, id) : store.dir;
-            const valid = ["tools", "perms", "cache", "skills", "all"];
-            if (!sub || !valid.includes(sub)) return { handled: true, output: `用法:/audit <tools|perms|cache|skills|all> [会话id]\n默认审当前会话(${store.id})。` };
-            const readJsonl = (file: string): Record<string, unknown>[] => {
-              try {
-                return readFileSync(path.join(dir, file), "utf8").trim().split("\n").filter(Boolean)
-                  .flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
-              } catch { return []; }
-            };
-            const sections: string[] = [];
-            const want = (k: string) => sub === "all" || sub === k;
-            if (want("tools")) sections.push(formatToolReport(summarizeToolTrace(readJsonl("tool-trace.jsonl") as never)));
-            if (want("perms")) sections.push(formatPermReport(summarizePermTrace(readJsonl("perm-trace.jsonl") as never)));
-            if (want("cache")) sections.push(formatCacheReport(readJsonl("cache.jsonl") as never));
-            if (want("skills")) sections.push(formatSkillReport(summarizeSkillTrace(readAllSkillTraces(sessionsDir))));
-            const head = `审计 · 会话 ${id ?? store.id} · 目录 ${dir}\n`;
-            return { handled: true, output: head + sections.join("\n\n") };
-          }
-          if (name === "resume") {
-            const id = line.trim().split(/\s+/)[1];
-            // P3-29 秒列:只读轻量 meta(不解析整份 state.json),并按最近更新排序。
-            const metas = listSessions(sessionsDir);
-            if (metas.length === 0) return { handled: true, output: "本工作区无历史会话。" };
-            if (!id) return { handled: true, output: `历史会话(${metas.length}):\n` + metas.slice(0, 15).map((m) => `  ${m.id}${m.title ?? m.summary ? ` — ${m.title ?? m.summary}` : ""}${m.done ? "" : " ·未完成"}`).join("\n") + "\n用 /resume <会话id> 载入其上下文。" };
-            const st = loadState(sessionsDir, id);
-            if (!st) return { handled: true, output: `未找到会话:${id}(/resume 看列表)` };
-            // 恢复原会话身份；先保存当前会话，再转移 owner 与运行时。
-            if(id===store.id)return {handled:true,output:"当前已在此会话。"};
-            if(taskManager.running().length)return {handled:true,output:"仍有子代理运行，请先停止后再切换。"};
-            scheduler.pause(); await scheduler.settled(); persist();
-            const next=createSessionStore(sessionsDir,id,{cwd:workspaceRoot,durable:true});
-            processManager.detach(); taskManager.clearRestored();
-            scheduler.reset(); store.close?.(); store=next;
-            session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
-            session.setModel(st.model);Object.assign(session.usage,st.usage);sessionTitle=st.title;
-            taskTitle = st.taskTitle ?? firstUserExcerpt(st.messages);
-            await bindStore(store); exitSessionId=store.id;
-            persist();scheduler.recover();
-            // 重放末段对话作回顾,让用户一眼看到"上次做到哪"(只取文本 user/assistant,末 6 条)。
-            const recap = transcriptFromMessages(st.messages);
-            const tail = recap.slice(-6);
-            const resumeItems: TranscriptItem[] = tail.length
-              ? [{ id: 0, kind: "notice", text: `── 会话 ${id} 最近对话(共 ${st.messages.length} 条消息,显示末 ${tail.length} 条)──` }, ...tail]
-              : [];
-            return { handled: true, output: `✓ 已恢复会话 ${id}，继续写入原会话。`, clearTranscript: true, resumeItems };
-          }
-          if (name === "branch") {
-            const label = line.trim().split(/\s+/).slice(1).join(" ");
-            const b = createSessionStore(sessionsDir); // 新会话 id
-            b.saveState({ cwd: workspaceRoot, model: session.model, title: label || undefined, taskTitle, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
-            return { handled: true, output: `已把当前会话快照分支为 ${b.id}${label ? `(${label})` : ""}。\n切到该分支上下文:/resume ${b.id}(当前会话不受影响)` };
-          }
-          if (name === "rename") {
-            const t = line.trim().split(/\s+/).slice(1).join(" ").trim();
-            if (!t) return { handled: true, output: `用法:/rename <标题>${sessionTitle ? `(当前:${sessionTitle})` : ""}` };
-            sessionTitle = t;
-            persist();
-            return { handled: true, output: `会话已命名:${t}` };
-          }
-          if (name === "rewind") {
-            const arg = line.trim().split(/\s+/)[1];
-            const userIdx = session.messages.map((m, i) => (m.role === "user" ? i : -1)).filter((i) => i >= 0);
-            if (userIdx.length === 0) return { handled: true, output: "本会话还没有可回退的节点。" };
-            if (!arg) {
-              const list = userIdx.map((idx, n) => {
-                const c = session.messages[idx]!.content;
-                return `  ${n + 1}. ${(typeof c === "string" ? c : "").replace(/\n/g, " ").slice(0, 60)}`;
-              });
-              return { handled: true, output: `回退节点(到第几条用户消息【之前】):\n${list.join("\n")}\n用 /rewind <序号> 截断对话` };
-            }
-            const n = Number(arg);
-            if (!Number.isInteger(n) || n < 1 || n > userIdx.length) return { handled: true, output: `序号越界(1–${userIdx.length})` };
-            session.messages = session.messages.slice(0, userIdx[n - 1]); // 丢弃该用户消息及其后
-            return { handled: true, output: `已回退到第 ${n} 条用户消息之前(现 ${session.messages.length} 条消息)。只回退对话,不改文件。`, clearTranscript: true };
-          }
-          if (name === "export") {
-            const ts = new Date().toISOString().replace(/[:.]/g, "-");
-            const dir = path.join(workspaceRoot, ".dao", "exports");
-            mkdirSync(dir, { recursive: true });
-            const file = path.join(dir, `session-${ts}.md`);
-            const md = session.messages
-              .map((m) => `## ${m.role}\n\n${typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2)}`)
-              .join("\n\n---\n\n");
-            writeFileSync(file, md);
-            return { handled: true, output: `已导出对话 → ${file}(${session.messages.length} 条消息)` };
-          }
-          if (name === "Config") {
-            return { handled: true, output: `配置:\n  模型 ${cfg.model} · baseUrl ${cfg.baseUrl} · 权限模式 ${getMode()}\n  账户 profile ${profilesCfg.activeProfile} · key 来源 ${keySource}(/account 管理多 key)\n  设置文件:~/.dao/settings.json(用户)· <项目>/.dao/settings.json · .dao/settings.local.json\n(编辑这些文件改配置;权限规则见 /permissions,MCP 见 ~/.dao/mcp.json)` };
-          }
-          if (name === "effort") {
-            const valid = ["low", "medium", "high", "max"];
-            const arg = line.trim().split(/\s+/)[1];
-            const cur = process.env.DAO_REASONING_EFFORT || "max";
-            if (!arg) return { handled: true, output: `当前思考强度:${cur}。用法:/effort <${valid.join("|")}>` };
-            if (!valid.includes(arg)) return { handled: true, output: `无效:${arg}(可选 ${valid.join("/")})` };
-            process.env.DAO_REASONING_EFFORT = arg;
-            return { handled: true, output: `思考强度已设为 ${arg}(下一回合生效)` };
-          }
-          if (name === "context-window") {
-            const arg = line.trim().split(/\s+/)[1];
-            const fmtTok = (n: number) => n.toLocaleString();
-            if (!arg) {
-              return { handled: true, output: `当前上下文窗口:${fmtTok(CONTEXT_WINDOW)} tok(${(CONTEXT_WINDOW / 1000).toFixed(0)}K)。\n用法:\n  /context-window 200K  — 200,000 tok\n  /context-window 1M    — 1,000,000 tok\n  /context-window 500   — 自定义,单位 K(即 500,000 tok)` };
-            }
-            // 解析:200K / 1M / 纯数字(单位 K)
-            const m = arg.match(/^(\d+(?:\.\d+)?)\s*([KkMm])?$/);
-            if (!m) return { handled: true, output: `无效格式:「${arg}」。用法:/context-window <200K|1M|<数字>K>(纯数字单位为 K)` };
-            const num = Number(m[1]);
-            const unit = (m[2] ?? "K").toUpperCase();
-            const tok = unit === "M" ? num * 1_000_000 : num * 1_000;
-            if (tok < 1000) return { handled: true, output: `上下文窗口过小(${tok} tok),最小 1K。` };
-            CONTEXT_WINDOW = tok;
-            process.env.DAO_CONTEXT_WINDOW = String(tok);
-            contextWindowManuallySet = true; // 手动设过后锁死,后续切模型不再自动联动
-            return { handled: true, output: `上下文窗口已设为 ${fmtTok(tok)} tok(${(tok / 1000).toFixed(0)}K),自动压缩阈值 ${fmtTok(Math.round(tok * 0.85))} tok(85%)。立即生效。` };
-          }
-          if (name === "status") {
-            const pct = Math.round((contextTokens() / CONTEXT_WINDOW) * 100);
-            const flags = [yolo ? "免审批" : "", longTask ? "长任务" : ""].filter(Boolean).join("/") || "—";
-            return { handled: true, output: `状态:模型 ${session.model} · 模式 ${getMode()} · 开关 ${flags} · 上下文 ${pct}% · 思考 ${process.env.DAO_REASONING_EFFORT || "max"}\n${session.usageSummary()}` };
-          }
-          if (name === "plugin") {
-            if (installedPlugins.length === 0) return { handled: true, output: "未装插件。装:dao plugin add <git-url|路径>(插件根需 plugin.json + skills/)。" };
-            const lines = installedPlugins.map((p) => {
-              const n = diskSkills.filter((s) => s.dir.startsWith(p.dir)).length;
-              return `  ${p.name} · ${n} 技能 · ${p.description}`;
-            });
-            return { handled: true, output: `已装插件(${installedPlugins.length}):\n` + lines.join("\n") + "\n(增删:dao plugin add/remove,重启生效)" };
-          }
-          if (name === "hooks") {
-            const lines = hooks.map((h) => `  ${h.event}${h.matcher ? `[${h.matcher}]` : ""}: ${h.type === "command" ? h.command : h.type}`);
-            if (lines.length === 0) return { handled: true, output: "未配置 hooks。在 ~/.dao/hooks.json 或 <项目>/.dao/hooks.json 配(事件:PreToolUse/PostToolUse/UserPromptSubmit/SessionStart/SessionEnd)。" };
-            return { handled: true, output: `已配置 hooks:\n${lines.join("\n")}` };
-          }
-          if (name === "agents") {
-            const types = (ctx.agentDefinitions ?? []).filter((d) => d.source !== "built-in");
-            if (types.length === 0) return { handled: true, output: "无自定义子代理类型(默认通用子代理可用)。在 .dao/agents/ 定义后用 agent 工具的 agent_type 调。" };
-            return { handled: true, output: `可用子代理类型(${types.length}):\n` + types.map((t) => `  ${t.agentType} — ${t.whenToUse}`).join("\n") };
-          }
-          if (name === "files") {
-            const files = [...(ctx.readFiles ?? [])].map((f) => path.relative(workspaceRoot, f) || f);
-            if (files.length === 0) return { handled: true, output: "本会话尚未读取任何文件。" };
-            return { handled: true, output: `上下文中读过的文件(${files.length}):\n` + files.slice(0, 50).map((f) => "  " + f).join("\n") + (files.length > 50 ? `\n  …等共 ${files.length} 个` : "") };
-          }
-          if (name === "copy") {
-            const last = [...session.messages].reverse().find((m) => m.role === "assistant" && typeof m.content === "string" && (m.content as string).trim());
-            if (!last) return { handled: true, output: "没有可复制的回答。" };
-            const text = last.content as string;
-            const cmd = process.platform === "darwin" ? "pbcopy" : process.platform === "win32" ? "clip" : "xclip -selection clipboard";
-            try { execSync(cmd, { input: text }); return { handled: true, output: `已复制最后一条回答到剪贴板(${text.length} 字)。` }; }
-            catch { return { handled: true, output: "复制失败(未找到剪贴板工具:macOS 用 pbcopy,Linux 装 xclip)。" }; }
-          }
-          if (name === "btw") {
-            const note = line.trim().split(/\s+/).slice(1).join(" ").trim();
-            if (!note) return { handled: true, output: "用法:/btw <随手备注>(加入上下文供模型参考,不触发动作)" };
-            session.messages.push({ role: "system", content: `[用户备注] ${note}` });
-            return { handled: true, output: "已记入上下文(下次回复时模型会看到)。" };
-          }
-          // /account 无参的选择器交互由 App 拦截;这里处理带参的文本路径(add/rm/切换/列表)。
-          if (name === "account" || name === "accounts") {
-            const [target, ...restA] = line.trim().split(/\s+/).slice(1);
-            if (target === "add") {
-              const key = restA[0];
-              if (!key) return { handled: true, output: "请在终端输入 /account add，按引导粘贴密钥。" };
-              const knownProviders = Object.keys(DEFAULTS) as Provider[];
-              const providerArg = restA[1] as Provider | undefined;
-              if (providerArg && !knownProviders.includes(providerArg)) {
-                return { handled: true, output: `未知 provider:${providerArg}(可选:${knownProviders.join(" / ")})` };
-              }
-              const nameArg = restA[2];
-              const result = await addAccount(key, nameArg, providerArg ?? "deepseek");
-              return { handled: true, output: result.ok ? `已添加并切到账户「${result.name}」。` : `添加失败：${accountReasonText(result.reason)}` };
-            }
-            if (target === "rm" && restA[0]) {
-              if (!profilesCfg.profiles[restA[0]]) return { handled: true, output: `无此账户:${restA[0]}` };
-              if (!(await removeAccount(restA[0]))) return { handled: true, output: "删除失败，无法读取替代账户的凭据。" };
-              return { handled: true, output: `✓ 已删除账户「${restA[0]}」。当前:${keySource || "未配置"}` };
-            }
-            if (target) {
-              if (!profilesCfg.profiles[target]) return { handled: true, output: `无此账户:${target}(/account 看列表)` };
-              return (await switchAccountAndWait(target))
-                ? { handled: true, output: `✓ 已切到账户「${target}」,下一回合生效。` }
-                : { handled: true, output: `切换失败:${target}` };
-            }
-            // 无参且无选择器(非 Ink/退化):退回文本列表
-            const rows = listAccounts();
-            const list = rows.length ? rows.map((r) => `${r.active ? "● " : "  "}${r.name} · ${r.detail}`).join("\n") : "  （尚无账户，可用 /account add 添加）";
-            return { handled: true, output: `账户 · 当前来源 ${keySource}\n${list}\n(/account add 添加账户 · /account <名> 切换 · /account rm <名> 删除)` };
-          }
-          if (name === "bypass" || name === "yolo") { // /yolo 保留为别名
-            // /yolo 是免审批的快捷开关(可开可关,与 /mode 免审批 等价)。
-            if (yolo) {
-              yolo = false;
-              return { handled: true, output: "免审批已关闭:恢复默认(工作区内放行,越界/凭据/MCP/灾难命令才问)。" };
-            }
-            yolo = true;
-            return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
-          }
-          if (name === "mode") {
-            const arg = line.trim().split(/\s+/)[1];
-            if (!arg) return { handled: true, output: `当前权限模式:${getMode() === "bypassPermissions" ? "免审批" : "默认"}。Shift+Tab 在 默认 ↔ 免审批 间切换;也可 /mode <default|yolo>。` };
-            if (arg === "yolo" || arg === "bypass" || arg === "bypassPermissions" || arg === "免审批") {
-              yolo = true;
-              return { handled: true, output: "免审批已开启(灾难命令仍需确认)。慎用。" };
-            }
-            if (arg === "default" || arg === "默认") {
-              yolo = false;
-              return { handled: true, output: "权限模式:默认(工作区内放行,越界写入/凭据文件/MCP/灾难命令才问)。" };
-            }
-            return { handled: true, output: `未知模式:${arg}(可选 default / yolo)` };
-          }
-          if (name === "goal" || name === "task") { // task 为旧别名
-            const arg = line.trim().slice(1).split(/\s+/).slice(1).join(" ").trim();
-            if (arg) {
-              // /goal <目标>:确保长任务模式已开,并立即把目标当作一个回合跑(不丢 prompt)。
-              if (!longTask) {
-                longTask = true;
-                session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
-              }
-              return { handled: true, prompt: arg };
-            }
-            // 无参数:沿用开关语义。
-            longTask = !longTask;
-            if (longTask) {
-              session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
-              return { handled: true, output: lang === "en" ? "∞ Long-task mode enabled: autonomous continuous advancement + higher turn limit. Use /goal <goal> or describe your long task to begin." : "∞ 长任务自主模式已开启:自主连续推进 + 更高轮数;直接 /goal <目标> 或说出要做的长任务即可。" };
-            }
-            return { handled: true, output: lang === "en" ? "Long-task mode disabled." : "长任务模式已关闭。" };
-          }
-          if (name === "coordinator") {
-            // Coordinator 已并入长任务自主模式(阶段化编排现写在 LONG_TASK_DIRECTIVE 里)。保留为别名:开启长任务。
-            if (!longTask) {
-              longTask = true;
-              session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
-            }
-            return { handled: true, output: "❖ Coordinator 已并入长任务自主模式:已开启(自主推进 + 任务大时自动按研究→综合→实现→验证分阶段)。直接说出要做的较大任务即可。" };
-          }
-          // 内置 prompt 命令(simplify/remember/debug/skillify):展开成 prompt 跑一回合。
-          if (name) {
-            const args = line.trim().slice(1).split(/\s+/).slice(1).join(" ");
-            const b = runBuiltinCommand(name, args);
-            if (b) return { handled: true, ...b };
-          }
-          // 自定义命令:/name [args] → 展开成 prompt 跑一个回合。
-          if (name && customCommands.has(name)) {
-            const args = line.trim().slice(1).split(/\s+/).slice(1).join(" ");
-            return { handled: true, prompt: expandCommand(customCommands.get(name)!.body, args) };
-          }
-          // 通用技能手动调用(对齐 CC 的 /skill-name):/<slug> → 把 user-invocable 技能正文当 prompt 跑一回合。
-          // 放在最后(已知命令之后);排除保留命令名,避免遮蔽。
-          if (name && !["model", "clear", "compact", "cost", "help", "exit"].includes(name)) {
-            const sk = findSkill(skills, name, { user: true });
-            if (sk) return { handled: true, prompt: userSkillPrompt(sk, line.trim().slice(1).split(/\s+/).slice(1).join(" ")) };
-          }
-          if (name === "model") return modelCommand(line);
-          return dispatchCommand(line, session);
-        },
+        commands: slash.list(),
+        runCommand: (line) => slash.dispatch(line),
         compact: manualCompact,
         getStatus: () => ({
           model: session.model,
@@ -1741,24 +1297,10 @@ async function main() {
       activeScheduler = scheduler;
       scheduler.recover();
       await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: async () => { const { before, after } = await manualCompact(); write(after < before ? `\n[已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok]\n` : "\n[对话较短,无需压缩]\n"); },
-        command: async(line)=>{
-          if(/^\/quit\s+--keep-background\s*$/.test(line)){keepBackgroundOnExit=true;return {handled:true,exit:true};}
-          if (/^\/model(?:\s|$)/.test(line.trim())) return modelCommand(line);
-          const recovery=await recoveryCommand(line);if(recovery!==undefined)return {handled:true,output:recovery};
-          if(!/^\/resume\b/.test(line))return {handled:false};
-          const id=line.trim().split(/\s+/)[1];
-          if(!id)return {handled:true,output:listSessions(sessionsDir,workspaceRoot).map(m=>`${m.id} ${m.title??m.summary??""}`).join("\n")};
-          if(id===store.id)return {handled:true,output:"当前已在此会话。"};
-          const st=loadState(sessionsDir,id);if(!st)return {handled:true,output:"未找到会话。"};
-          if(taskManager.running().length)return {handled:true,output:"请先停止运行中的子代理。"};
-          persistRepl();
-          const next=createSessionStore(sessionsDir,id,{cwd:workspaceRoot,durable:true});
-          processManager.detach();taskManager.clearRestored();scheduler.reset();store.close?.();store=next;
-          session.messages=withCurrentSystemPrompt(st.storageVersion===2?st.messages:sanitizeHistoryForResume(st.messages),systemPrompt);
-          session.setModel(st.model);Object.assign(session.usage,st.usage);
-          await bindStore(store);exitSessionId=store.id;persistRepl();scheduler.recover();
-          return {handled:true,output:`已恢复会话 ${id}。`};
-        }
+        commands: makeSlashCommands({ scheduler, persist: persistRepl, sessionsDir, host: {
+          get store() { return store; }, set store(v) { store = v; },
+          sessionTitle: undefined, taskTitle: undefined,
+        } }),
       });
       if (scheduler.lastError) throw scheduler.lastError;
       scheduler.close();

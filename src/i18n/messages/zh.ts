@@ -113,6 +113,11 @@ export const zh: Record<string, string> = {
   "cmd.audit": "查看子系统审计(缓存/技能/权限)",
   "cmd.help": "查看帮助",
   "cmd.exit": "退出",
+  "cmd.recovery": "核实中断的工具调用与后台任务",
+  "cmd.coordinator": "开启长任务自主模式(旧入口)",
+  "slash.helpHeader": "可用命令:",
+  "slash.unknown": "未知命令:/{0}(/help 看可用命令)",
+  "slash.tuiOnly": "/{0} 仅在交互界面可用",
   // 工具动作词(live 进度行)
   "ui.verb.readFile": "读取",
   "ui.verb.grepFiles": "搜索",

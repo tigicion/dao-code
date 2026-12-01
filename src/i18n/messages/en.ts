@@ -113,6 +113,11 @@ export const en: Record<string, string> = {
   "cmd.audit": "Show subsystem audit (cache/skills/permissions)",
   "cmd.help": "Show help",
   "cmd.exit": "Exit",
+  "cmd.recovery": "Verify interrupted tool calls and background tasks",
+  "cmd.coordinator": "Enable long-task autonomous mode (legacy entry)",
+  "slash.helpHeader": "Commands:",
+  "slash.unknown": "Unknown command: /{0} (/help for available commands)",
+  "slash.tuiOnly": "/{0} is only available in the interactive UI",
   // Tool action verbs (live progress row)
   "ui.verb.readFile": "Read",
   "ui.verb.grepFiles": "Search",

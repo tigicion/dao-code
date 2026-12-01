@@ -7,6 +7,10 @@ import path from "node:path";
 import { App } from "./App.js";
 import { rememberKnownModels } from "../../config/profiles.js";
 import type { AppDeps } from "./types.js";
+import { createSlashCommands, type SlashDeps } from "../../commands/slash.js";
+
+// 真实内置命令表(建表不触碰依赖):补全与暂停判断照实际表走。
+const COMMANDS = createSlashCommands({} as SlashDeps).list();
 import type { ChoiceMeta } from "../../tools/types.js";
 
 type AskChoiceFn = (q: string, options: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>;
@@ -25,6 +29,7 @@ afterEach(cleanup);
 
 function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
   return {
+    commands: COMMANDS,
     welcome: {
       info: { model: "deepseek-v4-pro", thinking: "max", cwd: "/x/y/z", version: "0.1.0", branch: "main" },
       caps: { tier: "none", isTTY: true, columns: 80 },

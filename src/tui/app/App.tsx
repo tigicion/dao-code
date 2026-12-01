@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AgentTasksPanel } from "./AgentTasksPanel.js";
 import { commandNeedsPause } from "../../commands/scheduling.js";
+import type { SlashCommand } from "../../commands/slash.js";
 import { Box, Text, Static, useApp, useInput, usePaste, useStdout } from "ink";
 import { highlight } from "cli-highlight";
 import { promises as fs } from "node:fs";
@@ -36,17 +37,8 @@ const REASONING_CAP = 6; // 思考块默认最多显示几行(ctrl+o / --verbose
 // 这些工具的结果正文值得在 ⎿ 子块里展示(参考:Bash/Grep 显输出,Read 只显计数)。
 const ECHO_OUTPUT = new Set(["Bash", "JobOutput", "Grep", "WebSearch", "WebFetch"]);
 
-// 斜杠命令清单(补全菜单 + Tab 补全共用,单一真相源):命令名 + 顺序即菜单展示顺序。
-// 每条描述走 i18n 键 cmd.<name>(精炼一行,参考 命令面板),渲染处用 t("cmd."+name) 取值。
-const COMMAND_META: ReadonlyArray<string> = [
-  "model", "mode", "skills", "init", "context", "context-window", "tasks", "mcp", "diff", "doctor",
-  "review", "security-review", "hooks", "agents", "files", "memory", "permissions", "resume",
-  "rewind", "branch", "rename", "export", "copy", "btw", "Config", "effort", "status", "plugin",
-  "account", "simplify", "remember", "debug-session", "skillify", "batch",
-  "loop", "theme", "lang", "bypass", "goal", "clear", "compact", "cost", "session",
-  "audit", "help", "exit",
-];
-const SLASH_COMMANDS = COMMAND_META;
+// 斜杠命令补全候选:命令表里可见的内置命令(别名与兼容入口不列),顺序即菜单展示顺序。
+const visibleCommands = (commands: SlashCommand[]): SlashCommand[] => commands.filter((c) => !c.hidden);
 const MAX_SLASH_MENU = 10; // 菜单最多列几条,超出提示继续输入筛选(避免刷屏)
 const ACCOUNT_ADD = /^\s*\/accounts?\s+add(?:\s|$)/;
 
@@ -488,7 +480,7 @@ export function App(deps: AppDeps) {
     const looksLikeSlashCommand = /^\/[^\s/]+(\s|$)/.test(text);
     if (typeof full === "string" && (looksLikeSlashCommand || addingAccount)) {
       // Only commands that may mutate execution/history need to stop the turn.
-      if (commandNeedsPause(full)) {
+      if (commandNeedsPause(full, deps.commands)) {
         deps.scheduler?.pause();
         await deps.scheduler?.settled();
       }
@@ -1242,7 +1234,7 @@ export function App(deps: AppDeps) {
       // 斜杠命令补全:输入以 / 开头且尚无空格时,Tab 补到唯一匹配(+空格)或公共前缀。
       // 候选 = 内置命令 + 可 /调用的 skill slug。
       if (field.text.startsWith("/") && !field.text.includes(" ")) {
-        const cmdMatches = SLASH_COMMANDS.filter((cmd) => ("/" + cmd).startsWith(field.text)).map((cmd) => "/" + cmd);
+        const cmdMatches = visibleCommands(deps.commands).map((c) => "/" + c.name).filter((cmd) => cmd.startsWith(field.text));
         const skillMatches = (deps.listInvocableSkills?.() ?? [])
           .filter((s) => slashMatches(s.slug, field.text))
           .map((s) => "/" + s.slug);
@@ -1650,7 +1642,7 @@ export function App(deps: AppDeps) {
           {input.startsWith("/") && !input.includes(" ") ? (() => {
             // 命令面板(参考):竖排,左命令右简介,列对齐;过多则截断并提示继续输入筛选。
             // 候选 = 内置命令 + 可 /调用的 skill(内置命令在前,skill 在后)。
-            const cmdMatched = COMMAND_META.filter((name) => ("/" + name).startsWith(input));
+            const cmdMatched = visibleCommands(deps.commands).filter((c) => ("/" + c.name).startsWith(input));
             const skillMatched = (deps.listInvocableSkills?.() ?? [])
               .filter((s) => slashMatches(s.slug, input))
               .map((s) => ({ name: s.slug, desc: s.description }));
@@ -1658,7 +1650,7 @@ export function App(deps: AppDeps) {
             if (matched === 0) return <Text color={c("dim")}>{t("ui.cmd.noMatch")}</Text>;
             const cmdShown = cmdMatched.slice(0, MAX_SLASH_MENU);
             const skillShown = skillMatched.slice(0, Math.max(0, MAX_SLASH_MENU - cmdShown.length));
-            const allShown = [...cmdShown.map((n) => ({ name: n, desc: t("cmd." + n) })), ...skillShown];
+            const allShown = [...cmdShown.map((c) => ({ name: c.name, desc: t(c.help) })), ...skillShown];
             const w = Math.max(...allShown.map((x) => x.name.length)) + 3; // "/name" 列宽(含 / 与右侧间距)
             return (
               <Box flexDirection="column">

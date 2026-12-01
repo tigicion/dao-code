@@ -1,10 +1,11 @@
 import type { SessionScheduler } from "./agent/session_scheduler.js";
-import { dispatchCommand } from "./commands/commands.js";
 import { commandNeedsPause } from "./commands/scheduling.js";
+import type { CommandResult, SlashCommands } from "./commands/slash.js";
 import type { Session } from "./session/session.js";
 
 export interface ReplDeps {
-  command?: (line:string)=>Promise<{handled:boolean;output?:string;exit?:boolean}>;
+  // 斜杠命令分发(与 Ink 路径共用同一张命令表)。
+  commands: Pick<SlashCommands, "dispatch" | "list">;
   scheduler?: SessionScheduler;
   session: Session;
   // 读一行用户输入;EOF 返回 null。
@@ -24,25 +25,24 @@ export interface ReplDeps {
 
 export async function runRepl(deps: ReplDeps): Promise<void> {
   for (;;) {
-    const line = await deps.readLine();
+    let line = await deps.readLine();
     if (line === null) { await deps.scheduler?.finished(); return; } // EOF
-    if (deps.scheduler && commandNeedsPause(line)) {
+    if (deps.scheduler && commandNeedsPause(line, deps.commands.list())) {
       // Mutating commands run only after the active model/tool batch has stopped.
       deps.scheduler.pause();
       await deps.scheduler.settled();
-      if (/^\/clear\b/.test(line)) deps.scheduler.reset();
     }
-    let custom: Awaited<ReturnType<NonNullable<ReplDeps["command"]>>> | undefined;
-    try {custom=await deps.command?.(line);}catch(error){deps.write(String(error)+"\n");continue;}
-    const cmd = custom?.handled ? custom : dispatchCommand(line, deps.session);
+    let cmd: CommandResult;
+    try {cmd=await deps.commands.dispatch(line);}catch(error){deps.write(String(error)+"\n");continue;}
     if (cmd.handled) {
-      if ("compact" in cmd && cmd.compact) {
+      if (cmd.compact) {
         await deps.compact();
         continue;
       }
       if (cmd.output) deps.write(cmd.output + "\n");
       if (cmd.exit) return;
-      continue;
+      if (!cmd.prompt) continue;
+      line = cmd.prompt; // 展开成 prompt 的命令(/goal <目标>、自定义命令、技能):当一条用户输入跑。
     }
     if (!line.trim()) continue;
     if (deps.scheduler) { deps.scheduler.submit(line); continue; }

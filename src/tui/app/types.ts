@@ -55,7 +55,9 @@ export interface AppDeps {
   skipBanner?: boolean;
   // 跑一个用户回合:由 index 绑定真实 session/registry/gate;App 提供 events(喂 state)与 signal(ESC 取消)。
   submit: (text: string | ContentPart[], hooks: { events: TurnEvents; signal: AbortSignal }) => Promise<void>;
-  // 斜杠命令(/model /clear /compact /help /exit;以及自定义命令展开成 prompt)。
+  // 内置斜杠命令表(补全菜单、Tab 补全与"是否先暂停"判断共用;顺序即菜单顺序)。
+  commands: import("../../commands/slash.js").SlashCommand[];
+  // 斜杠命令分发(命令表 → 自定义命令 → 技能 /slug;展开成 prompt 的跑一个回合)。
   runCommand: (line: string) => { handled: boolean; output?: string; exit?: boolean; compact?: boolean; prompt?: string; clearTranscript?: boolean; resumeItems?: TranscriptItem[] } | Promise<{ handled: boolean; output?: string; exit?: boolean; compact?: boolean; prompt?: string; clearTranscript?: boolean; resumeItems?: TranscriptItem[] }>;
   compact: () => Promise<{ before: number; after: number }>;
   getStatus: () => StatusInfo;
