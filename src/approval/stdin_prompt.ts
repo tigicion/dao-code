@@ -1,6 +1,6 @@
 import type { ApprovalDecision, ApprovalPrompt, ApprovalRequest } from "./types.js";
 
-// 用注入的 ask(prompt→一行回答)构建审批提示函数,与 REPL 共用同一 stdin。
+// 用注入的 ask(prompt→一行回答)构建审批提示函数,与信任问答共用同一 stdin。
 // isInteractive=false(无 TTY,如 headless/argvPrompt 一次性调用)时直接拒绝、绝不触碰 stdin——
 // 曾经不分场景一律尝试读 stdin,在没有真实终端的容器里读行为不稳定(有的请求能读到"关闭"信号
 // 立即当空串处理成拒绝,某次却卡住不返回,连 harbor 自己的 timeout 强制取消都没能救回来)。

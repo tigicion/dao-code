@@ -7,7 +7,7 @@ import type { SlashCommand, SlashDeps } from "./slash.js";
 export function settingsCommands(deps: SlashDeps): SlashCommand[] {
   const { session, state } = deps;
   return [
-    { name: "model", help: "cmd.model", pauses: true, run: async (_args, line) => deps.modelCommand(line) },
+    { name: "model", help: "cmd.model", pauses: true, run: async (_args, line) => deps.accounts.modelCommand(line) },
     {
       name: "skills", help: "cmd.skills",
       run: async (_args, line) => {

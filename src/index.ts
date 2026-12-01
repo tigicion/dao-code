@@ -1,113 +1,37 @@
 #!/usr/bin/env node
-import { decideRecovery, recoverBackground, repairToolPairs } from "./session/recovery.js";
-import type { SessionStore } from "./session/log.js";
-import { runShellRunner } from "./tools/shell_runner.js";
-import { BackgroundRuntime } from "./agent/background_runtime.js";
-import { SessionScheduler } from "./agent/session_scheduler.js";
-import type { TurnOutcome } from "./agent/background_types.js";
-import { plainEvents, type TurnEvents } from "./tui/render.js";
-import { createInterface, type Interface } from "node:readline/promises";
-import { writeFileSync, readdirSync, rmSync } from "node:fs";
+// 组合根:解析参数 → 子命令 → 凭证/信任 → buildRuntime → runHeadless 或 runInteractive。
 import path from "node:path";
 import os from "node:os";
-import { pathToFileURL } from "node:url";
-import { loadProfiles, saveProfiles, setActive, removeProfile, nextAccountName } from "./config/profiles_store.js";
-import { DEFAULTS, contextWindowFor, outputLimitFor, isOfficialEndpoint, rememberReportedModels, forgetReportedModels, rememberKnownModels, type Provider, type ResolvedCredential } from "./config/profiles.js";
-import { createModelsDevSource } from "./config/models_dev.js";
-import { MODELS_DEV_SEED } from "./data/models_dev_seed.js";
-import { resolveExtractModel } from "./tools/fetch_extract.js";
-import { getAgentModel, defaultAuxiliaryModel } from "./config/model_selection.js";
-import { resolveCredential, persistKey } from "./config/credential.js";
+import { runShellRunner } from "./tools/shell_runner.js";
+import { loadProfiles } from "./config/profiles_store.js";
+import { DEFAULTS, type Provider, type ResolvedCredential } from "./config/profiles.js";
+import { prepareAccount, fetchModelIds } from "./config/model_catalog.js";
+import { resolveCredential } from "./config/credential.js";
 import { probeModel } from "./config/validate_key.js";
-import { discoverModels, prepareAccount, fetchModelIds, type AccountModels } from "./config/model_catalog.js";
-import { runtimeKeychain, noopKeychain, keychainAvailable, keychainDelete } from "./config/keychain.js";
+import { runtimeKeychain, noopKeychain, keychainAvailable } from "./config/keychain.js";
 import { migrateLegacyDir } from "./config/migrate_dirs.js";
-import { streamChat, isContextLengthError, isRateLimitError } from "./client/client.js";
-import { runTurn, sanitizeHistoryForResume } from "./agent/loop.js";
-import { executeToolCalls } from "./tools/execute.js";
-import { ToolRegistry } from "./tools/registry.js";
-import { readFileTool } from "./tools/read_file.js";
-import { writeFileTool } from "./tools/write_file.js";
-import { editFileTool } from "./tools/edit_file.js";
-import { scheduleTool } from "./tools/schedule_tool.js";
-import { loadPlugins, pluginsRoot, pluginComponentDirs } from "./plugins.js";
-import { loadProjectInstructions } from "./project_doc.js";
-import { readGitHead } from "./git_head.js";
-import { execShellTool } from "./tools/exec_shell.js";
-import { jobOutputTool } from "./tools/job_output.js";
-import { jobStopTool } from "./tools/job_stop.js";
-import { grepFilesTool } from "./tools/grep_files.js";
-import { fileSearchTool } from "./tools/file_search.js";
-import { askUserTool } from "./tools/ask_user.js";
-import { fetchUrlTool } from "./tools/fetch_url.js";
-import { webSearchTool } from "./tools/web_search.js";
-import { todoWriteTool } from "./tools/todo_write.js";
-import { runAgent } from "./agent/runAgent.js";
+import { shouldTrustProject, addTrusted } from "./config/trust.js";
 import { resolveLang, setLang, getLang, t, readUserLang, writeUserLang } from "./i18n/i18n.js";
 import { parseCliArgs, UnknownFlagError, type CliOptions } from "./cli/args.js";
 import { runSubcommand } from "./cli/subcommands.js";
-import { createTaskManager } from "./agent/tasks.js";
-import { createForegroundRegistry } from "./tui/foreground_registry.js";
-import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
-import { BUNDLED_AGENTS } from "./agent/bundled_agents.js";
-import { formatAgentLine } from "./agent/agent_prompt.js";
-import { runDiagnosticsCmd, detectDiagnosticsCmd } from "./tools/diagnostics.js";
-import { shouldTrustProject, addTrusted } from "./config/trust.js";
-import { maybeCleanup } from "./agent/cleanup.js";
-import { maybeCheckUpdate } from "./config/update_check.js";
-import { notify } from "./tui/notifier.js";
-import { acquireWakeLock } from "./tui/wakelock.js";
-import { loadCustomCommands, type CustomCommand } from "./commands/custom.js";
-import { loadSkills, callName, skillCatalogLines, skillsSection, type Skill } from "./skills/skills.js";
-import { BUNDLED_SKILLS } from "./skills/bundled.js";
-import { createSkillSwitches, syncSkills } from "./skills/registry.js";
-import { skillTool } from "./tools/skill.js";
-import { toolSearchTool, shouldRegisterToolSearch } from "./tools/tool_search.js";
-import { loadHooks, runHooks } from "./hooks/hooks.js";
-import { loadMcpConfig, McpManager, type ElicitHandler } from "./mcp/mcp.js";
-import { loadLspConfig } from "./lsp/config.js";
-import { LspManager } from "./lsp/manager.js";
-import { lspTool } from "./tools/lsp.js";
+import { helpText } from "./cli/help.js";
+import { storeAccount, type AccountStorage } from "./cli/accounts.js";
+import { createLineReader } from "./cli/line_reader.js";
+import { buildRuntime } from "./cli/runtime.js";
+import { readStdinPrompt, runHeadless } from "./cli/headless.js";
+import { runInteractive } from "./cli/interactive.js";
 import { processManager } from "./tools/process_manager.js";
-import { agentTool } from "./tools/agent.js";
-import type { ApprovalGate } from "./approval/types.js";
-import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
-import { PermissionGate } from "./permissions/gate.js";
-import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isRealUnderDir } from "./memory/memory_dir.js";
-import { loadPermissions, mergePermissions, appendPermissionSync, enterpriseSettingsPath, type PermissionMode } from "./permissions/settings.js";
-import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./prompt/system_prompt.js";
-import { Session } from "./session/session.js";
-import { withCurrentSystemPrompt } from "./session/resume_prompt.js";
-import { createSessionStore, logEvents, findResumable, loadState, listSessions, firstUserExcerpt } from "./session/log.js";
-import { createCacheAuditSink, type CacheAuditSink } from "./session/cache_audit.js";
-import { auditEnabled } from "./session/audit_switch.js";
-import { createToolAuditSink, type ToolAuditSink } from "./tools/tool_audit.js";
-import { createPermAuditSink, type PermAuditSink } from "./permissions/perm_audit.js";
-import { createSkillAuditSink, type SkillAuditSink } from "./skills/skill_audit.js";
-import { runRepl } from "./repl.js";
-import { createSlashCommands, type CommandResult, type SlashState } from "./commands/slash.js";
-import { transcriptFromMessages } from "./commands/session_cmds.js";
-import { buildWelcome } from "./tui/banner.js";
+import { readGitHead } from "./git_head.js";
 import { detectCapabilities } from "./tui/capabilities.js";
 import { resolveBackground } from "./tui/background.js";
 import { randomMaxim } from "./tui/maxim.js";
-import { runInkApp } from "./tui/app/run.js";
 import { runOnboarding } from "./tui/onboarding/run.js";
-import { walkFiles } from "./tools/walk.js";
-import type { ApprovalPrompt } from "./approval/types.js";
 import { VERSION } from "./version.js";
-import { createCompactor, compactThreshold, estimateTokens, type CompactReason } from "./agent/compact.js";
-import { todoStore, formatTodos } from "./tools/todo_store.js";
-import type { ChatMessage } from "./client/types.js";
-import type { ToolContext, ChoiceMeta } from "./tools/types.js";
-import type { TranscriptItem } from "./tui/app/types.js";
 
 async function main() {
   // 退出/中断时清理所有后台进程,避免孤儿(长任务里模型常起 dev server/watch)。
-  // 但一次性 headless 调用(argvPrompt,eval/脚本化场景的主要形态)正常跑完退出时不清——
-  // 这类调用常常就是靠 background:true 起一个任务要求"保持运行"的服务(见 Bash 工具描述),
-  // 退出就杀等于把这个用法废掉;isHeadlessOneShot 在下面 argvPrompt 算出来后回填,
-  // 处理函数注册要趁早(即便早期崩溃也能兜底清理),用闭包变量而非把注册挪到 argvPrompt 之后。
+  // 但一次性 headless 调用正常跑完退出时不清——这类调用常靠 background:true 起一个要求"保持运行"的服务,
+  // 退出就杀等于把这个用法废掉;isHeadlessOneShot 在提示词确定后回填,处理函数注册要趁早(早期崩溃也能兜底)。
   // SIGINT/SIGTERM 是显式中断信号,不管什么模式都应该清——用户/上层主动喊停就是要停干净。
   let cleaned = false;
   let isHeadlessOneShot = false;
@@ -132,15 +56,17 @@ async function main() {
     process.stderr.write(`未知参数:${e.flag}(运行 dao --help 查看可用参数)\n`);
     process.exit(2);
   }
-  const {
-    prompt: argvPrompt, continue: continueFlag, resumeId: cliResumeId, yolo: yoloFlag, longTask: taskFlag,
-    verbose, noMemory, noSkills, noBuiltinSkills, noMcp, noHooks, noProjectInstructions, noWeb,
-    apiKey: cliApiKey, provider: cliProvider, model: cliModel, perms: cliPerms,
-  } = opts;
-  isHeadlessOneShot = !!argvPrompt; // 回填给上面注册好的 exit cleanup 用
+  // 非终端且没给提示词(管道/重定向):读完 stdin 作为一次性提示词走 headless;空输入给用法提示。
+  if (!opts.prompt && !(process.stdin.isTTY && process.stdout.isTTY)) {
+    opts.prompt = await readStdinPrompt(process.stdin);
+    if (!opts.prompt) {
+      process.stderr.write(helpText(resolveLang(process.env, await readUserLang()), VERSION));
+      process.exit(1);
+    }
+  }
+  isHeadlessOneShot = !!opts.prompt; // 回填给上面注册好的 exit cleanup 用
   const workspaceRoot = process.cwd();
-  // 语言先于迁移提示解析:readUserLang 读 ~/.dao/settings.json(缺失→undefined,容错),
-  // resolveLang 再回退 env/locale/en;迁移读写 .codeds→.dao 与语言无关,故安全前置。
+  // 语言先于迁移提示解析:readUserLang 读 ~/.dao/settings.json(缺失→undefined,容错)。
   setLang(resolveLang(process.env, await readUserLang()));
   // codeds → DAO CODE 改名:一次性把旧 .codeds/ 数据(项目级+用户级)整体迁到 .dao/。
   // 必须在任何 .dao 路径被读写之前做;失败不阻塞启动(等价于全新环境)。
@@ -148,150 +74,77 @@ async function main() {
     const r = await migrateLegacyDir(path.join(base, ".codeds"), path.join(base, ".dao")).catch(() => "absent" as const);
     if (r === "migrated") process.stdout.write(`${t("ui.migrated", path.join(base, ".codeds"), path.join(base, ".dao"))}\n`);
   }
-  const keyFile = path.join(os.homedir(), ".dao", "config.json");
-
   const write = (s: string) => process.stdout.write(s);
+  const lines = createLineReader();
 
-  // 背景(亮/暗)检测:env 显式(DAO_THEME/COLORFGBG)> OSC 11 向终端查背景色 > 默认 dark。
-  // 在 readline(懒创建)与 Ink 之前做,stdin 干净;OSC 完成即恢复。非 TTY 立即回退,不阻塞 eval。
+  // 背景(亮/暗)检测:env 显式 > OSC 11 向终端查背景色 > 默认 dark。在 readline 与 Ink 之前做,stdin 干净。
   const bg = await resolveBackground(process.env);
 
-  // 懒创建 readline:仅「key 引导 / 非 TTY 纯文本 REPL」需要。
-  // Ink 交互态绝不创建 readline——readline 会接管 stdin,其 create+close 周期会破坏 stdin 状态,
-  // 导致 Ink 接管后立刻收到 EOF/退出(表现为渲染一帧就退回 shell)。不碰它,Ink 的 useInput keep-alive 才正常。
-  let rl: Interface | null = null;
-  const lineQueue: string[] = [];
-  const lineWaiters: Array<(line: string | null) => void> = [];
-  let rlClosed = false;
-  const ensureRl = () => {
-    if (rl) return rl;
-    rl = createInterface({ input: process.stdin, output: process.stdout });
-    rl.on("line", (line) => {
-      const w = lineWaiters.shift();
-      if (w) w(line);
-      else lineQueue.push(line);
-    });
-    rl.on("close", () => {
-      rlClosed = true;
-      for (const w of lineWaiters) w(null);
-      lineWaiters.length = 0;
-    });
-    return rl;
-  };
-  const closeRl = () => {
-    if (rl) rl.close();
-  };
-  const nextLine = (): Promise<string | null> => {
-    ensureRl();
-    if (lineQueue.length) return Promise.resolve(lineQueue.shift()!);
-    if (rlClosed) return Promise.resolve(null);
-    return new Promise((res) => lineWaiters.push(res));
-  };
-  const ask = async (prompt: string): Promise<string> => {
-    write(prompt);
-    const line = await nextLine();
-    return line ?? "";
-  };
-
   // ---- 解析当前生效凭证:CLI --api-key(如有) > 激活 profile(钥匙串/文件)> 首次运行引导 ----
-  // 交互模式只有 profile 一条路径;headless 通过 --api-key + --provider CLI 参数传入。
-  const kc = keychainAvailable() ? runtimeKeychain : noopKeychain; // keychain 优先,文件兜底
-  let profilesCfg = await loadProfiles(keyFile); // 自动迁移旧版 { apiKey }
-  // 持久化一个新账户:写 keychain/文件 → 落盘 config;落盘失败时回滚已写入的 keychain 条目。
-  const storeAccount = async (key: string, provider: Provider, baseUrl: string, model: string, name?: string): Promise<ResolvedCredential> => {
-    const target = name || nextAccountName(profilesCfg, provider, baseUrl);
-    if (profilesCfg.profiles[target]) throw new Error(`账户已存在：${target}`);
-    const stored = await persistKey(profilesCfg, target, { provider, baseUrl, model }, key, kc, { preferKeychain: keychainAvailable() });
-    const next = { ...stored.cfg, onboardingComplete: true };
-    try {
-      await saveProfiles(keyFile, next);
-    } catch (error) {
-      if (stored.stored === "keychain") await kc.delete(`dao/${target}`);
-      throw error;
-    }
-    profilesCfg = next;
-    return { key, provider, baseUrl, model, source: `profile:${target}` };
+  const storage: AccountStorage = {
+    keyFile: path.join(os.homedir(), ".dao", "config.json"),
+    kc: keychainAvailable() ? runtimeKeychain : noopKeychain, // keychain 优先,文件兜底
   };
-  let resolved: ResolvedCredential | null = null;
-  if (cliApiKey && cliProvider) {
-    // headless 临时 key:构造合成凭证(不持久化,不存 profile)。
-    // --model 显式指定则直接用;未给则按账户目录选首选模型(prepareAccount)。
-    const account: { provider: Provider; baseUrl: string; key: string } = { provider: cliProvider, baseUrl: DEFAULTS[cliProvider].baseUrl, key: cliApiKey };
-    const selected = cliModel ? { ok: true as const, model: cliModel } : await prepareAccount(account);
+  const accountsHost = { profilesCfg: await loadProfiles(storage.keyFile) }; // 自动迁移旧版 { apiKey }
+  let resolved: ResolvedCredential | null;
+  if (opts.apiKey && opts.provider) {
+    // headless 临时 key:构造合成凭证(不持久化)。--model 显式指定则直接用;未给则按账户目录选首选模型。
+    const account: { provider: Provider; baseUrl: string; key: string } = { provider: opts.provider, baseUrl: DEFAULTS[opts.provider].baseUrl, key: opts.apiKey };
+    const selected = opts.model ? { ok: true as const, model: opts.model } : await prepareAccount(account);
     if (!selected.ok) throw new Error(t(`validate.reason.${selected.reason}`));
     resolved = { ...account, model: selected.model, source: "cli:--api-key" };
   } else {
-    resolved = await resolveCredential(profilesCfg, kc);
+    resolved = await resolveCredential(accountsHost.profilesCfg, storage.kc);
   }
   let firstRun = false; // 跑过 key 引导 → 信任步骤呈现为同一 onboarding 的下一步
 
-  // welcome 束(纯数据,无副作用):banner 信息 + 能力 + 背景 + 箴言。上移到首启分支之前,
-  // 让 Ink onboarding 与 runInkApp 共用同一束(首启 banner 由 onboarding 渲染,runInkApp 走 skipBanner)。
-  const caps = detectCapabilities(process.env, process.stdout.isTTY ?? false, process.stdout.columns);
-  // 实时读取当前 git 分支(每次 getStatus 调用都重读 .git/HEAD,切分支后 StatusBar 立即刷新)。
-  const readGitBranch = (): string | undefined => readGitHead(workspaceRoot).branch;
-  const gitBranch = readGitBranch();
+  // welcome 束(纯数据):banner 信息 + 能力 + 背景 + 箴言。Ink onboarding 与 runInkApp 共用同一束。
   const welcomeInfo = {
-    model: cliModel || resolved?.model || "", // 首启尚无凭证时为空,引导完成后回填(banner 仅展示;runInkApp 首启 skipBanner)
+    model: opts.model || resolved?.model || "", // 首启尚无凭证时为空,引导完成后回填
     thinking: process.env.DAO_REASONING_EFFORT || "max",
     cwd: workspaceRoot,
     version: VERSION,
-    branch: gitBranch,
+    branch: readGitHead(workspaceRoot).branch,
   };
-  const welcome = { info: welcomeInfo, caps, bg, maxim: randomMaxim() };
+  const welcome = { info: welcomeInfo, caps: detectCapabilities(process.env, process.stdout.isTTY ?? false, process.stdout.columns), bg, maxim: randomMaxim() };
 
   // 目录信任在首启分支之前先求值,便于 onboarding 结果覆盖(onboarding 内已处理信任问答)。
   let trustProject = await shouldTrustProject(workspaceRoot);
 
   if (!resolved) {
-    if (process.stdin.isTTY && !argvPrompt) {
-      // 真终端(非 headless):Ink 引导。交互路径全程不创建 readline(create+close 会污染 stdin → Ink 挂载即退出)。
+    if (process.stdin.isTTY && !opts.prompt) {
+      // 真终端:Ink 引导。交互路径全程不创建 readline(create+close 会污染 stdin → Ink 挂载即退出)。
       const ob = await runOnboarding({
-        welcome,                       // 与 runInkApp 同一束
-        detectedLang: getLang(),       // setLang(resolveLang(...)) 已在前(B 接线)
+        welcome,
+        detectedLang: getLang(),
         prepareAccount,
         fetchModels: (c) => fetchModelIds(c),
         validate: (c) => probeModel(c),
-        persist: async (provider, meta, key) => ({ resolved: await storeAccount(key, provider, meta.baseUrl, meta.model) }),
+        persist: async (provider, meta, key) => ({ resolved: await storeAccount(accountsHost, storage, key, provider, meta.baseUrl, meta.model) }),
         writeLang: (lang) => writeUserLang(lang),
         trustCurrent: () => addTrusted(workspaceRoot),
         workspaceRoot,
       });
       if (!ob) { write(`${t("onboard.abortNoKey")}\n`); process.exit(1); }
       resolved = ob.resolved;
-      welcomeInfo.model = cliModel || resolved.model;
-      trustProject = ob.trusted;       // onboarding 内已处理信任,跳过后续 readline 信任问答
-      if (!ob.trusted) write(`${t("trust.untrusted")}\n`); // 首启在 onboarding 拒绝信任时也要提示项目配置不加载(对标非首启 readline 路径)
+      welcomeInfo.model = opts.model || resolved.model;
+      trustProject = ob.trusted; // onboarding 内已处理信任,跳过后续 readline 信任问答
+      if (!ob.trusted) write(`${t("trust.untrusted")}\n`);
       firstRun = true;
     } else {
       // 非交互(管道/CI):无法引导。提示用 --api-key CLI 参数或先跑交互模式配 profile。
-      console.error(
-        [
-          t("key.missing.title"),
-          t("key.missing.cli"),
-          t("key.missing.tty"),
-          t("key.help"),
-        ].join("\n"),
-      );
-      closeRl();
+      console.error([t("key.missing.title"), t("key.missing.cli"), t("key.missing.tty"), t("key.help")].join("\n"));
+      lines.close();
       process.exit(1);
     }
   }
 
-  // cfg 形态保持 { apiKey, baseUrl, model } 不变(下游 20+ 处沿用);keySource 仅用于呈现来源。
-  let keySource = resolved.source;
-  const cfg = { apiKey: resolved.key, baseUrl: resolved.baseUrl, model: cliModel || resolved.model, provider: resolved.provider };
-
-  // ---- 目录信任(P2-37):紧接 key 之后,作为首次 onboarding 的第二步 ----
-  // 未信任目录【不加载】其项目级 settings/hooks,防恶意仓库自动执行。必须在加载任何项目级配置之前决定。
-  // 信任对话:交互终端进入未信任文件夹时直接问,y→信任整个文件夹并当场加载(无需重启);
-  // 否则继续不信任(只用用户级)。headless(-p 一次性)与非 TTY 不弹问,默认不信任(自动化不卡交互、安全默认)。
-  // trustProject 已在首启分支前求值;首启(firstRun)时 onboarding 已问过信任,这里不再用 readline 重复问。
+  // ---- 目录信任:紧接 key 之后,作为首次 onboarding 的第二步 ----
+  // 未信任目录【不加载】其项目级 settings/hooks,防恶意仓库自动执行。交互终端直接问,y→信任并当场加载;
+  // headless 与非 TTY 不弹问,默认不信任。首启时 onboarding 已问过信任,这里不再重复问。
   if (!trustProject) {
-    if (process.stdin.isTTY && !argvPrompt && !firstRun) {
-      const a = (await ask(
-        `\n${t("trust.prompt", workspaceRoot)}`,
-      )).trim().toLowerCase();
+    if (process.stdin.isTTY && !opts.prompt && !firstRun) {
+      const a = (await lines.ask(`\n${t("trust.prompt", workspaceRoot)}`)).trim().toLowerCase();
       if (a === "y" || a === "yes") {
         await addTrusted(workspaceRoot);
         trustProject = true;
@@ -299,1028 +152,25 @@ async function main() {
       } else {
         write(`${t("trust.untrusted")}\n`);
       }
-    } else if (!process.stdin.isTTY || argvPrompt) {
+    } else if (!process.stdin.isTTY || opts.prompt) {
       process.stderr.write(`${t("trust.nonTty")}\n`);
     }
   }
   if (firstRun) write(`\n${t("onboard.done")}\n`);
 
-  // ---- 账户(profile)操作:供 /account 选择器与文本子命令共用(单一实现,UI 只是壳)----
-  const listAccounts = () =>
-    Object.keys(profilesCfg.profiles).map((n) => {
-      const p = profilesCfg.profiles[n]!;
-      return { name: n, active: keySource === `profile:${n}`, detail: `${p.provider}/${p.model} · ${p.keyRef ? "钥匙串" : "文件"}` };
-    });
-  // 账户模型目录:账户切换(generation)或更新的请求(request)会让旧结果作废,防止旧账户的目录覆盖新账户。
-  let accountGeneration = 0;
-  let catalogRequest = 0;
-  let lastCatalog: AccountModels | null | undefined;
-  // models.dev:套餐清单 + 全局模型属性。内置发版快照兜底,磁盘缓存 ~/.dao/cache,过期才重新下载。
-  const modelsDev = createModelsDevSource({ cacheFile: path.join(os.homedir(), ".dao", "cache", "models-dev.json"), seed: MODELS_DEV_SEED });
-  // 模型属性变了(载入新索引/新目录)后,当前模型的窗口随之校正;手动覆盖时不动。
-  const syncContextWindow = () => {
-    if (contextWindowManuallySet) return;
-    CONTEXT_WINDOW = contextWindowFor(session.model);
-    process.env.DAO_CONTEXT_WINDOW = String(CONTEXT_WINDOW);
-  };
-  const listAccountModels = async (): Promise<AccountModels | null> => {
-    const generation = accountGeneration;
-    const request = ++catalogRequest;
-    if (!cfg.apiKey) return null;
-    const result = await discoverModels({ provider: cfg.provider, baseUrl: cfg.baseUrl, key: cfg.apiKey }, { modelsDev: modelsDev.get });
-    if (generation !== accountGeneration || request !== catalogRequest) return null;
-    if (!("models" in result)) return (lastCatalog = null);
-    rememberReportedModels(result.models);
-    syncContextWindow();
-    return (lastCatalog = { source: result.source, models: result.models.map((m) => m.id) });
-  };
-  // /model 本地备选:目录拿不到时只列当前模型(不再有写死的模型表)。
-  const listModels = () => (cfg.apiKey ? [{ model: session.model, active: true }] : []);
-  // 账户/模型变更串行执行,避免并发的切换、删除、添加交错写 config。
-  let changes: Promise<unknown> = Promise.resolve();
-  const changeAccount = <T,>(operation: () => Promise<T>): Promise<T> => {
-    const result = changes.then(operation);
-    changes = result.then(() => {}, () => {});
-    return result;
-  };
-  const applyModel = (model: string) => {
-    cfg.model = model;
-    session.setModel(model);
-    syncContextWindow();
-  };
-  // 切到某个凭证(null = 无可用账户):清空目录缓存并让进行中的目录请求作废。
-  const activate = (credential: ResolvedCredential | null) => {
-    accountGeneration++;
-    lastCatalog = undefined;
-    forgetReportedModels();
-    cfg.apiKey = credential?.key ?? "";
-    keySource = credential?.source ?? "";
-    if (credential) {
-      cfg.provider = credential.provider;
-      cfg.baseUrl = credential.baseUrl;
-      applyModel(credential.model);
-    }
-  };
-  // 先解析出新账户的凭据,成功后才落盘并激活;解析失败不改任何状态。
-  const switchAccountAndWait = (name: string): Promise<boolean> => changeAccount(async () => {
-    if (!profilesCfg.profiles[name]) return false;
-    const next = setActive(profilesCfg, name);
-    const credential = await resolveCredential(next, kc);
-    if (!credential) return false;
-    await saveProfiles(keyFile, next);
-    profilesCfg = next;
-    activate(credential);
-    return true;
-  });
-  // 删除当前账户时先解析替代账户的凭据,解析不到就不删;删完再清理钥匙串条目。
-  const removeAccount = (name: string): Promise<boolean> => changeAccount(async () => {
-    const profile = profilesCfg.profiles[name];
-    if (!profile) return false;
-    const next = removeProfile(profilesCfg, name);
-    const replacing = keySource === `profile:${name}`;
-    const replacement = replacing ? await resolveCredential(next, kc) : null;
-    if (replacing && next.profiles[next.activeProfile] && !replacement) return false;
-    await saveProfiles(keyFile, next);
-    profilesCfg = next;
-    if (replacing) activate(replacement);
-    if (profile.keyRef?.startsWith("keychain:")) await keychainDelete(profile.keyRef.slice("keychain:".length));
-    return true;
-  });
-  // 添加:指定 model 则按该模型校验;否则按账户目录选首选模型(prepareAccount)→ 持久化 → 激活。
-  const addAccount = (key: string, name?: string, provider: Provider = "deepseek", baseUrl: string = DEFAULTS[provider].baseUrl, model?: string): Promise<{ ok: boolean; name?: string; reason?: string }> => changeAccount(async () => {
-    const targetName = name?.trim() || nextAccountName(profilesCfg, provider, baseUrl);
-    if (profilesCfg.profiles[targetName]) return { ok: false, reason: `账户已存在：${targetName}` };
-    const account = { provider, baseUrl, key };
-    const selected = model ? { ...(await probeModel({ ...account, model })), model } : await prepareAccount(account);
-    if (!selected.ok) return { ok: false, reason: selected.reason };
-    activate(await storeAccount(key, provider, baseUrl, selected.model, targetName));
-    return { ok: true, name: targetName };
-  });
-  const accountReasonText = (reason?: string): string =>
-    reason === "no_models" ? t("validate.reason.no_models")
-      : reason === "invalid" ? "key 无效(401/403)"
-      : reason === "unreachable" ? "网络不通,连不上 provider"
-      : reason === "http" ? "provider 返回非 2xx"
-      : reason ?? "未知原因";
-  // /model:无参列出目录(账户目录 > 套餐目录 > 本地备选);带参校验后切换并写回当前 profile。
-  const modelCommand = (line: string): Promise<CommandResult> => changeAccount(async () => {
-    const arg = line.trim().split(/\s+/).slice(1).join(" ");
-    if (!cfg.apiKey) return { handled: true, output: "请先用 /account 添加 API key。" };
-    if (!arg) {
-      const catalog = await listAccountModels();
-      const models = catalog?.models ?? listModels().map((entry) => entry.model);
-      const source = catalog?.source === "account" ? "账户目录" : catalog?.source === "plan" ? "套餐目录" : "本地备选";
-      return { handled: true, output: `${source}（当前 ${session.model}）\n${models.join("\n") || "未列出模型"}\n/model <id> 选择模型` };
-    }
-    if (new RegExp("\\s|\\p{Cc}", "u").test(arg)) return { handled: true, output: "用法：/model <模型 ID>" };
-    const catalog = lastCatalog === undefined ? await listAccountModels() : lastCatalog;
-    const isPreset = isOfficialEndpoint(cfg.provider, cfg.baseUrl);
-    const listedByAccount = catalog?.source === "account" && catalog.models.includes(arg);
-    const localFallback = !catalog && listModels().some((entry) => entry.model === arg);
-    // 内置 provider 且账户目录已列出的模型直接切;其余(自定义网关、套餐目录、未列出)先做模型级校验。
-    if (!localFallback && !(isPreset && listedByAccount)) {
-      const checked = await probeModel({ baseUrl: cfg.baseUrl, key: cfg.apiKey, model: arg });
-      if (!checked.ok) {
-        const reason = checked.reason === "invalid" ? "当前账户无权使用该模型，或密钥已失效" : accountReasonText(checked.reason);
-        return { handled: true, output: `模型 ${arg} 未能通过校验（${reason}），当前仍为 ${session.model}。` };
-      }
-    }
-    if (keySource.startsWith("profile:")) {
-      const name = profilesCfg.activeProfile;
-      const profile = profilesCfg.profiles[name]!;
-      const next = { ...profilesCfg, profiles: { ...profilesCfg.profiles, [name]: { ...profile, model: arg } } };
-      await saveProfiles(keyFile, next);
-      profilesCfg = next;
-    }
-    applyModel(arg);
-    return { handled: true, output: `已切换模型：${arg}` };
-  });
-
-  const registry = new ToolRegistry();
-  for (const t of [
-    readFileTool, writeFileTool, editFileTool,
-    execShellTool, jobOutputTool, jobStopTool,
-    grepFilesTool, fileSearchTool, askUserTool,
-    // --no-web / --eval 跳过(见上方 noWeb 定义处说明):不注册就是全流程(含子代理,子代理复用
-    // 同一个 registry)都拿不到这两个工具,不是"注册了但不给用"这种更容易被绕过的软限制。
-    ...(noWeb ? [] : [fetchUrlTool, webSearchTool]),
-    todoWriteTool, skillTool, agentTool, scheduleTool,
-  ]) {
-    registry.register(t);
-  }
-
-  // MCP:连配置的 server,把其工具/资源/提示注册进来(名字 mcp__server__*)。失败的 server 不影响其余/启动。
-  // --no-mcp / --eval 跳过(评测场景不需要外部工具源,保持纯净)。
-  const mcpConfigFiles = noMcp ? [] : [
-    path.join(os.homedir(), ".dao", "mcp.json"),
-    path.join(workspaceRoot, ".dao", "mcp.json"),
-  ];
-  const mcpConfig = noMcp ? { mcpServers: {} } : await loadMcpConfig(mcpConfigFiles);
-  // elicitation 处理器:连接发生在 UI 就绪前,故经可变引用延迟绑定(下方 inkAsk 声明后赋值)。未绑定则婉拒。
-  let mcpElicit: ElicitHandler | null = null;
-  const mcp = new McpManager(registry, mcpConfig, {
-    onElicit: (m, s) => (mcpElicit ? mcpElicit(m, s) : Promise.resolve({ action: "decline" as const })),
-    disabledFile: path.join(os.homedir(), ".dao", "mcp_state.json"),
-  });
-  await mcp.init();
-  // MCP server 变化(toggle/reconnect/list_changed)时注入尾部 system 消息告知模型--不碰固定前缀。
-  // 只入队,不直接改 session.messages——onServerChange 可能在任意时刻异步触发(比如模型刚发出
-  // 一个 tool_use、还没等到 tool_result 的窗口期),直接 push 会把这对还没闭合的消息拆开,
-  // 下一次请求被 API 判成 400。改成和 pendingReflectAdvisories/steeringQueue 一样的队列,
-  // 由 runTurn 在工具轮边界(loop.ts 的 drainMcpNotices)统一消费,保证时机安全。
-  const mcpChangeQueue: string[] = [];
-  mcp.onServerChange = (notice) => mcpChangeQueue.push(notice);
-  // MCP 工具超出自动激活名额后默认隐藏(见 registry.isMcpVisible),靠 ToolSearch 找;没配 MCP 就不注册它。
-  if (shouldRegisterToolSearch(mcpConfig)) registry.register(toolSearchTool);
-
-  // LSP:不接入任何语言的二进制,纯协议客户端;server 命令完全来自用户配置(同 MCP 的配置文件模式)。
-  // 没配置任何 server 就不注册 lsp 工具(没意义,只会让模型看见一个必然报错的工具)。
-  const lspConfig = await loadLspConfig([
-    path.join(os.homedir(), ".dao", "lsp.json"),
-    path.join(workspaceRoot, ".dao", "lsp.json"),
-  ]);
-  const lspManager = new LspManager(lspConfig, pathToFileURL(workspaceRoot).href);
-  if (Object.keys(lspConfig.servers ?? {}).length > 0) registry.register(lspTool);
-
-  const lang = getLang();
-  // 系统提示里只列工具名:完整描述和参数已经在每轮的 tools 数组里,再抄一遍是纯重复。
-  const toolSummaries = registry.toApiTools(undefined, lang).map((t) => t.function.name).join(", ");
-
-  // ---- 文件记忆(照 Claude Code auto-memory):~/.dao/projects/<git根slug>/memory/ ----
-  // 模型在对话里用普通文件工具写记忆与 MEMORY.md 索引;这里只在构建系统提示时读一次索引(会话内字节稳定)。
-  const memoryDir = memoryDirFor(workspaceRoot);
-  if (!noMemory) ensureMemoryDir(memoryDir);
-  const memoryIndex = noMemory ? { text: "", truncated: false } : loadMemoryIndex(memoryDir);
-  const underMemoryDir = (abs: string) => !noMemory && isRealUnderDir(path.resolve(abs), memoryDir); // 真实路径判断,防符号链接逃逸
-
-  // B-5 插件多组件:插件除 skills 外还可带 commands/agents/hooks;先加载插件、聚合其组件目录。
-  const installedPlugins = await loadPlugins();
-  const pluginComp = pluginComponentDirs(installedPlugins);
-  // 自定义子代理类型(.dao/agents/*.md + 插件 agents/):专属 prompt/工具白名单/模型。
-  // --no-skills / --eval 跳过(和技能同属"磁盘/插件自定义"通道,评测场景不加载,保持纯净;
-  // 内置子代理 BUNDLED_AGENTS 不受影响,那是 DAO 自带的核心能力,不是用户自定义)。
-  const diskAgentDefs = noSkills ? [] : await loadAgentDefs(
-    path.join(workspaceRoot, ".dao", "agents"),
-    path.join(os.homedir(), ".dao", "agents"),
-    pluginComp.agentDirs,
-  );
-  // 并入内置子代理(explore/verify);同名磁盘定义优先(可覆盖)。
-  const diskAgentNames = new Set(diskAgentDefs.map((d) => d.agentType));
-  const agentDefs: AgentDef[] = [...diskAgentDefs, ...BUNDLED_AGENTS.filter((a) => !diskAgentNames.has(a.agentType))];
-  // 自定义 slash 命令(.dao/commands/*.md + 插件 commands/):/name 展开成 prompt。
-  // --no-skills / --eval 跳过(同上,磁盘/插件自定义通道统一隔离)。
-  const customCommands = noSkills ? new Map<string, CustomCommand>() : await loadCustomCommands(
-    path.join(workspaceRoot, ".dao", "commands"),
-    path.join(os.homedir(), ".dao", "commands"),
-    pluginComp.commandDirs,
-  );
-  const agentTypesHeader = lang === "en"
-    ? "\n\n# Available Subagent Types (specify agent_type when dispatching; each has a dedicated role and tools)\n"
-    : "\n\n# 可用子代理类型(派 agent 时用 agent_type 指定,各有专属角色与工具)\n";
-  const agentTypesSection =
-    agentDefs.length > 0
-      ? agentTypesHeader +
-        agentDefs.map((d) => formatAgentLine(d)).join("\n")
-      : "";
-  // 开箱即用 skill(.dao/skills/ + 已装插件的 skills/):启动只列 name+description,模型用 skill 工具按需取正文。
-  // --no-skills / --eval 跳过(评测场景不加载用户/插件技能,保持纯净)。
-  // 插件技能打【命名空间】(=插件名):用于 plugin:slug 调用与防撞;本地/项目/内置不加前缀。
-  // 每条用户消息前重扫一遍(refreshSkills),会话中途新增/删除的技能无需重启即生效。
-  const scanDiskSkills = async (): Promise<Skill[]> => noSkills ? [] : [
-    ...(await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills"))),
-    ...(await Promise.all(installedPlugins.map(async (p) => (await loadSkills(p.skillsDir)).map((s) => ({ ...s, namespace: p.name }))))).flat(),
-  ];
-  const diskSkills = await scanDiskSkills();
-  // 去重:物理文件按 realpath(loadSkills 内)、同名按优先级覆盖、插件加命名空间防撞。
-  // 不同名的语义重复(如 dao debug vs 第三方 systematic-debugging)不自动去,来源在 /skills 列表标出,让用户关。
-  const pluginsDir = pluginsRoot();
-  const skillSwitches = createSkillSwitches({
-    bundled: noBuiltinSkills ? [] : BUNDLED_SKILLS, // --eval 不隐含关内置(见 noBuiltinSkills 定义处)
-    disk: diskSkills,
-    disabledPath: path.join(os.homedir(), ".dao", "skills-disabled.json"),
-    sourceOf: (s) => (s.dir.startsWith(pluginsDir) ? "插件" : s.dir.startsWith(workspaceRoot) ? "项目" : "用户"),
-  });
-  // 本会话可用技能(启动时定;开关变化与每轮重扫后由 applySkillChanges 就地同步)。
-  const skills = skillSwitches.active();
-  // 开关即时生效:把 skills(ctx.skills 同引用)同步到开关状态,增删各追加一条尾部 system 消息告诉模型
-  // (系统提示里的常驻目录不动,保住缓存前缀)。返回新增的技能名。
-  const applySkillChanges = (): string[] => {
-    const { added, removed } = syncSkills(skills, skillSwitches.active());
-    const gone = removed.filter((r) => !added.some((a) => a.name === r.name)).map((r) => r.name);
-    const lines = skillCatalogLines(added);
-    if (lines) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills now available (from this point on; load the body with the Skill tool when one matches the task)\n${lines}` : `\n# 新可用 skill(从现在起生效,匹配任务时先用 Skill 工具加载正文)\n${lines}` });
-    if (gone.length) session.messages.push({ role: "system", content: lang === "en" ? `\n# Skills disabled (do not load these anymore): ${gone.join(", ")}` : `\n# 已停用 skill(不要再加载):${gone.join("、")}` });
-    return added.map((a) => a.name);
-  };
-  // 每条用户消息前:重扫技能目录,增删照开关变化同样追加一条尾部消息(描述改动不通知,重启后同步)。
-  const refreshSkills = async () => {
-    try { skillSwitches.replaceDisk(await scanDiskSkills()); applySkillChanges(); } catch { /* 扫描失败保留上次结果 */ }
-  };
-  // TUI /skills 选择器与斜杠补全用。
-  const listSkills = () => skillSwitches.rows();
-  const setSkillEnabled = (name: string, on: boolean) => { skillSwitches.set(name, on); applySkillChanges(); };
-  const batchSkills = (scope: "bundled" | "installed" | "all", on: boolean) => { skillSwitches.batch(scope, on); applySkillChanges(); };
-  const listInvocableSkills = () =>
-    skills.filter((s) => s.userInvocable !== false).map((s) => ({ slug: callName(s), description: s.description }));
-  // 只列可被模型自动触发的(modelInvokable !== false);disable-model-invocation 的仅用户 /手动调。
-  const skillsSectionText = skillsSection(skills, lang === "en" ? "en" : "zh");
-
-  // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
-  // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
-  const interactiveSession = process.stdin.isTTY === true && !argvPrompt;
-  // 项目指令原文(DAO.md/AGENTS.md/CLAUDE.md + 用户级):主系统提示词与子代理共用;--no-project-instructions / --eval 跳过。
-  const projectInstructionsText = noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot);
-  const systemPrompt =
-    buildSystemPrompt({
-      modelId: cfg.model,
-      toolSummaries,
-      memoryDir: noMemory ? undefined : memoryDir,
-      memoryIndex: memoryIndex.text,
-      memoryIndexTruncated: memoryIndex.truncated,
-      cwd: workspaceRoot,
-      platform: process.platform,
-      git: readGitHead(workspaceRoot), // 启动时同步读一次,整会话固定(前缀字节稳定)
-      // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
-      projectInstructions: projectInstructionsText,
-      lang,
-      interactive: interactiveSession,
-    }) + agentTypesSection + skillsSectionText;
-
-  // Ink 交互态注册的审批/提问模态(App 挂载后填入);未填则回退 readline。
-  let inkApprovalPrompt: ApprovalPrompt | null = null;
-  let inkAsk: ((q: string) => Promise<string>) | null = null;
-  let inkAskChoice: ((q: string, opts: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>) | null = null;
-
-  // MCP elicitation → ask 层(运行时 server 中途要结构化输入):无字段=确认;有字段=逐项收字符串,留空即取消。
-  mcpElicit = async (message, requestedSchema) => {
-    const askQ = (q: string) => (inkAsk ? inkAsk(q) : ask(`\n${q}\n> `));
-    const propsObj = requestedSchema?.properties;
-    const props = propsObj && typeof propsObj === "object" ? Object.keys(propsObj as Record<string, unknown>) : [];
-    if (props.length === 0) {
-      const a = (await askQ(`MCP server 请求确认:${message}(y 接受 / 其它拒绝)`)).trim().toLowerCase();
-      return a === "y" || a === "yes" ? { action: "accept", content: {} } : { action: "decline" };
-    }
-    const content: Record<string, unknown> = {};
-    for (const k of props) {
-      const v = (await askQ(`MCP 输入「${k}」(${message})— 留空取消:`)).trim();
-      if (!v) return { action: "cancel" };
-      content[k] = v;
-    }
-    return { action: "accept", content };
-  };
-
-  // 长任务自主模式(--goal/--task/--coordinator / 运行时 /goal [目标]):自主连续推进 + 自动批准 + 更高轮数上限。
-  // 阶段化多 agent 编排(原 Coordinator)已并入本模式,见 LONG_TASK_DIRECTIVE。
-  let longTask = taskFlag;
-  // YOLO(免审批,只剩硬黑名单要确认):--yolo / DAO_AUTO_APPROVE / settings.defaultMode=bypassPermissions / /yolo。
-  let yolo = yoloFlag || !!process.env.DAO_AUTO_APPROVE;
-  const readlinePrompt = makeApprovalPrompt(ask, process.stdin.isTTY === true && !argvPrompt);
-
-  void maybeCleanup(workspaceRoot); // P2-58/67 卫生清理:每日一次、非阻塞、best-effort
-  void maybeCheckUpdate((msg) => process.stderr.write(`ℹ ${msg}\n`)); // P3-59 更新检查:每日一次、非阻塞、仅提示
-  // ---- CC 风格权限:分层加载 settings.json(user < project < local)----
-  const localSettingsFile = path.join(workspaceRoot, ".dao", "settings.local.json");
-  // 优先级(低→高):user < project < local < CLI < enterprise(企业托管策略不可被下层覆盖)。
-  // 仅在信任时加载 project/local;否则只用用户级,杜绝未信任目录的规则/默认模式生效。
-  const lowerLoaded = await loadPermissions([
-    path.join(os.homedir(), ".dao", "settings.json"),
-    ...(trustProject ? [path.join(workspaceRoot, ".dao", "settings.json"), localSettingsFile] : []),
-  ]);
-  const enterpriseLoaded = await loadPermissions([enterpriseSettingsPath()]);
-  const lowerPerms = lowerLoaded.config;
-  const enterprisePerms = enterpriseLoaded.config;
-  const ruleSources = new Map<string, string>([...lowerLoaded.sources, ...enterpriseLoaded.sources]);
-  const loadedPerms = mergePermissions([lowerPerms, cliPerms, enterprisePerms]);
-  for (const l of [...lowerLoaded.legacy, ...enterpriseLoaded.legacy]) {
-    process.stderr.write(`ℹ ${l.file} 里的 permissions.${l.keys.join("/")} 已废弃、不再生效(灾难命令与凭据保护已内置;自定义拦截请用 PreToolUse hook)。\n`);
-  }
-  const getRules = () => loadedPerms;
-  // 权限模式只有 default / bypassPermissions(yolo);plan 是会话只读状态,仅用于展示。
-  const getMode = (): PermissionMode => (yolo ? "bypassPermissions" : "default");
-
-  const gate: ApprovalGate = new PermissionGate({
-    getMode,
-    getRules,
-    prompt: (reqs) => (inkApprovalPrompt ?? readlinePrompt)(reqs), // Ink 态用模态,否则 readline
-    getWorkspaceRoot: () => workspaceRoot,
-    getMemoryDir: () => (noMemory ? undefined : memoryDir), // 记忆目录在边界内,编辑免审批
-    persistRule: (rule) => { appendPermissionSync(localSettingsFile, "allow", rule); ruleSources.set(`allow:${rule}`, localSettingsFile); },
-    persistDir: (dir) => { appendPermissionSync(localSettingsFile, "additionalDirectories", dir); ruleSources.set(`additionalDirectories:${dir}`, localSettingsFile); },
-  });
-
-
-  const session = new Session(systemPrompt, cfg.model);
-  // 缓存审计:根 sink。会话 store 就绪(下方)后赋值;此处先占位 no-op,
-  // 让早于 store 定义的闭包(classify/子代理/压缩/蒸馏)能按引用捕获其绑定,运行时已是真 sink。
-  let cacheSink: CacheAuditSink = { record() {} };
-  let toolAudit: ToolAuditSink = { call() {} };
-  let permAudit: PermAuditSink = { decided() {} };
-  // 技能加载审计:同样占位,store 就绪后赋值。skillRound = 每条用户消息一轮(关联 loaded)。
-  let skillSink: SkillAuditSink = { loaded() {} };
-  let skillRound = 0;
-  // P0-1 前缀缓存埋点:命中率骤降(多半是压缩/注入改写了前缀)时,--verbose 下打到 stderr。
-  // 前缀缓存命中比未命中省约 98%,这条日志让"压缩前后 cache 不塌"可验证。
-  if (verbose) {
-    session.onCacheBust(({ from, to, promptTokens, changed }) =>
-      console.error(`[cache] 前缀缓存命中率骤降 ${(from * 100).toFixed(0)}%→${(to * 100).toFixed(0)}%(本回合输入 ${promptTokens} tok)${changed.length ? `——变化维度:${changed.join("/")}` : "(前缀维度未变,可能 5min TTL 过期/服务端)"}`),
-    );
-  }
-  // settings/CLI/企业策略指定 bypassPermissions → 等价 YOLO。
-  if (loadedPerms.defaultMode === "bypassPermissions") yolo = true;
-  // WebFetch 每次调用读取当前账号/模型，自定义网关默认继承主模型。
-  const EXTRACT_INSTRUCTION = "下面是一个网页的纯文本内容,请严格按照<提取要求>从中提取相关信息,只输出提取结果," +
-    "不要复述原文、不要寒暄、不要输出提取要求之外的内容。如果页面里确实没有<提取要求>要的信息,明确说明没有,不要编造。";
-  const extractFromPage = async (text: string, prompt: string): Promise<string> => {
-    const EXTRACT_MODEL = resolveExtractModel(process.env.DAO_FETCH_EXTRACT_MODEL, cfg.provider, session.model, cfg.baseUrl);
-    const gen = streamChat({
-      baseUrl: cfg.baseUrl,
-      apiKey: cfg.apiKey,
-      model: EXTRACT_MODEL,
-      messages: [{ role: "user", content: `${EXTRACT_INSTRUCTION}\n\n<页面内容>\n${text}\n</页面内容>\n\n<提取要求>\n${prompt}\n</提取要求>` }],
-      extra: { thinking: { type: "disabled" }, temperature: 0 },
-      onUsage: (u) => {
-        session.addUsage(u, EXTRACT_MODEL);
-        cacheSink.record({ agent: "fetch-extract", depth: 0, turn: 0, model: EXTRACT_MODEL, usage: u, sys: "", tools: "", tail: "" });
-      },
-    });
-    let out = "";
-    let r = await gen.next();
-    while (!r.done) {
-      if (r.value.kind === "content") out += r.value.text;
-      r = await gen.next();
-    }
-    return out.trim() || (typeof r.value.content === "string" ? r.value.content.trim() : "");
-  };
-  // interactiveSession 已在系统提示词组装时算过(上方)。之前 askChoice 无条件构造,
-  // headless/一次性调用(harbor/terminal-bench 这类没有真实 stdin 可交互的场景)里也会拿到
-  // 这个函数,退回走 ask() 读 stdin——但那里的 stdin 不是真终端,读到的是空/EOF,不匹配任何
-  // 选项前缀,会被 loop.ts 里"过载/超时/网络异常"的恢复逻辑误判成"用户选择了中止本轮",
-  // 直接抛错终止整个 episode,把 loop.ts 自己那套"非交互场景保留原有自动恢复"的设计完全
-  // 绕过了。真实撞见:terminal-bench path-tracing-reverse 复测,一次 120s 空闲超时被这样
-  // 直接判成中止,而不是走后面的限流重试/模型回退/退避重试。
-  const ctx: ToolContext = {
-    workspaceRoot,
-    headless: !!argvPrompt,
-    foregroundRegistry: createForegroundRegistry(),
-    readFiles: new Set<string>(),
-    readMeta: new Map<string, { mtime: number; size: number }>(),
-    ask: (q: string) => (inkAsk ? inkAsk(q) : ask(`\n${q}\n> `)),
-    // 结构化选择:Ink 用 数字/↑↓+Enter 选择器(多选 checkbox);非交互(stdin/eval)退回"编号 + 自由作答"。
-    // 只在真正交互式会话里提供——非交互场景不给这个函数,让 AskUserQuestion 工具退回 ctx.ask()(已有
-    // 优雅降级:读到空就回"(用户未回答)"),loop.ts 的异常恢复逻辑也据此正确落到 headless 分支。
-    ...(interactiveSession ? {
-      askChoice: async (q: string, opts: string[], multi?: boolean, meta?: ChoiceMeta) => {
-        if (inkAskChoice) return inkAskChoice(q, opts, multi, meta);
-        const hint = multi ? "(回逗号分隔的多个序号,或直接作答)" : "(回序号选择,或直接作答)";
-        const line = (o: string, i: number) => `  ${i + 1}. ${o}${meta?.details?.[i] ? ` — ${meta.details[i]}` : ""}`;
-        const question = `${q}\n${opts.map(line).join("\n")}\n${hint}`;
-        const raw = (await ctx.ask!(question)).trim();
-        const pick = (s: string) => { const n = Number(s.trim()); return Number.isInteger(n) && n >= 1 && n <= opts.length ? opts[n - 1]! : null; };
-        if (multi && /[,，]/.test(raw)) {
-          const picked = raw.split(/[,，]/).map(pick).filter((x): x is string => x !== null);
-          return picked.length ? picked.join(", ") : raw;
-        }
-        return pick(raw) ?? raw;
-      },
-    } : {}),
-    fetchImpl: fetch,
-    extractFromPage,
-    searchTools: (q: string) => registry.searchAndActivateMcp(q),
-    lsp: lspManager, // lsp 工具用
-  };
-
-  // 子代理的直接输出在 Ink 态需静默(否则 write 到 stdout 会冲掉 Ink 渲染;其最终结果仍作工具结果展示)。
-  let subagentWrite: (s: string) => void = write;
-  ctx.agentDefinitions = agentDefs;
-  ctx.skills = skills;
-  // skill 工具加载某技能后回调:记加载审计。
-  ctx.recordSkillUse = (name: string) => { skillSink.loaded(skillRound, name); };
-  const apiTools = registry.toApiTools(undefined, lang);
-
-  // 生命周期钩子(.dao/hooks.json + 用户级):工具前/后、用户提交、会话起止。
-  // 只有显式 --no-hooks 才跳过;--eval 不再隐含关闭 hooks(hooks 视为 DAO 正常能力的一部分)。
-  const hooks = noHooks ? [] : loadHooks([
-    { path: path.join(os.homedir(), ".dao", "hooks.json") },
-    ...pluginComp.hookFiles.map((h) => ({ path: h.file, pluginRoot: h.root })), // B-5 插件 hooks(pluginRoot=插件根,兼容 CC 的 hooks/ 子目录布局)
-    // 未信任目录:不加载项目 hooks(hooks 会在事件时执行命令,是最危险的自动执行面)。
-    ...(trustProject ? [{ path: path.join(workspaceRoot, ".dao", "hooks.json") }] : []),
-  ]);
-  ctx.preToolHook = hooks.length ? async (toolName, argsJson) => {
-    const o = await runHooks(hooks, "PreToolUse", { cwd: workspaceRoot, toolName, argsJson, payload: { tool: toolName, args: argsJson } });
-    return { block: o.block, reason: o.reason, additionalContext: o.additionalContext, permissionDecision: o.permissionDecision, updatedInput: o.updatedInput };
-  } : undefined;
-  ctx.postToolHook = async (toolName, argsJson, result) => {
-    await runHooks(hooks, "PostToolUse", { cwd: workspaceRoot, toolName, argsJson, payload: { tool: toolName, args: argsJson, result } });
-  };
-  // SessionStart 注入(三入口共用):把 additionalContext 一次性注入,紧随系统提示。
-  // 须在 resume 替换 session.messages 之后、首个回合之前调用。该注入是【每次启动重新生成】的合成前缀,
-  // 会被 persist 落盘 → resume 又重放;用哨兵标记在注入前剔除上次同标记消息,使其跨多次 --continue 幂等
-  // (始终只一条,内容为本次最新)。注入在 index 1(系统提示之后),首次压缩时被并入摘要;无论是否压缩都不累积。
-  const SS_MARK = "[[dao:session-start-hook]]";
-  const injectSessionStart = async (): Promise<void> => {
-    session.messages = session.messages.filter((m) => !(m.role === "system" && typeof m.content === "string" && (m.content as string).startsWith(SS_MARK)));
-    const ss = await runHooks(hooks, "SessionStart", { cwd: workspaceRoot, source: continueFlag ? "resume" : "startup" });
-    if (ss.additionalContext.trim()) {
-      const sysIdx = session.messages[0]?.role === "system" ? 1 : 0;
-      session.messages.splice(sysIdx, 0, { role: "system", content: `${SS_MARK}\n${ss.additionalContext}` });
-    }
-  };
-  // UserPromptSubmit 裁决(三入口共用):可阻断本次提交,或把命令输出作上下文注入。
-  const gateUserPrompt = async (text: string): Promise<{ blocked: boolean; reason?: string; additionalContext?: string }> => {
-    const up = await runHooks(hooks, "UserPromptSubmit", { cwd: workspaceRoot, payload: { prompt: text } });
-    if (up.block) return { blocked: true, reason: up.reason };
-    return { blocked: false, additionalContext: up.additionalContext.trim() ? up.additionalContext : undefined };
-  };
-
-  // 后台任务管理器:异步子代理 + 通知队列(主循环不阻塞)。
-  const taskManager = createTaskManager();
-  ctx.taskManager = taskManager; // Agent/JobOutput/JobStop 共用同一个实例
-  const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot);
-  let activeScheduler: SessionScheduler | undefined;
-  let activeStore: SessionStore | undefined;
-  let keepBackgroundOnExit = false;
-  const bindStore = async (store: SessionStore) => {
-    activeStore=store;ctx.durableStore=store.durable;ctx.toolScope="root";
-    cacheSink=createCacheAuditSink(store.dir);
-    toolAudit=createToolAuditSink(store.dir);permAudit=createPermAuditSink(store.dir,getMode);skillSink=createSkillAuditSink(store.dir);
-    ctx.toolAudit=toolAudit;ctx.permAudit=permAudit;
-    await recoverBackground(store.durable!,backgroundRuntime,taskManager);
-    store.bindBackground?.(()=>backgroundRuntime.checkpoint());
-    session.messages=repairToolPairs(session.messages,store.durable!);
-    store.saveState({cwd:workspaceRoot,model:session.model,title:store.durable?.state()?.title,taskTitle:store.durable?.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
-  };
-  const recoveryCommand = async (line:string):Promise<string|undefined> => {
-    if(!/^\/recovery\b/.test(line))return;
-    const store=activeStore?.durable;if(!store)return "当前会话没有持久恢复存储。";
-    const [,verb,scope,id,...rest]=line.trim().split(/\s+/);
-    const recordDecision=(text:string)=>{
-      session.messages.push({role:"user",content:`[用户恢复决定] ${text}`});
-      activeStore!.saveState({cwd:workspaceRoot,model:session.model,title:store.state()?.title,taskTitle:store.state()?.taskTitle,messages:session.messages,usage:{...session.usage}});
-    };
-    if(verb==="resolve") {store.atomic(()=>{store.resolveTool(scope??"",id??"",rest.join(" "));recordDecision(line);});return "已记录核实决定；请发送下一条指令继续。";}
-    if(verb==="decide") {
-      const usage=decideRecovery(store,backgroundRuntime,scope??"",id??"",rest.join(" "),()=>recordDecision(line));
-      return usage??"已记录该任务的核实结果；请发送下一条指令继续。";
-    }
-    return JSON.stringify({tasks:backgroundRuntime.snapshots(),unresolved:store.unresolved().map(r=>({scope:r.scope,id:r.id,tool:r.name,args:r.args}))},null,2)+"\n核实未决工具：/recovery resolve <scope> <toolCallId> <核实决定>；核实 unknown 或确认已中断的后台任务：/recovery decide <taskId> <completed|failed|canceled> <核实证据>";
-  };
-  const preserveStop=()=>{try{backgroundRuntime.setState("paused",true);}catch{}};
-  process.once("SIGTERM",preserveStop);process.once("SIGINT",preserveStop);
-
-  // ---- 子代理引擎装配(对齐 CC:runAgent 统一入口)----
-  ctx.runAgent = (params) => runAgent({
-    ...params,
-    toolUseContext: { ...ctx, sessionModel: session.model },
-    availableTools: registry,
-    projectInstructions: projectInstructionsText, // 只带项目指令,不继承主代理整份系统提示词;explore(omitClaudeMd)不拼
-    config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey },
-    streamChat,
-    executeToolCalls,
-    gate,
-    runTurn,
-    write: subagentWrite,
-    auditSink: cacheSink,
-  });
-
-  // L2.1:上下文窗口按模型默认值初始化(glm-5.2=200K,其他=1M,不区分渠道),可被 env 覆盖。
-  // 真正的安全网是反应式压缩(见 loop.ts compact 钩子):即便此值偏大,撞上下文超限也会自动压缩重试。
-  // /context-window 命令运行时修改此值(200K/1M 两档或自定义 K),同步写 env 供子进程继承。
-  // /model 切换时:若用户未手动覆盖(env 未设),自动联动到新模型的默认值;手动覆盖后锁死,不随切换改变。
-  const contextWindowManualOverride = Number.isFinite(Number(process.env.DAO_CONTEXT_WINDOW));
-  let contextWindowManuallySet = contextWindowManualOverride;
-  let CONTEXT_WINDOW = Number(process.env.DAO_CONTEXT_WINDOW) || contextWindowFor(cfg.model);
-  // 启动时后台载入模型属性:先 models.dev 全局索引(磁盘缓存,过期才下载),再当前账户目录。失败不影响启动。
-  void modelsDev.get().then((snap) => {
-    if (snap) { rememberKnownModels(snap.models); syncContextWindow(); }
-    if (cfg.apiKey) return listAccountModels();
-  }).catch(() => {});
-  // Q1 当前上下文 token:优先用主模型上次真实 prompt_tokens(准,尤其中文)。
-  // 无真实值时返回 0——启动与 /clear 后 StatusBar 应显示 0% 而非按系统提示估算的非零值
-  // (系统提示是常驻开销,不是"对话已用上下文";真实用量要到首次 API 调用后才有)。
-  const contextTokens = () => session.lastPromptTokens ?? 0;
-  // P2-11 编辑后诊断命令(如 "tsc --noEmit"):设了才在写/改文件后跑、把报错回灌模型。
-  // 显式 DAO_DIAGNOSTICS_CMD 优先;否则 DAO_DIAGNOSTICS=1 时按项目自动探测(tsc/eslint)。默认不跑。
-  const DIAG_CMD = process.env.DAO_DIAGNOSTICS_CMD?.trim()
-    || (process.env.DAO_DIAGNOSTICS === "1" ? detectDiagnosticsCmd(workspaceRoot) : undefined);
-  const makeDiagnose = (signal?: AbortSignal) => (DIAG_CMD ? () => runDiagnosticsCmd(DIAG_CMD, workspaceRoot, signal) : undefined);
-
-  // 压缩用:对【待摘要的结构化消息段】生成中文摘要。compact.ts 传来 [system, ...待摘要],本函数在尾部
-  // 追加一条压缩指令、用【主模型】跑(同 reflect 模式)——待摘要段逐字节 = 主循环上次已发的前缀,故命中
-  // 主对话热缓存(实测稳态命中 64–74%,首次冷启较低)。
-  // 【成本实测/勿误信】命中虽真,但 pro 的 miss 价(3￥/1M)与输出价(6￥/1M)均是 flash 的 3 倍,
-  // 64–74% 命中折扣压不过那部分 miss+输出 → pro 摘要其实比"冷发 flash"贵约 63%(整会话 ~+12%)。
-  // 默认仍用主模型【是为摘要质量/长任务续接更稳】,不是为省钱;想省钱用 DAO_SUMMARY_MODEL=…flash 切回。
-  // 先 <分析> 草稿过一遍,再 <摘要> 输出 9 个固定小节;不丢技术细节/决策/用户原话。
-  const COMPACT_INSTRUCTION = `现在把以上对话压缩成一份详尽的中文摘要,供你在上下文被清空后无缝接着工作。只有这份摘要和最近几条原文会被保留。
-
-如果对话开头有【早期对话摘要】,它是更早内容的摘要:把它和其后的新内容合并成【一份完整的新摘要】,保留其中仍然有效的信息,删掉已过时的部分,不要照抄后再追加。
-
-先在 <分析> 里按时间顺序过一遍:用户的每个请求和纠正、你做了什么、关键决策及理由、具体的文件/函数/命令/报错、未完成的事。然后在 <摘要> 里按下列小节输出:
-
-1. 目标与用户原话:用户要什么,逐条引用用户的关键原话(尤其是纠正和偏好)
-2. 约束与偏好:用户提出的要求、禁止事项、风格偏好
-3. 已完成:做完的事,附具体文件与改动
-4. 进行中:压缩前正在做什么,做到哪一步,含文件名与关键代码
-5. 关键决策:做过的选择及理由,包括被否决的方案
-6. 错误与修复:遇到的错误、原因、怎么解决的
-7. 下一步:接下来要做的事,只列与用户最近请求一致的
-8. 关键数据:继续工作必需的具体值(路径、命令、配置、ID、数字、测试结果)
-9. 文件:读过的文件、改过的文件(两个列表)
-
-只输出 <分析> 和 <摘要> 两个块,不要寒暄。`;
-  // 默认主模型(命中热缓存);DAO_SUMMARY_MODEL 可覆盖为 flash 等(会冷发、不命中缓存,省单价但失缓存)。
-  const summarize = async (msgs: ChatMessage[]): Promise<string> => {
-    const SUMMARY_MODEL = getAgentModel(process.env.DAO_SUMMARY_MODEL, session.model);
-    const gen = streamChat({
-      baseUrl: cfg.baseUrl,
-      apiKey: cfg.apiKey,
-      model: SUMMARY_MODEL,
-      // 直接发结构化的待摘要段 + 尾部指令:[system, ...待摘要, 指令]。前缀 = 主对话热缓存前缀 → 命中。
-      messages: [...msgs, { role: "user", content: COMPACT_INSTRUCTION }],
-      // 摘要不需要深推理:关思考更快更省,温度 0 让压缩结果可复现。
-      extra: { thinking: { type: "disabled" }, temperature: 0 },
-      onUsage: (u) => {
-        session.addUsage(u, SUMMARY_MODEL); // B-2 记摘要用量
-        cacheSink.record({ agent: "summary", depth: 0, turn: 0, model: SUMMARY_MODEL, usage: u, sys: "", tools: "", tail: "" });
-      },
-    });
-    let out = "";
-    let r = await gen.next();
-    while (!r.done) {
-      if (r.value.kind === "content") out += r.value.text;
-      r = await gen.next();
-    }
-    out = out.trim() || (typeof r.value.content === "string" ? r.value.content : "");
-    // 剥掉 <分析> 草稿,只留 <摘要>(没标签则用全文)。
-    const m = out.match(/<摘要>([\s\S]*?)<\/摘要>/);
-    return (m ? m[1]! : out).trim() || "(摘要为空)";
-  };
-
-  // 压缩:交互/headless/手动 /compact 共用一个入口,策略见 compact.ts createCompactor。
-  const compactor = createCompactor({
-    summarize,
-    tailTokens: () => Math.min(20_000, Math.floor(CONTEXT_WINDOW / 10)),
-    pinned: () => (todoStore.get().length ? formatTodos(todoStore.get()) : undefined),
-    isOverflow: isContextLengthError,
-  });
-  // 上下文估算 = 上次主请求真实 prompt_tokens + 之后追加消息的估算;无真实值时整段估算。
-  const contextEstimate = () => session.lastPromptTokens === undefined
-    ? estimateTokens(session.messages)
-    : session.lastPromptTokens + estimateTokens(session.messages.slice(session.lastSentLength));
-  const needsCompact = () => contextEstimate() >= compactThreshold(CONTEXT_WINDOW, outputLimitFor(session.model, Infinity));
-  const compactSession = async (reason: CompactReason): Promise<{ before: number; after: number; note?: string }> => {
-    const before = estimateTokens(session.messages);
-    const r = await compactor.compact(session.messages, reason);
-    session.messages = r.messages;
-    if (r.status === "compacted" || r.status === "truncated") {
-      // 摘要请求的用量会改写 lastPromptTokens;压缩后从整段估算重新起步。
-      session.lastPromptTokens = undefined;
-      session.lastSentLength = 0;
-    }
-    const after = estimateTokens(session.messages);
-    const note = {
-      compacted: `已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok`,
-      truncated: `摘要失败(${r.error?.message ?? ""}),已截断更早的对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok`,
-      failed: `压缩失败(${r.error?.message ?? ""}),先继续,下次再试`,
-      disabled: undefined,
-      skipped: undefined,
-    }[r.status];
-    return { before, after, ...(note ? { note } : {}) };
-  };
-  const compactForTurn = async (reason: "pressure" | "overflow") => (await compactSession(reason)).note;
-  const manualCompact = async () => { const { before, after } = await compactSession("manual"); return { before, after }; };
-
-  // P3-63 防休眠 + 长回合完成通知:回合期间持 wakelock;耗时超阈值则完成时弹桌面通知。
-  const NOTIFY_MIN_MS = Number(process.env.DAO_NOTIFY_MIN_MS) || 30000;
-  const withPresence = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const release = acquireWakeLock();
-    const start = Date.now();
-    let completed = false;
-    try { const result = await fn(); completed = !!result && typeof result === "object" && "kind" in result && result.kind === "completed"; return result; }
-    finally {
-      release();
-      const ms = Date.now() - start;
-      if (completed && ms > NOTIFY_MIN_MS) notify("dao", `完成一轮(${Math.round(ms / 1000)}s)`);
-    }
-  };
-
-  // 主会话的一个用户回合:交互与 headless 共用同一套依赖,只有渲染/边界/落盘不同。
-  // 边界处先回灌 MCP 状态变化(只在安全边界写历史),再交给调度器投递排队输入/后台结果。
-  const runMainTurn = (o: { write: (s: string) => void; events?: TurnEvents; signal?: AbortSignal; onBoundary?: () => Promise<boolean>; onCheckpoint?: () => void | Promise<void> }): Promise<TurnOutcome> => {
-    const notice = o.events ? (t: string) => o.events!.notice(t) : o.write;
-    return withPresence(() => runTurn({
-      session,
-      config: cfg, // 活引用:账号切换要在同一次 runTurn 期间立刻生效
-      registry,
-      ctx,
-      auditSink: cacheSink,
-      auditId: { agent: "main", depth: 0 },
-      gate,
-      streamChat,
-      executeToolCalls,
-      write: o.write,
-      ...(o.events ? { events: o.events } : {}),
-      compact: compactForTurn,
-      shouldCompact: needsCompact,
-      diagnose: makeDiagnose(o.signal),
-      backgroundRuntime,
-      listOtherAccounts: () => listAccounts().filter((a) => !a.active).map((a) => ({ name: a.name })), // 限流菜单用
-      switchAccountAndWait,
-      ...(o.signal ? { signal: o.signal } : {}),
-      ...(o.onCheckpoint ? { onCheckpoint: o.onCheckpoint } : {}),
-      onBoundary: async () => {
-        for (const n of mcpChangeQueue.splice(0)) {
-          notice(`\n[MCP] ${n}\n`);
-          session.messages.push({ role: "system", content: n });
-        }
-        return o.onBoundary ? await o.onBoundary() : false;
-      },
-    }));
-  };
-  // 一次性/--goal 长任务与非 TTY:每个工具轮落一次盘,回合中途异常不丢已成功的步骤。
-  const runOneTurn = (onCheckpoint?: () => void, signal?: AbortSignal, onBoundary?: () => Promise<boolean>): Promise<TurnOutcome> =>
-    runMainTurn({ write, ...(onCheckpoint ? { onCheckpoint } : {}), ...(signal ? { signal } : {}), ...(onBoundary ? { onBoundary } : {}) });
-
-
-
-  let exitSessionId: string | undefined; // 交互会话 id(供退出时打印 resume 提示;一次性路径无 store)
-  // 斜杠命令表:Ink 与非 TTY 两条路径共用;会话存储与标题按路径各自持有,经 host 读写。
-  const makeSlashCommands = ({ scheduler, persist, sessionsDir, host }: {
-    scheduler: SessionScheduler; persist: () => void; sessionsDir: string;
-    host: Pick<SlashState, "store" | "sessionTitle" | "taskTitle">;
-  }) => createSlashCommands({
-    state: {
-      get store() { return host.store; }, set store(v) { host.store = v; },
-      get sessionTitle() { return host.sessionTitle; }, set sessionTitle(v) { host.sessionTitle = v; },
-      get taskTitle() { return host.taskTitle; }, set taskTitle(v) { host.taskTitle = v; },
-      get exitSessionId() { return exitSessionId; }, set exitSessionId(v) { exitSessionId = v; },
-      get yolo() { return yolo; }, set yolo(v) { yolo = v; },
-      get longTask() { return longTask; }, set longTask(v) { longTask = v; },
-      get contextWindow() { return CONTEXT_WINDOW; }, set contextWindow(v) { CONTEXT_WINDOW = v; },
-      get contextWindowManuallySet() { return contextWindowManuallySet; }, set contextWindowManuallySet(v) { contextWindowManuallySet = v; },
-      get keepBackgroundOnExit() { return keepBackgroundOnExit; }, set keepBackgroundOnExit(v) { keepBackgroundOnExit = v; },
-      get keySource() { return keySource; },
-      get activeProfile() { return profilesCfg.activeProfile; },
-      get profileNames() { return Object.keys(profilesCfg.profiles); },
-    },
-    session, scheduler, persist, bindStore, workspaceRoot, sessionsDir, systemPrompt, lang, cfg,
-    taskManager, backgroundRuntime, processManager, registry, apiTools, mcp, mcpConfigFiles, ctx, contextTokens,
-    skillSwitches, applySkillChanges, skills, customCommands, noMemory, memoryDir,
-    gate: gate as PermissionGate, ruleSources, loadedPerms, getMode, installedPlugins, diskSkills, hooks,
-    modelCommand, recoveryCommand,
-    accounts: { list: listAccounts, add: addAccount, remove: removeAccount, switchTo: switchAccountAndWait, reasonText: accountReasonText },
-  });
+  const rt = await buildRuntime(opts, resolved, { workspaceRoot, profilesCfg: accountsHost.profilesCfg, storage, trustProject, lines });
   try {
-    if (argvPrompt) {
-      // 一次性调用(含 eval 每次跑)不蒸馏:蒸馏只属于真实的交互式工作会话,
-      // 既省掉快速查询的 flash 开销,也自动把 eval 排除在外、测量更干净。
-      // 但仍建 session store + 全部审计 sink(与交互态同一套函数),让 headless/eval 也落一份完整结构化 trace
-      // (state.json 全量 messages + cache/tool/perm/memory/skill 各 trace jsonl)——之前这条路径完全没有落盘,
-      // eval 只能拿到 stdout 文本,补上后 evals/run.mjs 才能把它跟 pass/fail 一起归档供事后分析。
-      const sessionsDir = path.join(workspaceRoot, ".dao", "sessions");
-      const previous = continueFlag ? (cliResumeId ? loadState(sessionsDir,cliResumeId) : findResumable(sessionsDir,workspaceRoot)) : null;
-      if(previous) { session.messages=withCurrentSystemPrompt(previous.storageVersion===2?previous.messages:sanitizeHistoryForResume(previous.messages),systemPrompt); session.setModel(previous.model);Object.assign(session.usage,previous.usage); }
-      const store = createSessionStore(sessionsDir,previous?.id,{cwd:workspaceRoot,durable:true});
-      await bindStore(store);
-      cacheSink = createCacheAuditSink(store.dir);
-      toolAudit = createToolAuditSink(store.dir);
-      permAudit = createPermAuditSink(store.dir, getMode);
-      skillSink = createSkillAuditSink(store.dir);
-      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
-      // hook 钩子:SessionStart 注入 + UserPromptSubmit 裁决 + SessionEnd(与交互态同等防护;对齐 CC——headless `-p` 一次性运行同样触发 SessionEnd)。
-      await injectSessionStart();
-      const up = await gateUserPrompt(argvPrompt);
-      if (up.blocked) { write(`[提交被 hook 阻止] ${up.reason || ""}\n`); return; }
-      session.addUser(argvPrompt);
-      // headless 模式强提醒:不会有用户在终端交互,所有命令必须是非交互式的。
-      // 交互式命令(如 7z 不带 -p、mysql 不带密码、ssh 需要密码)会卡住等待输入,永远不会返回。
-      session.messages.push({ role: "system", content: "[headless 提醒] 当前为无人值守模式,不会有用户在终端输入。所有命令必须是非交互式的——用参数或管道传入所需输入(如 7z -p<密码>、echo <密码> | 7z x),不要让命令等待 stdin。交互式命令会永久卡住。" });
-      if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
-      const argvCheckpoint = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
-      activeScheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: argvCheckpoint, notice: write, user: async () => {},
-        run: (signal, boundary) => runOneTurn(argvCheckpoint, signal, boundary) });
-      activeScheduler.recover();
-      activeScheduler.submit(argvPrompt);
-      await activeScheduler.finished();
-      if (activeScheduler.lastError) throw activeScheduler.lastError;
-      activeScheduler.close();
-      await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(CC 对等:一次性运行也触发)
-      store.saveState({
-        cwd: workspaceRoot, model: session.model,
-        messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
-      });
-      store.markDone();
-      if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
-      return;
-    }
-    // caps / gitBranch / welcomeInfo / welcome 束已在首启分支之前构造(与 onboarding 共用);此处直接复用。
-    if (process.stdout.isTTY) {
-      // 交互态:Ink REPL(inline)。常见路径下从未创建 readline(stdin 干净),Ink 的 useInput 直接接管;
-      // 仅当首次运行做过 key 引导才存在 rl,此时关掉让出 stdin。
-      subagentWrite = () => {}; // Ink 态静默子代理直接输出
-      closeRl();
-      // @文件补全的文件缓存:启动时遍历一次工作区(上限 5000,沿用 walkFiles 的忽略规则)。
-      const fileCache: string[] = [];
-      try {
-        for await (const { rel } of walkFiles(workspaceRoot)) {
-          fileCache.push(rel);
-          if (fileCache.length >= 5000) break;
-        }
-      } catch {}
-      // 长任务地基:会话日志/状态快照(崩溃恢复)+ 影子 git 检查点(回滚)。
-      const sessionsDir = path.join(workspaceRoot, ".dao", "sessions");
-      let resumeId: string | undefined;
-      let initialItems: TranscriptItem[] = [];
-      let initialSessionTitle: string | undefined;
-      let initialTaskTitle: string | undefined;
-      if (continueFlag) {
-        // 给了明确 id(dao -c <id>)就精确续写那一个会话文件;没给才退回"最近一个可续写的会话"。
-        const prev = cliResumeId ? loadState(sessionsDir, cliResumeId) : findResumable(sessionsDir, workspaceRoot);
-        if (prev) {
-          // 清洗一遍再装载:防止磁盘上的旧历史里混进过半截/非法 JSON 的 tool_call(真实撞见过——
-          // 一个跑着旧代码、迟迟没重启的进程把这类坏消息存进了 state.json,续写时原样加载回来,
-          // 下一轮请求又会撞上同一个 400 Invalid request body)。
-          session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
-          if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
-          session.setModel(prev.model);
-          session.usage.promptTokens += prev.usage.promptTokens;
-          session.usage.completionTokens += prev.usage.completionTokens;
-          session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
-          session.usage.cacheMissTokens += prev.usage.cacheMissTokens;
-          resumeId = prev.id; // 续写同一会话文件
-          initialSessionTitle = prev.title;
-          initialTaskTitle = prev.taskTitle;
-          const recap = transcriptFromMessages(prev.messages);
-          recap.unshift({ id: 0, kind: "notice", text: prev.backgroundWait ? "[已恢复上次会话;旧后台等待未恢复,请重新确认任务状态]" : "[已恢复上次会话]" });
-          initialItems = recap.map((it, i) => ({ ...it, id: i + 1 })); // 统一编号(welcome 占 0)
-        } else if (cliResumeId) {
-          // 给了明确 id 但没找到:提示一下,而不是静默当成"无历史会话"从零开始,让人误以为续上了。
-          initialItems = [{ id: 0, kind: "notice", text: `[未找到会话 ${cliResumeId},本次将开始新会话]` }];
-        }
-      }
-      let store = createSessionStore(sessionsDir, resumeId, {cwd:workspaceRoot,durable:true});
-      await bindStore(store);
-      exitSessionId = store.id; // 记下,退出时给 resume 提示
-      // 缓存审计:主+子+fork+后台+三工具调用全写进 store.dir/cache.jsonl(常驻静默;DAO_CACHE_AUDIT=0 关)。
-      cacheSink = createCacheAuditSink(store.dir);
-      toolAudit = createToolAuditSink(store.dir);
-      permAudit = createPermAuditSink(store.dir, getMode);
-      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
-      try {
-        if (auditEnabled(process.env, "SKILL")) {
-          writeFileSync(path.join(store.dir, "skills-catalog.json"),
-            JSON.stringify(skills.map((s) => ({ name: s.name, description: s.description, whenToUse: s.whenToUse ?? "" }))));
-        }
-      } catch { /* 快照失败不影响 */ }
-      skillSink = createSkillAuditSink(store.dir);
-      let sessionTitle = store.durable?.state()?.title ?? initialSessionTitle; // /rename 设置
-      let taskTitle = store.durable?.state()?.taskTitle ?? initialTaskTitle ?? firstUserExcerpt(session.messages);
-      if (longTask && !continueFlag) session.messages.push({ role: "system", content: lang === "en" ? LONG_TASK_DIRECTIVE_EN : LONG_TASK_DIRECTIVE });
-      await injectSessionStart(); // SessionStart 注入(resume 替换后、首个回合前;幂等见 injectSessionStart)
-      const persist = () =>
-        store.saveState({
-          cwd: workspaceRoot,
-          model: session.model,
-          title: sessionTitle,
-          taskTitle,
-          messages: session.messages,
-          backgroundWait: backgroundRuntime.waiting,
-          usage: { ...session.usage },
-        });
-      let uiEvents: TurnEvents = plainEvents(() => {});
-      const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persist,
-        notice: (text) => uiEvents.notice(text),
-        user: async (text) => {
-          // 命令/纯文本:走原有文本路径;图片(ContentPart[]):提取文字部分给 hook/store,图片部分随 session.addUser 一起发。
-          const textStr = typeof text === "string" ? text : text.filter(p => p.type === "text").map(p => (p as { text: string }).text).join(" ");
-          // UserPromptSubmit 钩子:可阻断本次提交、或把命令输出注入为上下文。
-          const up = await gateUserPrompt(textStr);
-          if (up.blocked) { uiEvents.notice(`[提交被 hook 阻止] ${up.reason || ""}`); return false; }
-          store.append({ t: "user", text: textStr });
-          await refreshSkills();
-          session.addUser(text);
-          taskTitle ??= firstUserExcerpt([{ role: "user", content: textStr }]);
-          skillRound++; // 新一轮:用于关联本轮 skill 加载(skillSink.loaded);模型从常驻技能列表按需加载,无 discovery 预筛。
-          if (up.additionalContext) session.messages.push({ role: "system", content: `[hook 注入的上下文]\n${up.additionalContext}` });
-          return true;
-        },
-        run: async (signal, boundary) => {
-          const outcome = await runMainTurn({
-            write: () => {},
-            events: logEvents(uiEvents, store), // 渲染的同时写日志
-            signal,
-            onBoundary: boundary,
-            onCheckpoint: persist, // 每个工具轮落一次盘,回合中途异常上抛也不连带丢掉此前已成功的步骤
-          });
-          if (outcome.kind !== "completed") return outcome;
-          store.append({ t: "turn_end" });
-          persist(); // 回合末存档(崩溃可恢复)
-          return outcome;
-        },
-      });
-      activeScheduler = scheduler;
-      scheduler.recover();
-      const slash = makeSlashCommands({ scheduler, persist, sessionsDir, host: {
-        get store() { return store; }, set store(v) { store = v; },
-        get sessionTitle() { return sessionTitle; }, set sessionTitle(v) { sessionTitle = v; },
-        get taskTitle() { return taskTitle; }, set taskTitle(v) { taskTitle = v; },
-      } });
-      await runInkApp({
-        welcome,
-        skipBanner: firstRun,
-        verbose,
-        notify, // 审批/提问弹窗时桌面通知(对齐完成一轮的通知),用户切走也能知道 dao 在等确认
-        getTabName: () => sessionTitle || taskTitle,
-        scheduler,
-        bindEvents: (events) => { uiEvents = events; },
-        submit: async (text) => { scheduler.submit(text); await scheduler.settled(); },
-        commands: slash.list(),
-        runCommand: (line) => slash.dispatch(line),
-        compact: manualCompact,
-        getStatus: () => ({
-          model: session.model,
-          accountName: keySource.startsWith("profile:") ? profilesCfg.activeProfile : keySource ? "CLI" : undefined,
-          permMode: getMode(),
-          promptTokens: session.usage.promptTokens,
-          completionTokens: session.usage.completionTokens,
-          cacheHitRatio: session.cacheHitRatio(),
-          yolo,
-          longTask,
-          branch: readGitBranch(),
-          contextPct: (contextTokens() / CONTEXT_WINDOW) * 100,
-          contextWindow: CONTEXT_WINDOW,
-          contextUsed: contextTokens(),
-          version: VERSION,
-          sessionId: store.id,
-        }),
-        cycleMode: () => {
-          // Shift+Tab 两档切换:默认 ↔ 免审批(yolo)。
-          yolo = !yolo;
-          const next: PermissionMode = getMode();
-          return next;
-        },
-        register: ({ approvalPrompt, askUser, askChoice }) => {
-          inkApprovalPrompt = approvalPrompt;
-          inkAsk = askUser;
-          inkAskChoice = askChoice;
-        },
-        completeFiles: (prefix) =>
-          (prefix ? fileCache.filter((f) => f.includes(prefix)) : fileCache).slice(0, 8),
-        listResume: () =>
-          listSessions(sessionsDir).map((m) => ({
-            id: m.id,
-            label: `${m.id}${m.title ?? m.summary ? ` — ${m.title ?? m.summary}` : ""}${m.done ? "" : " ·未完成"}`,
-          })),
-        initialItems,
-        listAgentTasks: () => taskManager.all().filter((task) => task.kind === "agent"),
-        subscribeTasks: (cb) => backgroundRuntime.subscribe(cb),
-        runningTasks: () => backgroundRuntime.running().filter((s) => s.kind === "agent").length,
-        runningShells: () => processManager.runningCount(),
-        convertForegroundToBackground: () => ctx.foregroundRegistry!.convertAll(),
-
-        listAccounts,
-        switchAccount: switchAccountAndWait,
-        removeAccount,
-        addAccount,
-        fetchGatewayModels: (baseUrl, key) => fetchModelIds({ provider: "deepseek", baseUrl, key }),
-        listAccountModels,
-        listSkills,
-        setSkillEnabled,
-        batchSkills,
-        listInvocableSkills,
-        listModels,
-      });
-      scheduler.close();
-      taskManager.cancelAll(); // 退出时中止所有后台任务
-      await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子
-      await mcp.close(); // 关闭 MCP 连接
-      lspManager.disposeAll(); // 关闭 LSP server 进程
-      store.markDone(); // 干净退出 → 标记会话完成(不再被 findResumable 当崩溃会话)
+    if (opts.prompt) {
+      // 一次性调用(含 eval)不弹交互;会话存储与审计 trace 与交互态同一套。
+      await runHeadless(rt, opts.prompt);
     } else {
-      // 非交互(管道/CI/eval):纯文本 banner + readline REPL,行为不变。
-      write(buildWelcome(welcomeInfo, caps, undefined, bg) + "\n");
-      // 修盲区:非 TTY 也建会话存储 + 审计 sink(此前仅 TTY 分支建,导致 --goal/管道长跑无缓存审计,无从诊断)。
-      const sessionsDir = path.join(workspaceRoot, ".dao", "sessions");
-      // --continue/-c 在这条路径此前完全没生效(只在 TTY 分支处理过),同一个 dao -c <id> 换成非 TTY
-      // 环境(管道/CI/某些嵌入式终端)跑就静默失效——续写同一套逻辑:给了 id 精确续写,没给找最近一个。
-      let resumeId: string | undefined;
-      if (continueFlag) {
-        const prev = cliResumeId ? loadState(sessionsDir, cliResumeId) : findResumable(sessionsDir, workspaceRoot);
-        if (prev) {
-          // 清洗一遍再装载:防止磁盘上的旧历史里混进过半截/非法 JSON 的 tool_call(真实撞见过——
-          // 一个跑着旧代码、迟迟没重启的进程把这类坏消息存进了 state.json,续写时原样加载回来,
-          // 下一轮请求又会撞上同一个 400 Invalid request body)。
-          session.messages = withCurrentSystemPrompt(prev.storageVersion===2 ? prev.messages : sanitizeHistoryForResume(prev.messages), systemPrompt);
-          if (prev.backgroundWait && prev.storageVersion!==2) session.messages.push({ role: "system", content: "[旧等待未恢复] 上次会话等待的后台执行未被本进程接管,请重新确认任务状态。" });
-          session.setModel(prev.model);
-          session.usage.promptTokens += prev.usage.promptTokens;
-          session.usage.completionTokens += prev.usage.completionTokens;
-          session.usage.cacheHitTokens += prev.usage.cacheHitTokens;
-          session.usage.cacheMissTokens += prev.usage.cacheMissTokens;
-          resumeId = prev.id;
-          write(`[已恢复会话 ${prev.id}]\n`);
-        } else if (cliResumeId) {
-          write(`[未找到会话 ${cliResumeId},本次将开始新会话]\n`);
-        }
-      }
-      let store = createSessionStore(sessionsDir, resumeId, {cwd:workspaceRoot,durable:true});
-      await bindStore(store);
-      exitSessionId = store.id;
-      cacheSink = createCacheAuditSink(store.dir);
-      toolAudit = createToolAuditSink(store.dir);
-      permAudit = createPermAuditSink(store.dir, getMode);
-      ctx.toolAudit = toolAudit; ctx.permAudit = permAudit;
-      const readLine = async (): Promise<string | null> => {
-        write("\n> ");
-        return nextLine();
-      };
-      // 修盲区②:这条路径此前建了 store(供 cache/tool/perm 审计 sink),却从没调用过
-      // store.saveState()——跟一次性 argvPrompt 路径(补过"state.json 全量 messages"那个
-      // 盲区)不一样,这里连一次完整快照都没有,/resume 也找不到东西续。补上:每个工具轮
-      // 落一次盘(同交互态/一次性路径的 onCheckpoint 机制),干净退出前再存一次兜底。
-      const persistRepl = () =>
-        store.saveState({ cwd: workspaceRoot, model: session.model, messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage } });
-      await injectSessionStart(); // SessionStart 注入(首回合前)
-      const scheduler = new SessionScheduler({ runtime: backgroundRuntime, session, save: persistRepl, notice: write,
-        user: async (text) => {
-          const input = typeof text === "string" ? text : JSON.stringify(text);
-          const up = await gateUserPrompt(input);
-          if (up.blocked) { write(`[提交被 hook 阻止] ${up.reason || ""}\n`); return false; }
-          await refreshSkills();
-          session.addUser(text);
-          if (up.additionalContext) session.messages.push({ role: "system", content: up.additionalContext });
-          return true;
-        },
-        run: (signal, boundary) => runOneTurn(persistRepl, signal, boundary),
-      });
-      activeScheduler = scheduler;
-      scheduler.recover();
-      await runRepl({ session, readLine, scheduler, runTurn: async () => {}, write, compact: async () => { const { before, after } = await manualCompact(); write(after < before ? `\n[已压缩对话:~${before.toLocaleString()} → ~${after.toLocaleString()} tok]\n` : "\n[对话较短,无需压缩]\n"); },
-        commands: makeSlashCommands({ scheduler, persist: persistRepl, sessionsDir, host: {
-          get store() { return store; }, set store(v) { store = v; },
-          sessionTitle: undefined, taskTitle: undefined,
-        } }),
-      });
-      if (scheduler.lastError) throw scheduler.lastError;
-      scheduler.close();
-      persistRepl(); // 干净退出前再存一次(覆盖最后一轮是"纯文本收尾早退"、没触发过 onCheckpoint 的情形)
-      await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(与 TTY 分支对齐)
-      await mcp.close();
-      lspManager.disposeAll();
-      store.markDone(); // 干净退出标记(与 TTY 分支对齐)
+      // Ink 交互态:常见路径下从未创建 readline(stdin 干净);仅信任问答用过 rl,此时关掉让出 stdin。
+      lines.close();
+      await runInteractive(rt, { welcome, firstRun });
     }
-    if (session.usage.promptTokens > 0) write(`\n${session.usageSummary()}\n`);
-    if (exitSessionId) write(`会话 ${exitSessionId} · 续写:dao -c ${exitSessionId}(或省略 id 续写最近一个)或启动后 /resume ${exitSessionId}\n`);
   } finally {
-    activeScheduler?.close();
-    taskManager.cancelAll();
-    backgroundRuntime.dispose();
-    // 一次性运行已等完所有有限任务,此时还在跑的只有常驻服务:断开不杀,之后可用 dao -c <会话> 按原 id 停止。
-    if(keepBackgroundOnExit || isHeadlessOneShot) processManager.detach(); else processManager.reset();
-    activeStore?.close?.();
-    process.removeListener("SIGTERM",preserveStop);process.removeListener("SIGINT",preserveStop);
-    closeRl();
+    rt.dispose(isHeadlessOneShot);
+    lines.close();
   }
 }
 

@@ -39,7 +39,7 @@ export interface RunAgentParams {
   projectInstructions?: string;
   /** 每条消息回调(活性检测用) */
   onQueryProgress?: () => void;
-  // 以下由 index.ts 装配注入(非外部调用者提供)
+  // 以下由 cli/runtime.ts 装配注入(非外部调用者提供)
   /** API 配置 */
   config?: { baseUrl: string; apiKey: string };
   /** 流式聊天函数 */

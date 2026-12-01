@@ -1,4 +1,4 @@
-// 斜杠命令:单一命令表 + 分发器。Ink 与非 TTY 两条路径共用,/help 与补全都由命令表生成。
+// 斜杠命令:单一命令表 + 分发器。/help 与补全都由命令表生成。
 // 分发顺序:命令表(含内置 prompt 命令) → 自定义命令(.dao/commands) → 可 /调用的技能 → 未知命令提示。
 import type { Session } from "../session/session.js";
 import type { SessionStore } from "../session/log.js";
@@ -16,7 +16,7 @@ import type { SkillSwitches } from "../skills/registry.js";
 import type { Skill } from "../skills/skills.js";
 import type { HookSpec } from "../hooks/hooks.js";
 import type { PluginInfo } from "../plugins.js";
-import type { Provider } from "../config/profiles.js";
+import type { AccountOps } from "../cli/accounts.js";
 import type { TranscriptItem } from "../tui/app/types.js";
 import type { Lang } from "../i18n/i18n.js";
 import { t } from "../i18n/i18n.js";
@@ -53,7 +53,7 @@ export interface SlashCommands {
   list(): SlashCommand[];
 }
 
-/** 命令运行期可变状态:读写都落回组合根的局部变量。 */
+/** 命令运行期可变状态(Runtime.state):命令、回合与 UI 共享同一个对象。 */
 export interface SlashState {
   store: SessionStore;
   sessionTitle: string | undefined;
@@ -102,15 +102,7 @@ export interface SlashDeps {
   installedPlugins: PluginInfo[];
   diskSkills: Skill[];
   hooks: HookSpec[];
-  modelCommand(line: string): Promise<CommandResult>;
-  recoveryCommand(line: string): Promise<string | undefined>;
-  accounts: {
-    list(): { name: string; active: boolean; detail: string }[];
-    add(key: string, name: string | undefined, provider: Provider): Promise<{ ok: boolean; name?: string; reason?: string }>;
-    remove(name: string): Promise<boolean>;
-    switchTo(name: string): Promise<boolean>;
-    reasonText(reason?: string): string;
-  };
+  accounts: AccountOps;
 }
 
 // 补全菜单与 /help 的展示顺序。
