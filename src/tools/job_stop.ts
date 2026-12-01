@@ -24,9 +24,8 @@ export const jobStopTool = defineTool({
         : msg(`${args.id} 已结束或正在停止,未生效。`, `${args.id} has already finished or is stopping; nothing done.`);
     }
     if (processManager.list().some((p) => p.id === args.id)) {
-      const recovery = await processManager.kill(args.id);
-      const base = msg(`已请求终止 ${args.id};执行器退出后才确认 canceled。`, `Requested termination of ${args.id}; canceled is confirmed only after executor exit.`);
-      return recovery ? `${base}\n${recovery}` : base;
+      processManager.kill(args.id);
+      return msg(`已请求终止 ${args.id};执行器退出后才确认 canceled。`, `Requested termination of ${args.id}; canceled is confirmed only after executor exit.`);
     }
     return msg(`未找到后台任务 ${args.id}。`, `No background job ${args.id}.`);
   },

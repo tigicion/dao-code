@@ -194,7 +194,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
     toolScope: durableRunId,
     readFiles: new Set<string>(),
     readMeta: new Map<string, { mtime: number; size: number }>(),
-    pendingUnverifiedWrites: new Set<string>(),
     sessionModel: resolvedModel,
     signal: agentAbortController.signal,
   };

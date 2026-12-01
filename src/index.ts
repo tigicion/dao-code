@@ -39,7 +39,7 @@ import { scheduleTool } from "./tools/schedule_tool.js";
 import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentDirs } from "./plugins.js";
 import { loadProjectInstructions } from "./project_doc.js";
 import { gatherEnvSnapshotData, formatEnvSnapshot, probeTopLevelDir, probeMemory, formatFastEnvFields, wrapDelayedEnvNotice } from "./env_snapshot.js";
-import { execShellTool, cleanupDbBackups } from "./tools/exec_shell.js";
+import { execShellTool } from "./tools/exec_shell.js";
 import { jobOutputTool, jobRows } from "./tools/job_output.js";
 import { jobStopTool } from "./tools/job_stop.js";
 import { grepFilesTool } from "./tools/grep_files.js";
@@ -893,7 +893,6 @@ async function main() {
     foregroundRegistry: createForegroundRegistry(),
     readFiles: new Set<string>(),
     readMeta: new Map<string, { mtime: number; size: number }>(),
-    pendingUnverifiedWrites: new Set<string>(),
     ask: (q: string) => (inkAsk ? inkAsk(q) : ask(`\n${q}\n> `)),
     // 结构化选择:Ink 用 数字/↑↓+Enter 选择器(多选 checkbox);非交互(stdin/eval)退回"编号 + 自由作答"。
     // 只在真正交互式会话里提供——非交互场景不给这个函数,让 AskUserQuestion 工具退回 ctx.ask()(已有
@@ -1212,7 +1211,6 @@ async function main() {
       if (activeScheduler.lastError) throw activeScheduler.lastError;
       activeScheduler.close();
       await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(CC 对等:一次性运行也触发)
-      await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       store.saveState({
         cwd: workspaceRoot, model: session.model,
         messages: session.messages, backgroundWait: backgroundRuntime.waiting, usage: { ...session.usage },
@@ -1859,7 +1857,6 @@ async function main() {
       scheduler.close();
       taskManager.cancelAll(); // 退出时中止所有后台任务
       await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子
-      await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       await mcp.close(); // 关闭 MCP 连接
       lspManager.disposeAll(); // 关闭 LSP server 进程
       store.markDone(); // 干净退出 → 标记会话完成(不再被 findResumable 当崩溃会话)
@@ -1947,7 +1944,6 @@ async function main() {
       scheduler.close();
       persistRepl(); // 干净退出前再存一次(覆盖最后一轮是"纯文本收尾早退"、没触发过 onCheckpoint 的情形)
       await runHooks(hooks, "SessionEnd", { cwd: workspaceRoot }); // 会话结束钩子(与 TTY 分支对齐)
-      await cleanupDbBackups(workspaceRoot); // 清理本次运行留下的 .dao-backup 安全网文件
       await mcp.close();
       lspManager.disposeAll();
       store.markDone(); // 干净退出标记(与 TTY 分支对齐)
