@@ -4,7 +4,7 @@
 
 **Goal:** 把第一轮(agent/tools/prompt/skills/mcp/permissions/memory)没覆盖到的部分收拾干净:删除为跑分加的运行时门槛和默认关闭的旁路模块,把 index.ts 与 App.tsx 两个巨型文件拆开,并把会话持久化从 SQLite 预写日志降为单份 JSON 快照。
 
-**Architecture:** 分 5 个阶段,每阶段一个分支、单独合并、单独全绿。先删(阶段 1、2),让要拆的文件先变小,再拆(阶段 3、4),最后动持久化(阶段 5,依赖阶段 3 拆出来的装配函数)。拆分阶段只搬代码不改行为,用现有测试锁行为。
+**Architecture:** 分 5 个阶段,每阶段一个分支、单独合并、单独全绿。先删(阶段 1、2),让要拆的文件先变小,再拆(阶段 3、4),最后动持久化(阶段 5,依赖阶段 3(Task 8)拆出来的装配函数)。拆分阶段只搬代码不改行为,用现有测试锁行为。
 
 **Tech Stack:** TypeScript、Node/Bun、Ink 7 + React 19、vitest。
 
@@ -43,11 +43,11 @@
 
 ## Review Focus
 
-1. **一次性 headless 运行第一批就调非 TodoWrite 工具**:应直接执行。测试放阶段 1 Task 1。
-2. **管道输入 `echo "解释 README" | dao`**:应作为一次性提示跑完退出,而不是进 REPL 或空跑。测试放阶段 3 Task 3。
-3. **未知斜杠命令和以 `/` 开头的路径**(`/Users/x/a.png`):前者提示未知命令,后者当普通文本。测试放阶段 3 Task 2。
-4. **旧会话续写**:阶段 5 之前创建、只有 `session.db` 的会话执行 `dao -c <id>`,应能从 `state.json` 续上;state.json 缺失时给出明确提示,不能崩。测试放阶段 5 Task 1。
-5. **选择器在 0 项 / 超过 10 项时**:0 项显示空态并可 Esc 退出;超过 10 项时滚动且数字键只作用于可见项。测试放阶段 4 Task 1。
+1. **一次性 headless 运行第一批就调非 TodoWrite 工具**:应直接执行。测试放Task 1。
+2. **管道输入 `echo "解释 README" | dao`**:应作为一次性提示跑完退出,而不是进 REPL 或空跑。测试放Task 8。
+3. **未知斜杠命令和以 `/` 开头的路径**(`/Users/x/a.png`):前者提示未知命令,后者当普通文本。测试放Task 7。
+4. **旧会话续写**:阶段 5 之前创建、只有 `session.db` 的会话执行 `dao -c <id>`,应能从 `state.json` 续上;state.json 缺失时给出明确提示,不能崩。测试放Task 11。
+5. **选择器在 0 项 / 超过 10 项时**:0 项显示空态并可 Esc 退出;超过 10 项时滚动且数字键只作用于可见项。测试放Task 9。
 
 ---
 
@@ -91,7 +91,7 @@
 
 ## 阶段 2:删除默认关闭的旁路模块(分支 `refactor/drop-sidecars`)
 
-### Task 1:删 repomap
+### Task 3:删 repomap
 
 **Files:** Delete `src/repomap/`、`src/tools/repo_map.ts`、`src/tools/repo_map.test.ts`;Modify `src/index.ts:644-646, 765-777`(注册与后台构建)、`package.json`(删 `web-tree-sitter`、`tree-sitter-wasms`)、README 中 `DAO_REPO_MAP_TOKENS` 相关描述。
 
@@ -99,14 +99,14 @@
 - [ ] `npm install && npm run typecheck && npm test` 全绿。
 - [ ] commit `refactor: 删除默认关闭的代码库地图及 tree-sitter 依赖`
 
-### Task 2:删 obs
+### Task 4:删 obs
 
 **Files:** Delete `src/obs/`;Modify `src/index.ts:5,30,146-161`(`initObs`、三个 `wrap*` 遮蔽、`setObsSession`、`setObsMeta`、`obsStatus`、`flushObs`)、`src/cli_help.ts`(删 `--obs`)、`src/cli_help.test.ts`。
 
 - [ ] `dao --obs x` 应按未知参数报错退出(加一条到 `cli_help.test.ts`)。
 - [ ] typecheck + test 全绿;commit `refactor: 删除 Laminar 观测旁路(--obs)`
 
-### Task 3:收缩环境探测
+### Task 5:收缩环境探测
 
 **Files:** Delete `src/env_snapshot.ts`、`src/env_snapshot.test.ts`;Modify `src/index.ts`(`envSnapshotPromise`、`envNoticeQueue`)、`src/agent/loop.ts`(`drainEnvNotices`)、`src/prompt/system_prompt.ts`(Environment 段只保留同步字段:平台、cwd、日期、是否 git 仓库与当前分支)。
 
@@ -115,7 +115,7 @@
 
 ## 阶段 3:拆分 index.ts(分支 `refactor/index-split`)
 
-目标:`src/index.ts` 只剩组合根(≤ 300 行):解析参数 → 子命令 → 凭证/信任 → `buildRuntime` → `runHeadless` 或 `runInteractive`。除 Task 2、Task 3 的两处明确改动外,只搬代码不改行为。
+目标:`src/index.ts` 只剩组合根(≤ 300 行):解析参数 → 子命令 → 凭证/信任 → `buildRuntime` → `runHeadless` 或 `runInteractive`。除 Task 7、Task 8 的两处明确改动外,只搬代码不改行为。
 
 **文件结构:**
 
@@ -135,20 +135,20 @@
 - `interface SlashCommands { dispatch(line: string): Promise<CommandResult>; list(): SlashCommand[] }`
 - `Runtime` 暴露 `session`、`ctx`、`registry`、`backgroundRuntime`、`taskManager`、`processManager`、`hooks`、`runMainTurn`、`compactSession`、`bindStore(store)`、`accounts: AccountOps`、`skills`(list/setEnabled/refresh)、`customCommands`,字段名沿用 index.ts 现有变量名。
 
-### Task 1:抽出参数解析与子命令
+### Task 6:抽出参数解析与子命令
 
 - [ ] **Step 1:** `src/cli/args.test.ts`:`--eval` 展开为五个 no-* 开关;`-c <id>` 的 id 不进 prompt;`--api-key k --provider deepseek hi` 的 prompt 为 `hi`;拼错的 `--hlep` 抛错。
 - [ ] **Step 2:** 实现 `parseCliArgs` 与 `runSubcommand`,index.ts 改为调用。
 - [ ] **Step 3:** typecheck + test 全绿;`dao --help`、`dao --version`、`dao plugin list` 手动跑一遍输出与改前一致。commit `refactor(cli): 参数解析与操作员子命令移出 index.ts`
 
-### Task 2:统一斜杠命令分发
+### Task 7:统一斜杠命令分发
 
 - [ ] **Step 1:** `src/commands/slash.test.ts`:`/Users/x/a.png` 返回 `handled:false`;`/nosuch` 返回未知命令提示;`/yolo` 与 `/bypass` 等价;`/help` 输出包含 `list()` 里每个命令名(由表生成,不再手写)。
 - [ ] **Step 2:** 把 index.ts `runCommand` 的 30 个分支和 `commands.ts` 的 clear/compact/cost/lang/help/exit 搬进同一张表;内置 prompt 命令、自定义命令、技能 `/slug` 作为表外兜底,顺序保持现状。`commands/scheduling.ts` 的 `commandNeedsPause` 改读 `SlashCommand.pauses`。删 `commands/commands.ts`。
 - [ ] **Step 3:** App.tsx 的 `COMMAND_META`/斜杠补全改用 `list()`。
 - [ ] **Step 4:** typecheck + test 全绿;commit `refactor(commands): 斜杠命令合并为单一表驱动分发,/help 由命令表生成`
 
-### Task 3:装配与两条运行路径
+### Task 8:装配与两条运行路径
 
 - [ ] **Step 1:** 测试 `非 TTY 且无参数时 stdin 全文作为一次性提示`(`src/cli/headless.test.ts`,stub stdin 与 `runMainTurn`)。
 - [ ] **Step 2:** 抽出 `createAccountOps`、`buildRuntime`、`runHeadless`、`runInteractive`;删 `src/repl.ts`、`src/repl.test.ts` 和 index.ts 末尾的 readline 路径。
@@ -160,7 +160,7 @@
 
 目标:App.tsx ≤ 700 行。`App.test.tsx` 不改断言,只允许改为轮询等待(见 ink 异步 flake 经验)。
 
-### Task 1:通用选择器
+### Task 9:通用选择器
 
 **Files:** Create `src/tui/app/picker.tsx`;Modify `App.tsx`(account/skill/model/provider/gwModel/resume/jump 七个状态与 `useInput` 里对应分支 849-980、1151-)。
 
@@ -169,7 +169,7 @@
 - [ ] **Step 2:** 实现;七个选择器逐个迁移,每迁一个跑一次 `npx vitest run src/tui`。
 - [ ] **Step 3:** commit `refactor(tui): 七个选择器合并为通用 usePicker`
 
-### Task 2:拆出渲染组件与输入处理
+### Task 10:拆出渲染组件与输入处理
 
 **Files:** Create `src/tui/app/Row.tsx`(`Row`、`ModelRows`、`lastExpandableFull`、`hl`、`TODO_ICON`)、`StatusBar.tsx`、`choice.ts`(askChoice 的选项去重 `KNOWN_VARIANTS` 与构造)、`editor.ts`(输入框按键:光标、历史、补全、粘贴展开 `expandPastes`/`pastePreview`)。
 
@@ -183,13 +183,13 @@
 **保留:** `state.json`(原子写)、`events.jsonl` 与各 trace;`process_identity.ts`(pid + 启动时间,防 pid 复用);`shell_runner.ts` 与常驻服务功能。
 **新增:** 会话目录 `background.json`:`{ tasks: ExecutionSnapshot[]; services: { taskId: string; pid: number; identity: ProcessIdentity; manifest: string }[] }`。
 
-### Task 1:续写只依赖 state.json
+### Task 11:续写只依赖 state.json
 
 - [ ] **Step 1:** 测试:`续写时未闭合的 tool_call 补一条"结果未知,先核实"`;`只有 session.db 没有 state.json 的旧会话,-c 给出无法续写提示且不崩`;`state.json 写入中断(残留 .tmp)时读到上一份完整快照`。
 - [ ] **Step 2:** `createSessionStore` 去掉 `durable` 选项;`repairToolPairs(messages)` 去掉 store 参数;`log.ts` 的 `loadState/findResumable` 只读 state.json。
 - [ ] **Step 3:** typecheck + test 全绿;commit `refactor(session): 续写只依赖 state.json,删除逐工具预写日志与 /recovery`
 
-### Task 2:后台任务与常驻服务改用 background.json
+### Task 12:后台任务与常驻服务改用 background.json
 
 - [ ] **Step 1:** 测试:`常驻服务在 dao 退出后存活,dao -c 后 JobStop 能按原 id 停止`;`pid 已被别的进程复用时不误杀`(identity 不匹配)。沿用 `background_wait.integration.test.ts` 的辅助函数。
 - [ ] **Step 2:** `BackgroundRuntime.bind` 与 `processManager.bindStore` 改接 `background.json` 读写;`ManagedShell` 停止改为校验 identity 后发信号。删 `sqlite.ts`、`durable_store.ts` 及依赖。
