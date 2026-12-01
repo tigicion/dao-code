@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import type { BackgroundStore } from "../session/background_store.js";
-import { identityAlive } from "../session/process_identity.js";
+import { identityAlive, type ProcessIdentity } from "../session/process_identity.js";
 import { t } from "../i18n/i18n.js";
 import { durableJson } from "../session/durable_file.js";
 import { sandboxSpawn } from "./sandbox.js";
@@ -157,21 +157,56 @@ export class ManagedShell {
         this.emit({ type: "unknown", snapshot: { ...this.snapshot }, requiresAttention: true, eventId: `${this.snapshot.runId}:recovery-unknown` });
         this.disconnect();
     }
-    /** 停止:先核实 runner 仍是当初那个进程(pid + 启动时间),再向它发 SIGTERM,由它停掉整个进程组并写终态收据。 */
+    /**
+     * 停止:先核实 runner 仍是当初那个进程(pid + 启动时间),再向它发 SIGTERM,由它停掉整个进程组并写终态收据。
+     * runner 已不在但命令进程还活着(runner 被强杀不影响子进程组):核实子进程身份后直接停它的进程组。
+     * 已在停止中的不再发信号。
+     */
     cancel() {
-        if (this.ended)
+        if (this.ended || this.snapshot.status === "canceling")
             return;
         const state = this.readState("runner-state.json");
-        if (!state || !identityAlive(state.identity)) {
-            if (this.terminal())
-                return;
-            const error = new Error(t("bg.runnerGone", this.snapshot.taskId));
-            this.unknown(error);
-            throw error;
+        if (state && identityAlive(state.identity)) {
+            this.markCanceling();
+            process.kill(state.identity.pid, "SIGTERM");
+            return;
         }
+        if (this.terminal())
+            return;
+        const child = state?.childIdentity;
+        if (child && identityAlive(child)) {
+            this.markCanceling();
+            process.kill(-child.pid, "SIGTERM");
+            this.awaitChildExit(child, Date.now());
+            return;
+        }
+        const error = new Error(t("bg.runnerGone", this.snapshot.taskId));
+        this.unknown(error);
+        throw error;
+    }
+    private markCanceling() {
         this.snapshot.status = "canceling";
         this.store.saveRun(this.snapshot);
-        process.kill(state.identity.pid, "SIGTERM");
+    }
+    /** 没有 runner 写收据:轮询子进程身份,确认退出后上报 canceled;5 秒后补 SIGKILL,10 秒仍在按未知上报。 */
+    private awaitChildExit(child: ProcessIdentity, since: number) {
+        if (this.ended)
+            return;
+        if (!identityAlive(child)) {
+            this.snapshot.status = "canceled";
+            this.snapshot.result = t("bg.canceledWithoutRunner");
+            this.emit({ type: "canceled", snapshot: { ...this.snapshot }, eventId: `${this.snapshot.runId}:terminal` });
+            this.disconnect();
+            return;
+        }
+        const elapsed = Date.now() - since;
+        if (elapsed > 10000) {
+            this.unknown(new Error(t("bg.runnerGone", this.snapshot.taskId)));
+            return;
+        }
+        if (elapsed > 5000)
+            try { process.kill(-child.pid, "SIGKILL"); } catch { /* 已退出 */ }
+        this.retryTimer = setTimeout(() => this.awaitChildExit(child, since), 100);
     }
     disconnect() { this.ended = true; if (this.retryTimer)
         clearTimeout(this.retryTimer); this.socket?.destroy(); this.watcher?.close(); }

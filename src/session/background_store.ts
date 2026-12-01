@@ -65,9 +65,9 @@ export class BackgroundStore {
         this.lockFile = path.join(dir, "owner.lock");
         this.owner = identities.current();
         acquireLock(this.lockFile, { ...identities, current: () => this.owner });
-        // 持锁后清掉上次写到一半被杀留下的临时文件。
+        // 持锁后清掉上次写到一半被杀留下的临时文件(state.json 与 background.json 的)。
         for (const name of readdirSync(dir))
-            if (name.startsWith("background.json.") && name.endsWith(".tmp"))
+            if ((name.startsWith("background.json.") || name.startsWith("state.json.")) && name.endsWith(".tmp"))
                 try { unlinkSync(path.join(dir, name)); } catch { /* 忽略 */ }
         try {
             // 只有 session.db 的旧会话没有这个文件:后台状态按空处理,不迁移。

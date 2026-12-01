@@ -24,9 +24,12 @@ export function processIdentity(pid = process.pid): ProcessIdentity | null {
         process.kill(pid, 0);
     }
     catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ESRCH")
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "ESRCH")
             return null;
-        throw e;
+        // EPERM:进程存在但属于别的用户(如 pid 被复用),启动时间照样读得到,继续核实。
+        if (code !== "EPERM")
+            throw e;
     }
     let start: string;
     if (process.platform === "linux") {

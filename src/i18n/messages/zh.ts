@@ -120,6 +120,7 @@ export const zh: Record<string, string> = {
   "session.resume.startNew": ",本次将开始新会话",
   "bg.unknownStatus": "后台执行状态待核实；请自行核实实际结果(进程、输出或文件),不要持续查询结果。",
   "bg.runnerGone": "后台任务 {0} 的执行进程已不在(或其 pid 已被别的进程复用),未发送停止信号;结果待核实。",
+  "bg.canceledWithoutRunner": "执行进程(runner)已不在;已核实命令进程身份并停止其进程组,没有退出码与终态收据。",
   "sched.recoveryPaused": "[恢复已暂停] 有待处理的后台任务结果;发送消息继续。",
   "recovery.unknownResult": "[恢复：结果未知] 操作可能已执行；必须先核实，禁止自动重试。",
   "slash.helpHeader": "可用命令:",

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { BackgroundStore } from "./background_store.js";
+import { processIdentity } from "./process_identity.js";
 import { BackgroundRuntime } from "../agent/background_runtime.js";
 import { SessionScheduler } from "../agent/session_scheduler.js";
 import { Session } from "./session.js";
@@ -33,6 +34,19 @@ describe("background.json 后台记录", () => {
     it("persists a keepAlive wait and restores it event-driven without model polling", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.prepare({ ids: [run.taskId], mode: "all" }); s.saveBackground(r.checkpoint()); s.close(); const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: restored, session, save: () => next.saveBackground(restored.checkpoint()), user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.settled(); expect(scheduler.status().state).toBe("waiting"); expect(calls).toBe(0); restored.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); await scheduler.finished(); expect(calls).toBe(1); expect(next.pendingEvents()).toHaveLength(0); scheduler.close(); });
     it("persists a handle-free wait and restores it event-driven", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); const first = new Session("system", "test"); const firstScheduler = new SessionScheduler({ runtime: r, session: first, save: () => s.saveBackground(r.checkpoint()), user: async () => { }, run: async () => ({ kind: "completed" }) }); firstScheduler.recover(); firstScheduler.submit("go"); await firstScheduler.settled(); expect(firstScheduler.status().state).toBe("waiting"); const stored = s.background()!; expect(stored.state).toBe("waiting"); expect(stored.wait).toBeUndefined(); expect(JSON.stringify(stored)).not.toMatch(/"mode"|"targets"/); s.close(); const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: restored, session, save: () => next.saveBackground(restored.checkpoint()), user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.settled(); expect(scheduler.status().state).toBe("waiting"); expect(calls).toBe(0); restored.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); await scheduler.finished(); expect(calls).toBe(1); expect(next.pendingEvents()).toHaveLength(0); scheduler.close(); });
     it("preserves paused state even when completion arrives offline", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.setState("paused"); s.saveBackground(r.checkpoint()); r.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: r, session, save: () => { }, user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.finished(); expect(scheduler.status().state).toBe("paused"); expect(calls).toBe(0); expect(s.pendingEvents()).toHaveLength(1); scheduler.close(); });
+    it("残留锁的 pid 已被别的用户的进程复用(pid 1,启动时间不同):接管锁,不因 EPERM 失败", () => {
+        const dir = mkdtempSync(path.join(tmpdir(), "dao-durable-")); roots.push(dir);
+        writeFileSync(path.join(dir, "owner.lock"), JSON.stringify({ ...processIdentity()!, pid: 1, start: "Thu Jan  1 00:00:00 1970" }));
+        const s = new BackgroundStore(dir, "session"); stores.push(s);
+        expect(JSON.parse(readFileSync(path.join(dir, "owner.lock"), "utf8")).pid).toBe(process.pid);
+    });
+    it("打开时清掉崩溃残留的 state.json 与 background.json 临时文件", () => {
+        const dir = mkdtempSync(path.join(tmpdir(), "dao-durable-"));
+        for (const name of ["state.json.abc.tmp", "background.json.def.tmp"]) writeFileSync(path.join(dir, name), "x");
+        open(dir);
+        expect(existsSync(path.join(dir, "state.json.abc.tmp"))).toBe(false);
+        expect(existsSync(path.join(dir, "background.json.def.tmp"))).toBe(false);
+    });
     it("background.json 损坏时拒绝打开且释放会话锁", () => { const s = open(); s.close(); writeFileSync(path.join(s.dir, "background.json"), "{corrupt"); expect(() => open(s.dir)).toThrow(/background\.json/); expect(existsSync(path.join(s.dir, "owner.lock"))).toBe(false); });
     it("只有 session.db 的旧会话:后台状态为空,能正常打开", () => { const dir = mkdtempSync(path.join(tmpdir(), "dao-durable-")); writeFileSync(path.join(dir, "session.db"), "SQLite format 3\0"); const s = open(dir); expect(s.runs()).toEqual([]); expect(s.pendingEvents()).toEqual([]); expect(s.background()).toBeUndefined(); const r = new BackgroundRuntime(); r.bind(s); s.saveBackground(r.checkpoint()); expect(JSON.parse(readFileSync(path.join(dir, "background.json"), "utf8")).state).toBe("idle"); });
     it("重启时等待目标结果未知:不再暂停,直接带着 unknown 事件唤醒模型并清掉旧等待", async () => {

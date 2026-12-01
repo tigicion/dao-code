@@ -152,8 +152,9 @@ export async function runShellRunner(dir: string): Promise<void> {
         persist();
         startupTimer = setTimeout(() => { if (!state.started)
             cancel(); }, 30000);
-        process.once("SIGTERM", cancel);
-        process.once("SIGINT", cancel);
+        // 用 on 而不是 once:重复的停止信号由 cancel 自己忽略,不能落到默认处理把 runner 杀掉、留不下终态收据。
+        process.on("SIGTERM", cancel);
+        process.on("SIGINT", cancel);
         await done;
     }
     finally {

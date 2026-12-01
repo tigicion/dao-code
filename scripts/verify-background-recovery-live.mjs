@@ -136,7 +136,7 @@ else {
             assert.match(output, /RESULT_A/);
         }
         if (scenario === 'agent')
-            assert(runs.some(r => r.status === 'interrupted'));
+            assert(runs.some(r => r.kind === 'agent' && r.status === 'failed'));
         if (scenario === 'unknown')
             assert(runs.some(r => r.status === 'unknown'));
         const summary = { pass: true, scenario, evidence: root, sessionId, starts, rootRequestsAfterResume: requests.length, rootRequestsWhileWaiting: 0, queryCalls: 0, runs: runs.map(r => ({ taskId: r.taskId, runId: r.runId, status: r.status })), pendingEvents: pending.length };

@@ -120,6 +120,7 @@ export const en: Record<string, string> = {
   "session.resume.startNew": "; starting a new session",
   "bg.unknownStatus": "Background run status is unknown; verify the actual outcome yourself (process, output or files) instead of polling for the result.",
   "bg.runnerGone": "The runner for background task {0} is gone (or its pid now belongs to another process); no stop signal was sent. Outcome needs verification.",
+  "bg.canceledWithoutRunner": "The runner was gone; the command process identity was verified and its process group stopped. No exit code or terminal receipt is available.",
   "sched.recoveryPaused": "[Recovery paused] Background task results are pending; send a message to continue.",
   "recovery.unknownResult": "[Recovered: outcome unknown] The operation may have run; verify it first and do not retry automatically.",
   "slash.helpHeader": "Commands:",

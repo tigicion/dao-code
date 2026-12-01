@@ -79,7 +79,7 @@ interface AgentDef {
 - TaskStop/KillShell 发出取消请求;真实执行先进入 canceling,执行器退出后才确认 canceled。无法取消的 adopt Promise 不伪报停止。
 - TaskUpdate 只允许手动待办改变终态;真实执行由生命周期结算。
 - 会话通过 `dao -c [id]`、TTY/REPL `/resume <id>` 恢复原 sessionId。消息只存 `state.json`;后台运行快照、未送达事件、已送达事件 id、等待和子代理消息存 `background.json`,两者都是临时文件 + fsync + rename 原子写。先写 state.json 再写后台检查点:中间崩溃最多重复送达一次后台结果,不会丢。会话目录的 `owner.lock` 记录持有进程的身份(pid + 启动时间),持有者还活着时拒绝第二个进程恢复同一会话。
-- 显式后台 Bash 由独立 runner 执行。DAO 被 SIGKILL 后命令继续，重启可认证接回；离线完成依靠持久终态收据导入，不重跑命令。停止时先核实 runner 仍是当初那个进程(pid + 启动时间,防 pid 复用),再向它发 SIGTERM,由它停掉整个进程组并写终态收据;身份对不上就不发信号,结果按未知上报。普通退出/SIGTERM 请求取消；`/quit --keep-background` 保留 runner。Ctrl+B 接管的旧式进程标记 `legacy-adopted`，不承诺跨进程恢复。
+- 显式后台 Bash 由独立 runner 执行。DAO 被 SIGKILL 后命令继续，重启可认证接回；离线完成依靠持久终态收据导入，不重跑命令。停止时先核实 runner 仍是当初那个进程(pid + 启动时间,防 pid 复用),再向它发 SIGTERM,由它停掉整个进程组并写终态收据;runner 已不在但命令进程还活着时,核实命令进程身份后直接停它的进程组;都对不上就不发信号,结果按未知上报。普通退出/SIGTERM 请求取消；`/quit --keep-background` 保留 runner。Ctrl+B 接管的旧式进程标记 `legacy-adopted`，不承诺跨进程恢复。
 - 有效 waiting 自动恢复；上次是 paused/running 或有待处理后台结果时先暂停一次,用户发消息即继续。结果未知(unknown)或已中断(interrupted)的运行不挡自动唤醒,作为需要处理的事件交给模型。连接断开只做有限次数本地 I/O 重连，耗尽后按结果未知上报。
 - 子代理仍在 DAO 进程内执行,不支持续跑:重启时仍在跑的子代理以 failed 结算并送达模型,由模型决定是否重新派发。旧运行的工具不自动重放。
 - 崩溃时已发出但没有结果的工具调用,续写时补一条"结果未知,先核实"的工具结果:模型必须先只读核实实际效果,禁止自动重试。
@@ -109,7 +109,7 @@ node --import tsx scripts/verify-background-recovery-live.mjs running
 # 其他真实 GLM 场景：offline、all、paused、agent、unknown
 ```
 
-真实模型验收脚本使用当前 GLM-5.3-joybuilder 配置，创建隔离临时工作区；记录请求计数、稳定 runId、启动次数和恢复状态，不记录 API 密钥。`running/offline/all` 应正常处理结果，`paused/agent/unknown` 恢复后保持暂停且主模型请求为零。
+真实模型验收脚本使用当前 GLM-5.3-joybuilder 配置，创建隔离临时工作区；记录请求计数、稳定 runId、启动次数和恢复状态，不记录 API 密钥。`running/offline/all` 应正常处理结果。`paused/agent/unknown` 重启时因上次暂停或有待处理的后台结果先暂停一次、主模型请求为零,用户发消息即继续;`agent` 场景里中断的子代理以 failed 结算(不再是 interrupted),`unknown` 结果作为需要处理的事件交给模型,不再挡住之后的自动唤醒。
 
 交互模式按 `Ctrl+T` 查看已登记子代理的本地实时记录,`↑/↓` 选任务、`PgUp/PgDn` 翻历史、`Esc` 关闭且不中断任务;面板不消费通知或 TaskOutput 游标。
 

@@ -172,6 +172,31 @@ describe("managed shell durable boundaries (real processes)", () => {
         expect(next.runs()[0]?.status).toBe("canceled");
         runtime.dispose();
     }, 20000);
+    it("连续两次停止:第二次不再发信号,runner 仍能写下终态收据", async () => {
+        const store = open(), done = nextEvent();
+        const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit);
+        shells.push(shell);
+        shell.cancel(); shell.cancel();
+        expect((await done.promise).type).toBe("canceled");
+        expect(JSON.parse(readFileSync(path.join(shell.dir, "terminal.json"), "utf8")).snapshot.status).toBe("canceled");
+    }, 15000);
+    it("runner 已不在但服务子进程还活着:核实子进程身份后停掉它的进程组", async () => {
+        const store = open(), runtime = new BackgroundRuntime(); runtime.bind(store);
+        const service = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+        try {
+            const runDir = path.join(store.dir, "runs", "r2");
+            mkdirSync(runDir, { recursive: true });
+            const snapshot = { taskId: "proc-r2", runId: "r2", kind: "shell" as const, background: true, description: "svc", status: "running" as const, runnerDir: runDir, recovery: "runner" as const, service: true };
+            const dead = { ...processIdentity()!, start: "Thu Jan  1 00:00:00 1970" };
+            writeFileSync(path.join(runDir, "runner-state.json"), JSON.stringify({ snapshot, identity: dead, childIdentity: processIdentity(service.pid!), started: true }));
+            runtime.publish({ type: "started", snapshot });
+            const shell = new ManagedShell(store, { ...snapshot }, e => runtime.publish(e));
+            const settled = new Promise<void>(resolve => runtime.subscribe(() => { if (runtime.snapshot("proc-r2")?.status === "canceled") resolve(); }));
+            shell.cancel();
+            await settled;
+            expect(processIdentity(service.pid!)).toBeNull();
+        } finally { try { service.kill("SIGKILL"); } catch { /* 已退出 */ } runtime.dispose(); }
+    }, 15000);
     it("runner 的 pid 已被别的进程复用时不误杀:不发信号,结果按未知上报", async () => {
         const store = open(), runtime = new BackgroundRuntime(); runtime.bind(store);
         const stranger = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
