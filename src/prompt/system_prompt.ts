@@ -121,7 +121,6 @@ const BODY = `# 你是谁
 
 - 你的工作目录(workspace 根):{cwd}
 - 平台:{platform}
-- 日期:{date}
 - Git 仓库:{git}
 
 文件工具的路径相对这个根、或用根下的绝对路径;根以外的路径会被沙箱拒绝。不确定布局时先 Glob 或 ls 看一眼,别凭空猜路径。
@@ -266,7 +265,6 @@ Concise, to the point. You're talking to an engineer in a terminal, not writing 
 
 - Your working directory (workspace root): {cwd}
 - Platform: {platform}
-- Date: {date}
 - Git repository: {git}
 
 File tool paths are relative to this root or absolute under it; paths outside the root are rejected by the sandbox. If unsure of the layout, Glob or ls first; don't guess paths.
@@ -384,7 +382,6 @@ export interface SystemPromptOptions {
   memoryIndexTruncated?: boolean; // 索引超过注入上限被截断时追加提示行
   cwd?: string; // 工作区根(沙箱根);省略则注入 (未知)
   platform?: string; // 运行平台,如 darwin/linux
-  date?: string; // 会话启动时的本地日期 YYYY-MM-DD;启动时定一次,整会话固定
   git?: GitHead; // 启动时同步读一次 .git/HEAD 的结果;省略则注入 (未知)
   lang?: Lang; // 语言;默认 zh
   // 当前是否真正交互式会话(有人在场、能回答 AskUserQuestion)。默认 true——省略时按交互态处理,
@@ -393,9 +390,9 @@ export interface SystemPromptOptions {
 }
 
 // ⚠️ 缓存纪律(prefix cache 的 #1 静默杀手):系统 prompt 进固定前缀,必须字节稳定。
-// 绝不要往这里插入逐请求易变的 token——当前时间、session-id、随机问候、每轮变化的状态。
-// 需要精确当前时间的让模型用工具拿(见正文「行动纪律」)。易变内容只能作为尾部消息追加,不进前缀。
-// 占位符里:{memory_section} 放在 BODY 末尾(最易变的放最后,变了只失效尾部);{model_id}/{cwd}/{platform}/{date}/{git}/{tools}
+// 绝不要往这里插入易变 token——当前时间/日期、session-id、随机问候、每轮变化的状态。
+// 需要当前时间的让模型用工具拿(见正文「行动纪律」)。易变内容只能作为尾部消息追加,不进前缀。
+// 占位符里:{memory_section} 放在 BODY 末尾(最易变的放最后,变了只失效尾部);{model_id}/{cwd}/{platform}/{git}/{tools}
 // 启动时定一次、整会话固定。改这里前先想清楚会不会让前缀逐请求变化。
 // 长任务自主模式指令。作为尾部 system 消息按需追加(不进固定前缀,不破坏 prefix cache)。
 export const LONG_TASK_DIRECTIVE = `[长任务自主模式已开启]
@@ -521,7 +518,6 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
     .replaceAll("{tools}", opts.toolSummaries)
     .replaceAll("{cwd}", opts.cwd && opts.cwd.trim() ? opts.cwd : unknown)
     .replaceAll("{platform}", opts.platform && opts.platform.trim() ? opts.platform : unknown)
-    .replaceAll("{date}", opts.date && opts.date.trim() ? opts.date : unknown)
     .replaceAll("{git}", formatGit(opts.git, isEn, unknown))
     .replaceAll("{session_guidance}", buildSessionGuidanceSection(interactive))
     .replaceAll("{session_guidance_en}", buildSessionGuidanceSectionEn(interactive))

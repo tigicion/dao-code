@@ -694,9 +694,6 @@ async function main() {
   // 真正的交互式会话:有 TTY 且不是一次性 --goal 调用——决定 ctx.askChoice 是否注入(下方)、
   // 也决定系统提示词要不要加"会话特定指引"(AskUserQuestion 在 headless 下没人回答)。
   const interactiveSession = process.stdin.isTTY === true && !argvPrompt;
-  // 环境段只放启动时同步读一次、整会话不变的事实(日期、git 仓库/分支),保证系统提示前缀字节稳定。
-  const now = new Date();
-  const startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   // 项目指令原文(DAO.md/AGENTS.md/CLAUDE.md + 用户级):主系统提示词与子代理共用;--no-project-instructions / --eval 跳过。
   const projectInstructionsText = noProjectInstructions ? "" : loadProjectInstructions(workspaceRoot);
   const systemPrompt =
@@ -708,8 +705,7 @@ async function main() {
       memoryIndexTruncated: memoryIndex.truncated,
       cwd: workspaceRoot,
       platform: process.platform,
-      date: startDate,
-      git: readGitHead(workspaceRoot),
+      git: readGitHead(workspaceRoot), // 启动时同步读一次,整会话固定(前缀字节稳定)
       // --no-project-instructions / --eval 跳过(评测场景不注入用户/项目自定义指令,保持纯净)。
       projectInstructions: projectInstructionsText,
       lang,
