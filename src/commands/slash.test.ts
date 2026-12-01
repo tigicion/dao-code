@@ -62,6 +62,16 @@ describe("createSlashCommands", () => {
     expect(out).not.toContain("worktree");
   });
 
+  it("/theme /loop 由交互界面执行:仍列在 /help 与补全里,命令表本身不产出输出", async () => {
+    const { slash } = setup();
+    const names = slash.list().map((c) => c.name);
+    expect(names).toEqual(expect.arrayContaining(["theme", "loop"]));
+    const out = (await slash.dispatch("/help")).output ?? "";
+    expect(out).toContain("/theme ");
+    expect(out).toContain("/loop ");
+    expect(await slash.dispatch("/theme")).toEqual({ handled: true });
+  });
+
   it("/clear 清空对话并重置调度器、任务摘录与存档", async () => {
     const { slash, session, state, scheduler, persist } = setup();
     session.addUser("a");

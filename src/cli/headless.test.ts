@@ -69,6 +69,17 @@ describe("headless", () => {
     expect(readdirSync(rt.sessionsDir)).toEqual(["legacy"]); // 没有另起新会话
   });
 
+  it("stdin 是终端(只重定向了 stdout)时先往 stderr 提示在等输入,而不是静默挂起", async () => {
+    const tty = Object.assign(Readable.from(["你好\n"]), { isTTY: true });
+    const hints: string[] = [];
+    expect(await readStdinPrompt(tty, (s) => hints.push(s))).toBe("你好");
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toMatch(/Ctrl-D/);
+    const piped: string[] = [];
+    await readStdinPrompt(Readable.from(["x"]), (s) => piped.push(s));
+    expect(piped).toEqual([]);
+  });
+
   it("空 stdin 得到空提示", async () => {
     expect(await readStdinPrompt(Readable.from([" \n"]))).toBe("");
   });

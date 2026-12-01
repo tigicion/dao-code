@@ -20,6 +20,7 @@ import { createLineReader } from "./cli/line_reader.js";
 import { buildRuntime } from "./cli/runtime.js";
 import { readStdinPrompt, runHeadless } from "./cli/headless.js";
 import { runInteractive } from "./cli/interactive.js";
+import { handleInterrupt } from "./cli/interrupt.js";
 import { processManager } from "./tools/process_manager.js";
 import { readGitHead } from "./git_head.js";
 import { detectCapabilities } from "./tui/capabilities.js";
@@ -43,8 +44,9 @@ async function main() {
   };
   const cleanupForce = () => { if (!cleaned) { cleaned = true; } try { processManager.reset(); } catch {} };
   process.on("exit", cleanup);
-  process.on("SIGINT", () => { cleanupForce(); process.exit(130); });
-  process.on("SIGTERM", () => { cleanupForce(); process.exit(143); });
+  // 先跑登记的中断钩子(后台状态落成 paused),再杀后台进程、退出。
+  process.on("SIGINT", () => handleInterrupt(130, (code) => { cleanupForce(); process.exit(code); }));
+  process.on("SIGTERM", () => handleInterrupt(143, (code) => { cleanupForce(); process.exit(code); }));
 
   const rawArgs = process.argv.slice(2);
   if (await runSubcommand(rawArgs)) return;
@@ -56,18 +58,18 @@ async function main() {
     process.stderr.write(`未知参数:${e.flag}(运行 dao --help 查看可用参数)\n`);
     process.exit(2);
   }
+  // 语言先于 stdin 提示与迁移提示解析:readUserLang 读 ~/.dao/settings.json(缺失→undefined,容错)。
+  setLang(resolveLang(process.env, await readUserLang()));
   // 非终端且没给提示词(管道/重定向):读完 stdin 作为一次性提示词走 headless;空输入给用法提示。
   if (!opts.prompt && !(process.stdin.isTTY && process.stdout.isTTY)) {
     opts.prompt = await readStdinPrompt(process.stdin);
     if (!opts.prompt) {
-      process.stderr.write(helpText(resolveLang(process.env, await readUserLang()), VERSION));
+      process.stderr.write(helpText(getLang(), VERSION));
       process.exit(1);
     }
   }
   isHeadlessOneShot = !!opts.prompt; // 回填给上面注册好的 exit cleanup 用
   const workspaceRoot = process.cwd();
-  // 语言先于迁移提示解析:readUserLang 读 ~/.dao/settings.json(缺失→undefined,容错)。
-  setLang(resolveLang(process.env, await readUserLang()));
   // codeds → DAO CODE 改名:一次性把旧 .codeds/ 数据(项目级+用户级)整体迁到 .dao/。
   // 必须在任何 .dao 路径被读写之前做;失败不阻塞启动(等价于全新环境)。
   for (const base of [workspaceRoot, os.homedir()]) {

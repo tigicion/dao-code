@@ -76,6 +76,7 @@ import { todoStore, formatTodos } from "../tools/todo_store.js";
 import type { ToolContext, ChoiceMeta } from "../tools/types.js";
 import { createAccountOps, type AccountOps, type AccountStorage } from "./accounts.js";
 import { createExtractor, createSummarizer } from "./side_models.js";
+import { pauseOnInterrupt } from "./interrupt.js";
 import type { LineReader } from "./line_reader.js";
 
 /** 命令、回合与 UI 共享的可变状态;只此一份,斜杠命令直接读写。 */
@@ -446,8 +447,8 @@ export async function buildRuntime(opts: CliOptions, cred: ResolvedCredential, b
     const prev = loadState(path.dirname(store.dir), store.id);
     store.saveState({ cwd: workspaceRoot, model: session.model, title: prev?.title, taskTitle: prev?.taskTitle, messages: session.messages, usage: { ...session.usage } });
   };
-  const preserveStop = () => { try { backgroundRuntime.setState("paused", true); } catch {} };
-  process.once("SIGTERM", preserveStop); process.once("SIGINT", preserveStop);
+  // 用户中断(SIGINT/SIGTERM)= 停下:退出前同步落 paused,dao -c 不自动续跑被停掉的轮次。
+  const offInterrupt = pauseOnInterrupt(backgroundRuntime);
 
   // 子代理引擎装配:runAgent 统一入口。
   ctx.runAgent = (params) => runAgent({
@@ -581,7 +582,7 @@ export async function buildRuntime(opts: CliOptions, cred: ResolvedCredential, b
       // 一次性运行已等完所有有限任务,此时还在跑的只有常驻服务:断开不杀,之后可用 dao -c <会话> 按原 id 停止。
       if (state.keepBackgroundOnExit || keepProcesses) processManager.detach(); else processManager.reset();
       state.store?.close?.();
-      process.removeListener("SIGTERM", preserveStop); process.removeListener("SIGINT", preserveStop);
+      offInterrupt();
     },
   };
 }

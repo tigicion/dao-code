@@ -1,4 +1,4 @@
-// 设置类斜杠命令:技能开关/思考强度/上下文窗口/账户/模型/权限模式/长任务;另含仅交互界面可用的 /theme /loop /lang。
+// 设置类斜杠命令:技能开关/思考强度/上下文窗口/账户/模型/权限模式/长任务;另含由交互界面执行的 /theme /loop(此处只登记)与 /lang。
 import { DEFAULTS, type Provider } from "../config/profiles.js";
 import { LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "../prompt/system_prompt.js";
 import { switchLang, getLang, t, type Lang } from "../i18n/i18n.js";
@@ -167,8 +167,8 @@ export function settingsCommands(deps: SlashDeps): SlashCommand[] {
         return { handled: true, output: next === "zh" ? "已切换语言:中文(已保存,重启后仍生效)" : "Language switched: English (saved, persists after restart)" };
       },
     },
-    // 交互界面自行处理(App 拦截);文本路径只提示。
-    { name: "theme", help: "cmd.theme", run: async () => ({ handled: true, output: t("slash.tuiOnly", "theme") }) },
-    { name: "loop", help: "cmd.loop", run: async () => ({ handled: true, output: t("slash.tuiOnly", "loop") }) },
+    // 交互界面(App)直接拦截执行;这里只登记,让 /help 与补全列出它们。
+    { name: "theme", help: "cmd.theme" },
+    { name: "loop", help: "cmd.loop" },
   ];
 }

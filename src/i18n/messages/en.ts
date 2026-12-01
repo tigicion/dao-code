@@ -35,6 +35,7 @@ export const en: Record<string, string> = {
   "trust.trusted": "✓ Folder trusted; loading its project config.",
   "trust.untrusted": "Continuing (untrusted): project-level settings/hooks not loaded. Run `dao trust` later to trust.",
   "trust.nonTty": "⚠ This folder's project config is untrusted (.dao/settings.json and hooks.json not loaded). Run `dao trust` once you've confirmed it's safe, then restart to load.",
+  "headless.stdinTty": "Reading the prompt from the terminal (press Ctrl-D when done; or run dao \"<prompt>\")…",
   "wizard.paste": "Paste your key: ",
   "wizard.abandoned": "No key entered; aborted.",
   "wizard.validating": "Validating key…",
@@ -125,7 +126,6 @@ export const en: Record<string, string> = {
   "recovery.unknownResult": "[Recovered: outcome unknown] The operation may have run; verify it first and do not retry automatically.",
   "slash.helpHeader": "Commands:",
   "slash.unknown": "Unknown command: /{0} (/help for available commands)",
-  "slash.tuiOnly": "/{0} is only available in the interactive UI",
   // Tool action verbs (live progress row)
   "ui.verb.readFile": "Read",
   "ui.verb.grepFiles": "Search",

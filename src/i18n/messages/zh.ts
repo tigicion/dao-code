@@ -35,6 +35,7 @@ export const zh: Record<string, string> = {
   "trust.trusted": "✓ 已信任此文件夹,加载其项目配置。",
   "trust.untrusted": "已继续(未信任):项目级 settings/hooks 不加载。之后可运行 `dao trust` 信任。",
   "trust.nonTty": "⚠ 未信任此目录的项目配置(.dao/settings.json 与 hooks.json 未加载)。确认安全后运行 `dao trust` 再启动以加载。",
+  "headless.stdinTty": "等待从终端输入提示词(输入完按 Ctrl-D 结束;或直接 dao \"<提示词>\")…",
   "wizard.paste": "请粘贴你的 key: ",
   "wizard.abandoned": "未输入 key,已放弃。",
   "wizard.validating": "正在校验 key…",
@@ -125,7 +126,6 @@ export const zh: Record<string, string> = {
   "recovery.unknownResult": "[恢复：结果未知] 操作可能已执行；必须先核实，禁止自动重试。",
   "slash.helpHeader": "可用命令:",
   "slash.unknown": "未知命令:/{0}(/help 看可用命令)",
-  "slash.tuiOnly": "/{0} 仅在交互界面可用",
   // 工具动作词(live 进度行)
   "ui.verb.readFile": "读取",
   "ui.verb.grepFiles": "搜索",

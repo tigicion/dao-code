@@ -46,7 +46,8 @@ export interface SlashCommand {
   pauses?: boolean | "withArgs";
   /** 不进 /help 与补全菜单(兼容入口)。 */
   hidden?: boolean;
-  run(args: string, line: string): Promise<CommandResult>;
+  /** 缺省:由交互界面(App)拦截执行,命令表只负责 /help 与补全。 */
+  run?(args: string, line: string): Promise<CommandResult>;
 }
 
 export interface SlashCommands {
@@ -164,7 +165,7 @@ export function createSlashCommands(deps: SlashDeps): SlashCommands {
       if (!looksLikeCommand(name)) return { handled: false };
       const args = parts.slice(1).join(" ");
       const cmd = findCommand(table, name);
-      if (cmd) return cmd.run(args, line);
+      if (cmd) return cmd.run ? cmd.run(args, line) : { handled: true };
       // 自定义命令:/name [args] → 展开成 prompt 跑一个回合。
       const custom = deps.customCommands.get(name);
       if (custom) return { handled: true, prompt: expandCommand(custom.body, args) };
