@@ -16,7 +16,7 @@ import type { ChoiceMeta } from "../../tools/types.js";
 type AskChoiceFn = (q: string, options: string[], multi?: boolean, meta?: ChoiceMeta) => Promise<string>;
 import type { ContentPart } from "../../client/types.js";
 import type { ApprovalDecision, ApprovalPrompt } from "../../approval/types.js";
-import { setLang } from "../../i18n/i18n.js";
+import { setLang, t } from "../../i18n/i18n.js";
 
 // UI language switching must not write the developer's real ~/.dao/settings.json.
 vi.mock("../../i18n/i18n.js", async (original) => ({
@@ -928,11 +928,11 @@ describe("App", () => {
         submit: async (_t, { events }) => {
           events.toolResult(
             { id: "c1", type: "function" as const, function: { name: "Bash", arguments: JSON.stringify({ command: "echo hi" }) } },
-            { role: "tool", tool_call_id: "c1", content: "hi\n[exit 0]" },
+            { role: "tool", tool_call_id: "c1", content: "hi\n[exit 0,运行 0s]" }, // exec_shell 的真实结尾行格式
           );
           events.toolResult(
             { id: "c2", type: "function" as const, function: { name: "Bash", arguments: JSON.stringify({ command: "false" }) } },
-            { role: "tool", tool_call_id: "c2", content: "[exit 1]" },
+            { role: "tool", tool_call_id: "c2", content: "[exit 1,运行 0s]" },
           );
           events.assistantDone({ role: "assistant", content: "ok" });
         },
@@ -944,8 +944,51 @@ describe("App", () => {
     await delay();
     const f = lastFrame()!;
     expect(f).toContain("hi");
-    expect(f).not.toContain("[exit 0]");
-    expect(f).toContain("[exit 1]");
+    expect(f).not.toContain("[exit 0");
+    expect(f).toContain("[exit 1,运行 0s]");
+  });
+
+  it("Bash 多行命令:标签显示首行 + 余下行数,截断带 …;成功且耗时 ≥1s 只显示耗时", async () => {
+    const long = "rm -rf /Users/x/.dao/skills/joyspace-doc-io/scripts/PRD/2026-12-01_17-10-33_一个非常非常长的文档名称用来测试截断效果的文档.md";
+    const { lastFrame, stdin } = render(
+      <App {...makeDeps({
+        submit: async (_t, { events }) => {
+          events.toolResult(
+            { id: "c1", type: "function" as const, function: { name: "Bash", arguments: JSON.stringify({ command: `${long}\nls scripts/PRD` }) } },
+            { role: "tool", tool_call_id: "c1", content: "a.md\nb.md\n[exit 0,运行 12s]" },
+          );
+          events.assistantDone({ role: "assistant", content: "ok" });
+        },
+      })} />,
+    );
+    for (const ch of "go") stdin.write(ch);
+    await delay();
+    stdin.write("\r");
+    await delay();
+    const f = lastFrame()!.replace(/\s*\n\s*/g, ""); // 终端窄时标签会折行,拼回去再断言
+    expect(f).toContain("…");
+    expect(f).toContain(t("ui.tool.cmdMoreLines", 1).trim());
+    expect(f).toContain(t("ui.detail.elapsed", 12));
+    expect(f).not.toContain("[exit 0");
+  });
+
+  it("思考块默认只显示末 3 行,其余提示 ctrl+o 展开", async () => {
+    const { lastFrame, stdin } = render(
+      <App {...makeDeps({
+        submit: async (_t, { events }) => {
+          events.reasoning(["R1", "R2", "R3", "R4", "R5"].join("\n"));
+          events.assistantDone({ role: "assistant", content: "好了" });
+        },
+      })} />,
+    );
+    for (const ch of "go") stdin.write(ch);
+    await delay();
+    stdin.write("\r");
+    await delay();
+    const f = lastFrame()!;
+    expect(f).toContain(t("ui.reasoning.more", 5));
+    expect(f).not.toContain("R2");
+    for (const r of ["R3", "R4", "R5"]) expect(f).toContain(r);
   });
 
   it("TodoWrite 渲染成复选框清单", async () => {

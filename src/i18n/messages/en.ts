@@ -157,6 +157,8 @@ export const en: Record<string, string> = {
   "ui.detail.found": "{0} found",
   "ui.detail.results": "{0} results",
   "ui.detail.chars": "{0} chars",
+  "ui.detail.elapsed": "took {0}s",
+  "ui.tool.cmdMoreLines": " (+{0} lines)",
   // Streaming status row
   "ui.live.generating": "Generating",
   "ui.live.toolCount": "{0} tool calls",

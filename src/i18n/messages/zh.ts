@@ -157,6 +157,8 @@ export const zh: Record<string, string> = {
   "ui.detail.found": "{0} 个",
   "ui.detail.results": "{0} 条",
   "ui.detail.chars": "{0} 字",
+  "ui.detail.elapsed": "运行 {0}s",
+  "ui.tool.cmdMoreLines": " (+{0} 行)",
   // 流式状态行
   "ui.live.generating": "生成回答",
   "ui.live.toolCount": "{0} 次工具",

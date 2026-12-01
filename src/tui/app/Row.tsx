@@ -3,11 +3,14 @@ import { Box, Text } from "ink";
 import { highlight } from "cli-highlight";
 import { renderMarkdown } from "../markdown.js";
 import { t } from "../../i18n/i18n.js";
+import { truncateWidth } from "../width.js";
 import { clampLines } from "./format.js";
 import type { Paint, TranscriptItem } from "./types.js";
 
-const TOOL_OUT_CAP = 8; // 工具结果 ⎿ 子块默认最多显示几行(ctrl+o / --verbose 全显)
-const REASONING_CAP = 6; // 思考块默认最多显示几行(ctrl+o / --verbose 全显)
+const TOOL_OUT_CAP = 3; // 工具结果 ⎿ 子块默认最多显示几行(ctrl+o / --verbose 全显)
+const REASONING_CAP = 3; // 思考块默认最多显示几行(ctrl+o / --verbose 全显)
+// 折叠态每行截到一屏宽(不软换行),保证"3 行"在屏幕上就是 3 行;6 = 缩进 + ⎿ + 余量。
+const oneRow = (line: string, expanded?: boolean) => (expanded ? line : truncateWidth(line, Math.max(20, (process.stdout.columns ?? 80) - 6)));
 
 // ctrl+o 开启时,取最近一条"可展开项"的完整内容(已打印的无法原地改,故追加显示)。
 export function lastExpandableFull(items: ({ id: number; kind: "welcome" } | TranscriptItem)[]): string | null {
@@ -51,13 +54,13 @@ export function Row({ item, c, expanded }: { item: TranscriptItem; c: Paint; exp
     );
   }
   if (item.kind === "reasoning") {
-    // 思考块(暗色,复刻 CC):默认截断到末 REASONING_CAP 行,ctrl+o/--verbose 全量。
-    const lines = item.text.split("\n").filter((l) => l.trim());
-    const cut = expanded ? 0 : Math.max(0, lines.length - REASONING_CAP);
-    const shown = expanded ? lines : lines.slice(-REASONING_CAP);
+    // 思考块(暗色,复刻 CC):默认只留末 REASONING_CAP 行、每行一屏宽,ctrl+o/--verbose 全量。
+    const lines = item.text.split("\n").map((l) => l.trim()).filter(Boolean);
+    const shown = expanded ? lines : lines.slice(-REASONING_CAP).map((l) => oneRow(l));
+    const folded = !expanded && (lines.length > REASONING_CAP || shown.some((l, i) => l !== lines[lines.length - shown.length + i]));
     return (
       <Box flexDirection="column" marginTop={1}>
-        <Text color={c("dim")}>{t("ui.reasoning.label")}{cut > 0 ? t("ui.reasoning.more", lines.length) : ""}</Text>
+        <Text color={c("dim")}>{t("ui.reasoning.label")}{folded ? t("ui.reasoning.more", lines.length) : ""}</Text>
         {shown.map((l, i) => <Text key={i} color={c("dim")}>  {l}</Text>)}
       </Box>
     );
@@ -95,7 +98,7 @@ export function Row({ item, c, expanded }: { item: TranscriptItem; c: Paint; exp
         </Box>
         {expanded && item.rawArgs ? <Text color={c("dim")}>  ⎿ {t("ui.row.args")} {item.rawArgs}</Text> : null}
         {showOut ? shown.map((l, i) => (
-          <Text key={i} color={c("dim")}>  {i === 0 ? "⎿ " : "  "}{l}</Text>
+          <Text key={i} color={c("dim")}>  {i === 0 ? "⎿ " : "  "}{oneRow(l, expanded)}</Text>
         )) : null}
         {showOut && hidden > 0 ? <Text color={c("dim")}>  {t("ui.row.moreLines", hidden)}</Text> : null}
       </Box>
