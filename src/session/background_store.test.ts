@@ -1,17 +1,17 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DurableStore } from "./durable_store.js";
+import { BackgroundStore } from "./background_store.js";
 import { BackgroundRuntime } from "../agent/background_runtime.js";
 import { SessionScheduler } from "../agent/session_scheduler.js";
 import { Session } from "./session.js";
 const roots: string[] = [];
-const stores: DurableStore[] = [];
+const stores: BackgroundStore[] = [];
 const identity = { host: "test", boot: "boot", pid: 123, start: "start" };
 const identities = { current: () => identity, alive: () => false };
 function open(dir = mkdtempSync(path.join(tmpdir(), "dao-durable-"))) { if (!roots.includes(dir))
-    roots.push(dir); const s = new DurableStore(dir, "session", dir, identities); stores.push(s); return s; }
+    roots.push(dir); const s = new BackgroundStore(dir, "session", identities); stores.push(s); return s; }
 const run = { taskId: "shell-1", runId: "run-1", kind: "shell" as const, background: true, description: "test", status: "running" as const };
 afterEach(() => { for (const s of stores.splice(0))
     try {
@@ -19,14 +19,22 @@ afterEach(() => { for (const s of stores.splice(0))
     }
     catch { } for (const d of roots.splice(0))
     rmSync(d, { recursive: true, force: true }); });
-describe("durable recovery transactions", () => {
-    it("rejects live owner and fences stale owners", () => { const s = open(); expect(() => new DurableStore(s.dir, "session", s.dir, { ...identities, alive: () => true })).toThrow(/不能并发/); const next = open(s.dir); const r = new BackgroundRuntime(); expect(() => s.saveBackground(r.checkpoint())).toThrow(/所有权/); next.saveBackground(r.checkpoint()); expect(next.background()).toBeDefined(); });
-    it("rolls back event delivery and background checkpoint together", () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); const event = r.events()[0]!; r.stageConsumed([event.eventId]); expect(() => s.atomic(() => { s.saveBackground(r.checkpoint()); throw Error("disk fault"); })).toThrow(); expect(s.background()).toBeUndefined(); expect(s.pendingEvents()).toHaveLength(1); s.saveBackground(r.checkpoint()); expect(s.pendingEvents()).toHaveLength(0); expect(s.background()).toBeDefined(); });
+describe("background.json 后台记录", () => {
+    it("会话锁:持有者进程还活着时拒绝第二个进程,持有者已不在时可接管", () => {
+        const s = open();
+        expect(existsSync(path.join(s.dir, "owner.lock"))).toBe(true);
+        expect(() => new BackgroundStore(s.dir, "session", { ...identities, alive: () => true })).toThrow(/不能并发/);
+        const next = open(s.dir); // 默认 alive:()=>false,视为旧持有者已退出
+        next.saveBackground(new BackgroundRuntime().checkpoint()); expect(next.background()).toBeDefined();
+        next.close(); expect(existsSync(path.join(s.dir, "owner.lock"))).toBe(false);
+    });
+    it("送达标记与检查点一起落盘;重开后已送达的事件不再待处理", () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); const event = r.events()[0]!; r.stageConsumed([event.eventId]); expect(s.pendingEvents()).toHaveLength(1); s.saveBackground(r.checkpoint()); expect(s.pendingEvents()).toHaveLength(0); expect(s.delivered(event.eventId)).toBe(true); s.close(); const next = open(s.dir); expect(next.pendingEvents()).toHaveLength(0); expect(next.delivered(event.eventId)).toBe(true); expect(next.runs()[0]?.status).toBe("completed"); });
     it("deduplicates terminal receipt across reopen", () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); const e = r.events()[0]!; s.event(e); expect(s.pendingEvents()).toHaveLength(1); s.close(); const next = open(s.dir); expect(next.event(e).seq).toBe(e.seq); expect(next.pendingEvents()).toHaveLength(1); });
     it("persists a keepAlive wait and restores it event-driven without model polling", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.prepare({ ids: [run.taskId], mode: "all" }); s.saveBackground(r.checkpoint()); s.close(); const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: restored, session, save: () => next.saveBackground(restored.checkpoint()), user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.settled(); expect(scheduler.status().state).toBe("waiting"); expect(calls).toBe(0); restored.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); await scheduler.finished(); expect(calls).toBe(1); expect(next.pendingEvents()).toHaveLength(0); scheduler.close(); });
     it("persists a handle-free wait and restores it event-driven", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); const first = new Session("system", "test"); const firstScheduler = new SessionScheduler({ runtime: r, session: first, save: () => s.saveBackground(r.checkpoint()), user: async () => { }, run: async () => ({ kind: "completed" }) }); firstScheduler.recover(); firstScheduler.submit("go"); await firstScheduler.settled(); expect(firstScheduler.status().state).toBe("waiting"); const stored = s.background()!; expect(stored.state).toBe("waiting"); expect(stored.wait).toBeUndefined(); expect(JSON.stringify(stored)).not.toMatch(/"mode"|"targets"/); s.close(); const next = open(s.dir); const restored = new BackgroundRuntime(); restored.bind(next); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: restored, session, save: () => next.saveBackground(restored.checkpoint()), user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.settled(); expect(scheduler.status().state).toBe("waiting"); expect(calls).toBe(0); restored.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); await scheduler.finished(); expect(calls).toBe(1); expect(next.pendingEvents()).toHaveLength(0); scheduler.close(); });
     it("preserves paused state even when completion arrives offline", async () => { const s = open(); const r = new BackgroundRuntime(); r.bind(s); r.publish({ type: "started", snapshot: run }); r.setState("paused"); s.saveBackground(r.checkpoint()); r.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); const session = new Session("system", "test"); let calls = 0; const scheduler = new SessionScheduler({ runtime: r, session, save: () => { }, user: async () => { }, run: async () => { calls++; return { kind: "completed" }; } }); scheduler.recover(); await scheduler.finished(); expect(scheduler.status().state).toBe("paused"); expect(calls).toBe(0); expect(s.pendingEvents()).toHaveLength(1); scheduler.close(); });
-    it("fails closed for corrupt or future database versions", () => { const s = open(); s.db.exec("PRAGMA user_version=99"); s.close(); expect(() => open(s.dir)).toThrow(/版本/); writeFileSync(path.join(s.dir, "session.db"), "corrupt"); expect(() => open(s.dir)).toThrow(); });
+    it("background.json 损坏时拒绝打开且释放会话锁", () => { const s = open(); s.close(); writeFileSync(path.join(s.dir, "background.json"), "{corrupt"); expect(() => open(s.dir)).toThrow(/background\.json/); expect(existsSync(path.join(s.dir, "owner.lock"))).toBe(false); });
+    it("只有 session.db 的旧会话:后台状态为空,能正常打开", () => { const dir = mkdtempSync(path.join(tmpdir(), "dao-durable-")); writeFileSync(path.join(dir, "session.db"), "SQLite format 3\0"); const s = open(dir); expect(s.runs()).toEqual([]); expect(s.pendingEvents()).toEqual([]); expect(s.background()).toBeUndefined(); const r = new BackgroundRuntime(); r.bind(s); s.saveBackground(r.checkpoint()); expect(JSON.parse(readFileSync(path.join(dir, "background.json"), "utf8")).state).toBe("idle"); });
     it("重启时等待目标结果未知:不再暂停,直接带着 unknown 事件唤醒模型并清掉旧等待", async () => {
         const store=open(),runtime=new BackgroundRuntime();runtime.bind(store);
         runtime.publish({type:"started",snapshot:run});runtime.prepare({ids:[run.taskId],mode:"all"});
@@ -51,10 +59,11 @@ describe("durable recovery transactions", () => {
         expect(session.messages.filter((m) => String(m.content).includes("[后台任务数据"))).toHaveLength(1);
         scheduler.close();
     });
-    it("a transaction failure cannot publish a terminal event to consumers",()=>{
-        const store=open(),runtime=new BackgroundRuntime();runtime.bind(store);runtime.publish({type:"started",snapshot:run});
-        store.db.exec("PRAGMA query_only=ON");runtime.publish({type:"completed",snapshot:{...run,status:"completed"}});
-        expect(runtime.events()).toHaveLength(0);expect(runtime.fault).toBeDefined();store.db.exec("PRAGMA query_only=OFF");expect(store.runs()[0]?.status).toBe("running");
+    it("落盘失败时终态事件不交给消费者,内存与磁盘保持上一份", () => {
+        const store = open(), runtime = new BackgroundRuntime(); runtime.bind(store); runtime.publish({ type: "started", snapshot: run });
+        chmodSync(store.dir, 0o500);
+        try { runtime.publish({ type: "completed", snapshot: { ...run, status: "completed" } }); } finally { chmodSync(store.dir, 0o700); }
+        expect(runtime.events()).toHaveLength(0); expect(runtime.fault).toBeDefined(); expect(store.runs()[0]?.status).toBe("running"); expect(store.pendingEvents()).toHaveLength(0);
     });
 
 });

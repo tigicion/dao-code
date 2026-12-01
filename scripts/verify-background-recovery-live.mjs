@@ -116,8 +116,8 @@ else {
         }
         const exit = await second.done;
         assert.equal(exit.code, 0);
-        const { DurableStore } = await import(pathToFileURL(path.join(repo, 'src/session/durable_store.ts')));
-        const store = new DurableStore(path.join(workspace, '.dao/sessions', sessionId), sessionId, workspace);
+        const { BackgroundStore } = await import(pathToFileURL(path.join(repo, 'src/session/background_store.ts')));
+        const store = new BackgroundStore(path.join(workspace, '.dao/sessions', sessionId), sessionId);
         const state = JSON.parse(readFileSync(path.join(workspace, '.dao/sessions', sessionId, 'state.json'), 'utf8')), runs = store.runs(), pending = store.pendingEvents();
         store.close();
         const calls = state.messages.flatMap(m => m.tool_calls ?? []).map(t => ({ name: t.function.name, args: JSON.parse(t.function.arguments) }));

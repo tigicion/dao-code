@@ -186,7 +186,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<ChatMess
   // 子代理 ToolContext:独立 readFiles/readMeta(不污染父)
   const subDepth = (toolUseContext.subagentDepth ?? 0) + 1;
   const durableRunId = toolUseContext.taskManager?.get(agentId)?.runId ?? agentId;
-  const saveAgent = () => toolUseContext.durableStore?.saveAgent({taskId:agentId,runId:durableRunId,messages:sub.messages,metadata:{agentType:agentDef.agentType,description,model:resolvedModel}});
+  const saveAgent = () => toolUseContext.backgroundStore?.saveAgent({taskId:agentId,runId:durableRunId,messages:sub.messages,metadata:{agentType:agentDef.agentType,description,model:resolvedModel}});
   saveAgent();
   const subCtx: ToolContext = {
     ...toolUseContext,

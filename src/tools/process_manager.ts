@@ -1,5 +1,5 @@
 import { ManagedShell } from "./managed_shell.js";
-import type { DurableStore } from "../session/durable_store.js";
+import type { BackgroundStore } from "../session/background_store.js";
 import { randomUUID } from "node:crypto";
 import type { ExecutionEvent, ExecutionSnapshot } from "../agent/background_types.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -65,13 +65,13 @@ function readNewBytes(filePath: string, offset: number): { text: string; newOffs
 }
 
 class ProcessManager {
-  private durable?: DurableStore;
+  private durable?: BackgroundStore;
   private managed = new Map<string, ManagedShell>();
   private managedOffsets = new Map<string, {out:number;err:number}>();
   private sessionId?: string;
   /** SIGTERM 之后等待多久再补 SIGKILL(测试可调小)。 */
   killGraceMs = 5000;
-  bindStore(store: DurableStore) { this.durable=store; this.sessionId=store.sessionId; }
+  bindStore(store: BackgroundStore) { this.durable=store; this.sessionId=store.sessionId; }
   /** 当前会话;此后新进程归属它,列表/查询/停止只针对它的进程。 */
   setSession(id: string | undefined) { this.sessionId = id; }
   private own(id: string) { const p = this.procs.get(id); return p && p.sessionId === this.sessionId ? p : undefined; }

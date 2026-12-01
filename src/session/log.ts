@@ -1,6 +1,7 @@
-import type { DurableStore, BackgroundCheckpoint } from "./durable_store.js";
+import type { BackgroundStore, BackgroundCheckpoint } from "./background_store.js";
+import { durableText } from "./durable_file.js";
 import { t } from "../i18n/i18n.js";
-import { renameSync, appendFileSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
+import { appendFileSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 // 规范化路径(解符号链接,如 macOS /var→/private/var),失败则原样返回,用于 cwd 比较。
@@ -66,9 +67,8 @@ export interface SessionStore {
   append(e: SessionEvent): void;
   saveState(s: Omit<PersistedState, "id" | "updatedAt" | "done">): void;
   markDone(): void;
-  /** 后台执行记录(运行/事件/子代理消息)单独存放;每次落 state.json 后同步其检查点。 */
-  background?: DurableStore;
-  bindBackground?(store: DurableStore, get: () => BackgroundCheckpoint): void;
+  /** 后台执行记录(运行/事件/子代理消息)单独存放在 background.json;每次落 state.json 后同步其检查点。 */
+  bindBackground?(store: BackgroundStore, get: () => BackgroundCheckpoint): void;
   close?(): void;
 }
 
@@ -83,7 +83,7 @@ export function createSessionStore(baseDir: string, id?: string): SessionStore {
   const sid = id ?? genId();
   const dir = path.join(baseDir, sid);
   try { mkdirSync(dir, { recursive: true }); } catch {}
-  let bgStore: DurableStore | undefined;
+  let bgStore: BackgroundStore | undefined;
   let background: (() => BackgroundCheckpoint) | undefined;
   const eventsPath = path.join(dir, "events.jsonl");
   const statePath = path.join(dir, "state.json");
@@ -92,8 +92,7 @@ export function createSessionStore(baseDir: string, id?: string): SessionStore {
   const flush = () => {
     if (!last) return;
     // 先写临时文件再 rename:写到一半崩溃时 state.json 仍是上一份完整快照。
-    writeFileSync(statePath + ".tmp", JSON.stringify(last));
-    renameSync(statePath + ".tmp", statePath);
+    durableText(statePath, JSON.stringify(last));
     // 同步写轻量 meta(秒列用):只含元信息,不含 messages。
     try {
       const meta: SessionMeta = {
@@ -110,7 +109,7 @@ export function createSessionStore(baseDir: string, id?: string): SessionStore {
   const store: SessionStore = {
     id: sid,
     dir,
-    bindBackground(db, get) { bgStore = db; background = get; store.background = db; },
+    bindBackground(db, get) { bgStore = db; background = get; },
     close() { bgStore?.close(); },
     append(e) {
       try { appendFileSync(eventsPath, JSON.stringify({ ...e, ts: Date.now() }) + "\n"); } catch {}
@@ -138,12 +137,11 @@ export function loadState(baseDir: string, id: string): PersistedState | null {
   }
 }
 
-/** loadState 读不到时给用户看的原因:旧版只有 session.db 的会话单独说明,其余按未找到。 */
+/** loadState 读不到时给用户看的原因:state.json 在但解析不了、旧版只有 session.db、其余按未找到。 */
 export function resumeFailure(baseDir: string, id: string): string {
   const dir = path.join(baseDir, id);
-  return existsSync(path.join(dir, "session.db")) && !existsSync(path.join(dir, "state.json"))
-    ? t("session.resume.legacyNoState", id)
-    : t("session.resume.notFound", id);
+  if (existsSync(path.join(dir, "state.json"))) return t("session.resume.corrupt", id);
+  return existsSync(path.join(dir, "session.db")) ? t("session.resume.legacyNoState", id) : t("session.resume.notFound", id);
 }
 
 // 把一组 TurnEvents 包一层:在转发给内层(渲染)的同时,把关键事件写进会话日志。

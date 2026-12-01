@@ -5,7 +5,7 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { recoverBackground, repairToolPairs } from "../session/recovery.js";
 import { loadState, type SessionStore } from "../session/log.js";
-import { DurableStore } from "../session/durable_store.js";
+import { BackgroundStore } from "../session/background_store.js";
 import { BackgroundRuntime } from "../agent/background_runtime.js";
 import type { SessionScheduler } from "../agent/session_scheduler.js";
 import type { TurnOutcome } from "../agent/background_types.js";
@@ -434,9 +434,9 @@ export async function buildRuntime(opts: CliOptions, cred: ResolvedCredential, b
   const taskManager = createTaskManager();
   ctx.taskManager = taskManager;
   const backgroundRuntime = new BackgroundRuntime([taskManager, processManager], workspaceRoot);
-  // background:调用方已提前打开(先拿会话所有权)时传入;否则在这里打开。会话消息只在 state.json。
-  const bindStore = async (store: SessionStore, background = new DurableStore(store.dir, store.id, workspaceRoot)) => {
-    state.store = store; ctx.durableStore = background;
+  // background:调用方已提前打开(先拿会话锁)时传入;否则在这里打开。会话消息只在 state.json。
+  const bindStore = async (store: SessionStore, background = new BackgroundStore(store.dir, store.id)) => {
+    state.store = store; ctx.backgroundStore = background;
     cacheSink = createCacheAuditSink(store.dir);
     skillSink = createSkillAuditSink(store.dir);
     ctx.toolAudit = createToolAuditSink(store.dir); ctx.permAudit = createPermAuditSink(store.dir, getMode);

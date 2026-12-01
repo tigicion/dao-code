@@ -6,8 +6,9 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import type { DurableStore } from "../session/durable_store.js";
+import type { BackgroundStore } from "../session/background_store.js";
 import { identityAlive } from "../session/process_identity.js";
+import { t } from "../i18n/i18n.js";
 import { durableJson } from "../session/durable_file.js";
 import { sandboxSpawn } from "./sandbox.js";
 import { scrubbedEnv } from "./safe_env.js";
@@ -33,8 +34,10 @@ export class ManagedShell {
     private ended = false;
     private retries = 0;
     private retryTimer?: ReturnType<typeof setTimeout>;
+    /** 已向 runner 发出启动请求;此前失败可确定命令没执行。 */
+    private startRequested = false;
     state?: RunnerState;
-    constructor(readonly store: DurableStore, readonly snapshot: ExecutionSnapshot, private emit: (event: ExecutionEvent) => void) { }
+    constructor(readonly store: BackgroundStore, readonly snapshot: ExecutionSnapshot, private emit: (event: ExecutionEvent) => void) { }
     get dir() { return this.snapshot.runnerDir!; }
     private readState(file: string): RunnerState | undefined {
         if (!existsSync(path.join(this.dir, file)))
@@ -66,8 +69,7 @@ export class ManagedShell {
     private terminal() { const receipt = this.readState("terminal.json"); if (receipt)
         this.accept(receipt); return !!receipt; }
     private request(action: string) {
-        this.store.assertOwner();
-        this.socket?.write(JSON.stringify({ action, token: readFileSync(path.join(this.dir, "capability"), "utf8"), runId: this.snapshot.runId, epoch: this.store.epoch }) + "\n");
+        this.socket?.write(JSON.stringify({ action, token: readFileSync(path.join(this.dir, "capability"), "utf8"), runId: this.snapshot.runId }) + "\n");
     }
     async connect(start = false): Promise<void> {
         if (this.terminal())
@@ -102,11 +104,10 @@ export class ManagedShell {
                         const next = JSON.parse(raw);
                         if (next.error)
                             throw new Error(next.error);
-                        if (next.snapshot?.runId !== this.snapshot.runId || next.epoch !== this.store.epoch)
+                        if (next.snapshot?.runId !== this.snapshot.runId)
                             throw new Error("runner 握手不匹配。");
                         if (start && !next.started) {
-                            durableJson(path.join(this.dir, "grant.json"), { epoch: this.store.epoch });
-                            this.store.setLaunch(this.snapshot.runId, { granted: true });
+                            this.startRequested = true;
                             this.request("start");
                             continue;
                         }
@@ -156,18 +157,25 @@ export class ManagedShell {
         this.emit({ type: "unknown", snapshot: { ...this.snapshot }, requiresAttention: true, eventId: `${this.snapshot.runId}:recovery-unknown` });
         this.disconnect();
     }
+    /** 停止:先核实 runner 仍是当初那个进程(pid + 启动时间),再向它发 SIGTERM,由它停掉整个进程组并写终态收据。 */
     cancel() {
-        this.store.assertOwner();
         if (this.ended)
             return;
+        const state = this.readState("runner-state.json");
+        if (!state || !identityAlive(state.identity)) {
+            if (this.terminal())
+                return;
+            const error = new Error(t("bg.runnerGone", this.snapshot.taskId));
+            this.unknown(error);
+            throw error;
+        }
         this.snapshot.status = "canceling";
         this.store.saveRun(this.snapshot);
-        durableJson(path.join(this.dir, "cancel.json"), { epoch: this.store.epoch });
+        process.kill(state.identity.pid, "SIGTERM");
     }
     disconnect() { this.ended = true; if (this.retryTimer)
         clearTimeout(this.retryTimer); this.socket?.destroy(); this.watcher?.close(); }
-    static async start(store: DurableStore, command: string, cwd: string, emit: (event: ExecutionEvent) => void, opts: { service?: boolean } = {}): Promise<ManagedShell> {
-        store.assertOwner();
+    static async start(store: BackgroundStore, command: string, cwd: string, emit: (event: ExecutionEvent) => void, opts: { service?: boolean } = {}): Promise<ManagedShell> {
         const runId = randomUUID(), taskId = `proc-${runId.slice(0, 8)}`;
         const dir = path.join(store.dir, "runs", runId);
         mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -177,7 +185,6 @@ export class ManagedShell {
             throw new Error(sb.error);
         const manifest: RunnerManifest = { sessionId: store.sessionId, taskId, runId, command, cwd, endpoint: runnerEndpoint(runId), spawnSpec: sb ?? undefined, ...(opts.service ? { service: true } : {}) };
         store.saveRun(snapshot);
-        store.setLaunch(runId, { granted: false });
         durableJson(path.join(dir, "manifest.json"), manifest);
         writeFileSync(path.join(dir, "capability"), randomUUID(), { mode: 0o600 });
         emit({ type: "started", snapshot });
@@ -221,17 +228,12 @@ export class ManagedShell {
         catch (error) {
             if(managed.state && ["completed","failed","canceled"].includes(managed.state.snapshot.status))return managed;
             const failure = new Error(`${error instanceof Error ? error.message : String(error)} 启动日志：${startupLog}`, { cause: error });
-            // The runner cannot execute the command until connect(true) grants it.
-            // Once a grant might have been issued, retain the conservative unknown outcome.
-            if (store.launch<{ granted?: boolean }>(runId)?.granted === false &&
-                !existsSync(path.join(dir, "grant.json")) && !existsSync(path.join(dir, "start.claim"))) {
+            // runner 收到启动请求前不会执行命令;请求一旦可能已发出,只能按结果未知处理。
+            if (!managed.startRequested) {
                 snapshot.status = "failed";
                 snapshot.result = `命令未执行：${failure.message}`;
-                store.atomic(() => {
-                    store.setLaunch(runId, { failedBeforeGrant: true });
-                    store.saveRun(snapshot);
-                    emit({ type: "failed", snapshot: { ...snapshot }, eventId: `${runId}:terminal` });
-                });
+                store.saveRun(snapshot);
+                emit({ type: "failed", snapshot: { ...snapshot }, eventId: `${runId}:terminal` });
                 managed.disconnect();
                 throw new Error(snapshot.result, { cause: error });
             }

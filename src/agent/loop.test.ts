@@ -924,7 +924,7 @@ describe("sanitizeHistoryForResume", () => {
 
 describe("runTurn 简化后的行为", () => {
 
-  it("没有 durableStore 时异常中断也补齐悬空的 tool_call,下一次请求不会 400", async () => {
+  it("没有后台存储时异常中断也补齐悬空的 tool_call,下一次请求不会 400", async () => {
     const s = new Session("SYS", "deepseek-v4-pro");
     s.addUser("hi");
     const streamChatMock = scripted([

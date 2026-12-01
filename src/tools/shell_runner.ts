@@ -1,6 +1,6 @@
 import { createServer, type Socket } from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, unlinkSync, watch } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { durableJson } from "../session/durable_file.js";
 import { processIdentity, type ProcessIdentity } from "../session/process_identity.js";
@@ -23,7 +23,6 @@ export interface RunnerManifest {
 export interface RunnerState {
     snapshot: ExecutionSnapshot;
     identity: ProcessIdentity;
-    epoch: number;
     childIdentity?: ProcessIdentity;
     started: boolean;
     exitCode?: number | null;
@@ -32,7 +31,7 @@ export interface RunnerState {
 export async function runShellRunner(dir: string): Promise<void> {
     const manifest = JSON.parse(readFileSync(path.join(dir, "manifest.json"), "utf8")) as RunnerManifest;
     const token = readFileSync(path.join(dir, "capability"), "utf8");
-    const state: RunnerState = { snapshot: { taskId: manifest.taskId, runId: manifest.runId, kind: "shell", background: true, description: manifest.command, status: "running", recovery: "runner", runnerDir: dir, ...(manifest.service ? { service: true } : {}) }, identity: processIdentity()!, epoch: 0, started: false };
+    const state: RunnerState = { snapshot: { taskId: manifest.taskId, runId: manifest.runId, kind: "shell", background: true, description: manifest.command, status: "running", recovery: "runner", runnerDir: dir, ...(manifest.service ? { service: true } : {}) }, identity: processIdentity()!, started: false };
     const clients = new Set<Socket>();
     let child: ChildProcess | undefined, canceled = false, finished = false;
     let startupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -69,7 +68,6 @@ export async function runShellRunner(dir: string): Promise<void> {
             for (const socket of clients)
                 socket.end();
             server.close();
-            cancelWatch.close();
             resolveFinished();
         }
     };
@@ -90,29 +88,12 @@ export async function runShellRunner(dir: string): Promise<void> {
             settle(null, "canceled-before-start");
     };
     const start = () => {
-        if (state.started || finished)
+        if (state.started || finished || canceled)
             return;
-        const grant = JSON.parse(readFileSync(path.join(dir, "grant.json"), "utf8")) as {
-            epoch: number;
-        };
-        if (grant.epoch !== state.epoch)
-            throw new Error("启动许可已过期。");
-        if (existsSync(path.join(dir, "start.claim")))
-            throw new Error("执行已被启动，不允许重复启动。");
-        const claim = openSync(path.join(dir, "start.claim"), "wx", 0o600);
-        fsyncSync(claim);
-        closeSync(claim);
-        const parent = openSync(dir, "r");
-        fsyncSync(parent);
-        closeSync(parent);
         state.started = true;
         if (startupTimer)
             clearTimeout(startupTimer);
         persist();
-        if (existsSync(path.join(dir, "cancel.json"))) {
-            cancel();
-            return;
-        }
         const out = openSync(path.join(dir, "stdout.log"), "a", 0o600), err = openSync(path.join(dir, "stderr.log"), "a", 0o600);
         try {
             const options = { cwd: manifest.cwd, detached: true, stdio: ["ignore", out, err] as [
@@ -151,22 +132,13 @@ export async function runShellRunner(dir: string): Promise<void> {
                 buffer = buffer.slice(i + 1);
                 try {
                     const request = JSON.parse(line);
-                    if (request.token !== token || request.runId !== manifest.runId || !Number.isSafeInteger(request.epoch) || request.epoch < state.epoch) {
+                    if (request.token !== token || request.runId !== manifest.runId) {
                         socket.destroy();
                         return;
-                    }
-                    if (request.epoch > state.epoch) {
-                        for (const old of clients)
-                            if (old !== socket)
-                                old.destroy();
-                        state.epoch = request.epoch;
-                        persist();
                     }
                     clients.add(socket);
                     if (request.action === "start")
                         start();
-                    else if (request.action === "cancel")
-                        cancel();
                     socket.write(JSON.stringify(state) + "\n");
                 }
                 catch (e) {
@@ -175,22 +147,17 @@ export async function runShellRunner(dir: string): Promise<void> {
             }
         });
     });
-    const cancelWatch = watch(dir, () => { if (existsSync(path.join(dir, "cancel.json")))
-        cancel(); });
     try {
         await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(manifest.endpoint, resolve); });
         persist();
         startupTimer = setTimeout(() => { if (!state.started)
             cancel(); }, 30000);
-        if (existsSync(path.join(dir, "cancel.json")))
-            cancel();
         process.once("SIGTERM", cancel);
         process.once("SIGINT", cancel);
         await done;
     }
     finally {
         server.close();
-        cancelWatch.close();
         try {
             unlinkSync(manifest.endpoint);
         }

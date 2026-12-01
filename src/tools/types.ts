@@ -13,7 +13,7 @@ export interface ChoiceMeta {
 }
 
 export interface ToolContext {
-  durableStore?: import("../session/durable_store.js").DurableStore;
+  backgroundStore?: import("../session/background_store.js").BackgroundStore;
   // 项目身份根目录:memory/MCP/LSP/skills/settings/审计日志 等子系统都按它定位,启动时定一次,
   // 启动时定一次,会话内不变。
   workspaceRoot: string;

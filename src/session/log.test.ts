@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { mkdtempSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createSessionStore, loadState, findResumable, listSessions, loadMeta, resumeFailure } from "./log.js";
@@ -27,8 +27,8 @@ describe("SessionStore", () => {
   it("save failure is visible and leaves the prior snapshot intact", () => {
     const store = createSessionStore(base);
     store.saveState(stateInput());
-    mkdirSync(path.join(store.dir, "state.json.tmp"));
-    expect(() => store.saveState({ ...stateInput(), backgroundWait: true })).toThrow();
+    chmodSync(store.dir, 0o500); // 目录不可写:临时文件建不出来
+    try { expect(() => store.saveState({ ...stateInput(), backgroundWait: true })).toThrow(); } finally { chmodSync(store.dir, 0o700); }
     expect(loadState(base, store.id)?.backgroundWait).toBeUndefined();
     expect(loadState(base, store.id)?.messages).toEqual(msgs());
   });
@@ -49,6 +49,18 @@ describe("SessionStore", () => {
       expect(loadState(base, "old")).toBeNull();
       expect(resumeFailure(base, "old")).toMatch(/old.*state\.json.*无法续写/);
       expect(resumeFailure(base, "nope")).toContain("未找到会话 nope");
+    } finally { setLang("en"); }
+  });
+  it("state.json 存在但解析不了:提示文件损坏,而不是未找到", () => {
+    setLang("zh");
+    try {
+      mkdirSync(path.join(base, "bad"));
+      writeFileSync(path.join(base, "bad", "state.json"), "{\"id\":");
+      writeFileSync(path.join(base, "bad", "session.db"), "sqlite");
+      expect(loadState(base, "bad")).toBeNull();
+      expect(resumeFailure(base, "bad")).toMatch(/bad.*state\.json.*无法解析/);
+      setLang("en");
+      expect(resumeFailure(base, "bad")).toMatch(/cannot be parsed/);
     } finally { setLang("en"); }
   });
   it("旧会话 state.json 里残留 mode:'plan' 仍能载入,消息完整", () => {

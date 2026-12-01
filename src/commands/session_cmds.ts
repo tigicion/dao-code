@@ -6,7 +6,7 @@ import { todoStore } from "../tools/todo_store.js";
 import { sanitizeHistoryForResume } from "../agent/loop.js";
 import { withCurrentSystemPrompt } from "../session/resume_prompt.js";
 import { createSessionStore, loadState, listSessions, firstUserExcerpt } from "../session/log.js";
-import { DurableStore } from "../session/durable_store.js";
+import { BackgroundStore } from "../session/background_store.js";
 import { formatCacheReport } from "../session/cache_audit.js";
 import { summarizeToolTrace, formatToolReport } from "../tools/tool_audit.js";
 import { summarizePermTrace, formatPermReport } from "../permissions/perm_audit.js";
@@ -61,7 +61,7 @@ export function sessionCommands(deps: SlashDeps): SlashCommand[] {
         if (taskManager.running().length) return { handled: true, output: "仍有子代理运行，请先停止后再切换。" };
         scheduler.pause(); await scheduler.settled(); deps.persist();
         const next = createSessionStore(sessionsDir, id);
-        const background = new DurableStore(next.dir, next.id, deps.workspaceRoot); // 先拿到会话所有权,失败时当前会话不受影响
+        const background = new BackgroundStore(next.dir, next.id); // 先拿到会话锁,失败时当前会话不受影响
         processManager.detach(); taskManager.clearRestored();
         scheduler.reset(); state.store.close?.(); state.store = next;
         session.messages = withCurrentSystemPrompt(sanitizeHistoryForResume(st.messages), deps.systemPrompt);

@@ -1,9 +1,10 @@
 import type { ChatMessage } from "../client/types.js";
 import type { BackgroundRuntime } from "../agent/background_runtime.js";
 import type { TaskManager } from "../agent/tasks.js";
-import type { DurableStore } from "./durable_store.js";
+import type { BackgroundStore } from "./background_store.js";
 import { processManager } from "../tools/process_manager.js";
 import { t } from "../i18n/i18n.js";
+import { isTerminal } from "../agent/background_types.js";
 /** 保留助手消息与已有结果;缺结果的 tool_call 补"结果未知,先核实"——无法区分没执行与执行了没记下,绝不重放。 */
 export function repairToolPairs(messages: ChatMessage[]): ChatMessage[] {
     const out: ChatMessage[] = [];
@@ -23,15 +24,15 @@ export function repairToolPairs(messages: ChatMessage[]): ChatMessage[] {
     }
     return out;
 }
-export async function recoverBackground(store: DurableStore, runtime: BackgroundRuntime, tasks: TaskManager) {
+export async function recoverBackground(store: BackgroundStore, runtime: BackgroundRuntime, tasks: TaskManager) {
     runtime.bind(store);
     processManager.bindStore(store);
     for (const original of store.runs()) {
         let snapshot = { ...original };
-        // resolvedByUser:旧版 /recovery decide 留下的核实决定,已结算的任务不再重连。
-        const launch = store.launch<{ resolvedByUser?: boolean; failedBeforeGrant?: boolean }>(snapshot.runId);
-        if (snapshot.kind === "shell" && snapshot.recovery === "runner" &&
-            !launch?.resolvedByUser && !(launch?.failedBeforeGrant && snapshot.status === "failed")) {
+        // 已有终态的运行不再重连;运行中或结果未知的重连 runner,读它的收据或订阅后续进展。
+        if (snapshot.kind === "shell" && snapshot.recovery === "runner") {
+            if (isTerminal(snapshot.status))
+                continue;
             try {
                 await processManager.recover(snapshot);
             }

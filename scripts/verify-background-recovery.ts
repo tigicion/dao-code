@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { DurableStore } from "../src/session/durable_store.js";
-import { BackgroundRuntime, WaitControl } from "../src/agent/background_runtime.js";
+import { BackgroundStore } from "../src/session/background_store.js";
+import { BackgroundRuntime } from "../src/agent/background_runtime.js";
 import { SessionScheduler } from "../src/agent/session_scheduler.js";
 import { processManager } from "../src/tools/process_manager.js";
 import { createTaskManager } from "../src/agent/tasks.js";
@@ -20,7 +20,7 @@ function awaitFile(file: string, limit = 20000) { return new Promise<void>((reso
     end(); }); const t = setTimeout(() => end(Error(`timeout ${file}`)), limit); function end(e?: Error) { clearTimeout(t); w.close(); e ? reject(e) : resolve(); } if (existsSync(file))
     end(); }); }
 if (worker) {
-    const store = new DurableStore(dir, "recovery-test", dir), runtime = new BackgroundRuntime([processManager]);
+    const store = new BackgroundStore(dir, "recovery-test"), runtime = new BackgroundRuntime([processManager]);
     runtime.bind(store);
     processManager.bindStore(store);
     const command = "printf 'start\\n' >> starts; sleep 3; printf recovered > result";
@@ -30,7 +30,6 @@ if (worker) {
         mkdirSync(runnerDir, { recursive: true });
         const snapshot = { taskId, runId, kind: "shell" as const, background: true, description: command, status: "running" as const, recovery: "runner" as const, runnerDir };
         runtime.publish({ type: "started", snapshot });
-        store.setLaunch(runId, { granted: false });
         durableJson(path.join(runnerDir, "manifest.json"), { sessionId: store.sessionId, taskId, runId, command, cwd: dir, endpoint: path.join(tmpdir(), `dao-${runId}.sock`) });
         writeFileSync(path.join(runnerDir, "capability"), randomUUID(), { mode: 0o600 });
         const runner = spawn(process.env.DAO_RECOVERY_TEST_BINARY, ["--dao-shell-runner", runnerDir], { detached: true, stdio: "ignore" });
@@ -42,10 +41,8 @@ if (worker) {
     }
     else
         id = await processManager.startManaged(command, dir);
-    const wait = new WaitControl(runtime);
-    wait.request({ ids: [id], mode: "all" });
+    runtime.prepare({ ids: [id], mode: "all" });
     store.saveBackground(runtime.checkpoint());
-    wait.commit();
     writeFileSync(path.join(dir, "ready"), id);
     await new Promise(() => { });
 }
@@ -61,7 +58,7 @@ else {
     }
     child.kill("SIGKILL");
     await new Promise(r => child.once("exit", r));
-    const store = new DurableStore(dir, "recovery-test", dir), tasks = createTaskManager(), runtime = new BackgroundRuntime([processManager, tasks]);
+    const store = new BackgroundStore(dir, "recovery-test"), tasks = createTaskManager(), runtime = new BackgroundRuntime([processManager, tasks]);
     await recoverBackground(store, runtime, tasks);
     const session = new Session("test", "test");
     let modelCalls = 0;
@@ -76,7 +73,7 @@ else {
     scheduler.close();
     processManager.detach();
     store.close();
-    const again = new DurableStore(dir, "recovery-test", dir), r2 = new BackgroundRuntime([processManager]);
+    const again = new BackgroundStore(dir, "recovery-test"), r2 = new BackgroundRuntime([processManager]);
     await recoverBackground(again, r2, createTaskManager());
     assert.equal(r2.events().length, 0);
     assert.equal(again.runs().length, 1);

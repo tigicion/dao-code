@@ -4,7 +4,7 @@ import path from "node:path";
 import {durableText} from "../session/durable_file.js";
 import {clampOutput} from "../tools/output.js";
 import { toolBatch } from "../session/tool_execution.js";
-import type { DurableStore, BackgroundCheckpoint } from "../session/durable_store.js";
+import type { BackgroundStore, BackgroundCheckpoint } from "../session/background_store.js";
 import { spillOutput } from "../tools/spill.js";
 import { randomUUID } from "node:crypto";
 import { isTerminal, type BackgroundEvent, type ExecutionEvent, type ExecutionSnapshot, type ExecutionSource, type WaitHandle, type WaitRequest } from "./background_types.js";
@@ -12,13 +12,13 @@ import { isTerminal, type BackgroundEvent, type ExecutionEvent, type ExecutionSn
 /** In-memory event inbox. Only the scheduler acknowledges events; observers never consume them. */
 export class BackgroundRuntime {
   sessionId: string = randomUUID();
-  store?: DurableStore;
+  store?: BackgroundStore;
   fault?: Error;
   private desiredState: BackgroundCheckpoint["state"] = "idle";
   private consumed = new Set<string>();
   private readyWaits = new Set<string>();
   private disposedCheckpoint?: BackgroundCheckpoint;
-  bind(store: DurableStore) {
+  bind(store: BackgroundStore) {
     this.store = store; this.sessionId = store.sessionId;
     this.disposedCheckpoint=undefined;this.fault=undefined;this.consumed.clear();this.readyWaits.clear();this.activated.clear();this.seq=0;
     this.runs.clear(); this.latest.clear(); this.inbox.clear(); this.waits.clear();
