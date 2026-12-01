@@ -125,18 +125,6 @@ async function executeBatch(
 ): Promise<ToolMessage[]> {
   const results = new Map<string, ToolMessage>();
 
-  // -1. headless 会话"第一步必须先用 TodoWrite"硬拦截(ctx.todoWriteRequired 字段背景见
-  // types.ts):这一批里含 TodoWrite → 标记完成,本批其余调用照常放行;不含 → 整批拒绝执行,
-  // 一条都不派发。只检查"第一步",done 置为 true 后本会话不再检查。
-  if (ctx.headless && ctx.todoWriteRequired && !ctx.todoWriteRequired.done) {
-    if (toolCalls.some((tc) => tc.function.name === "TodoWrite")) {
-      ctx.todoWriteRequired.done = true;
-    } else {
-      const reason = "[操作被拒绝] 这是无人值守的 headless 会话,运行时要求第一步必须先调用 " +
-        "TodoWrite 把任务拆成具体子步骤——本次调用未执行,请先建计划再继续。";
-      for (const tc of toolCalls) results.set(tc.id, rejectMsg(tc, reason));
-    }
-  }
   const runnable = toolCalls.filter((tc) => !results.has(tc.id));
 
   // 0. PreToolUse 钩子:每工具只跑一次,缓存结果(裁决阶段 block/permissionDecision 与派发阶段
