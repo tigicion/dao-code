@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { helpText, isHelpRequest, findUnknownFlag } from "./cli_help.js";
+import { helpText, isHelpRequest, findUnknownFlag } from "./help.js";
 
 describe("isHelpRequest", () => {
   it("--help / -h / 单独的 help 子命令都算", () => {

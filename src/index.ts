@@ -13,7 +13,7 @@ import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { loadProfiles, saveProfiles, setActive, removeProfile, nextAccountName } from "./config/profiles_store.js";
-import { DEFAULTS, contextWindowFor, outputLimitFor, isOfficialEndpoint, isProvider, rememberReportedModels, forgetReportedModels, rememberKnownModels, type Provider, type ResolvedCredential } from "./config/profiles.js";
+import { DEFAULTS, contextWindowFor, outputLimitFor, isOfficialEndpoint, rememberReportedModels, forgetReportedModels, rememberKnownModels, type Provider, type ResolvedCredential } from "./config/profiles.js";
 import { createModelsDevSource } from "./config/models_dev.js";
 import { MODELS_DEV_SEED } from "./data/models_dev_seed.js";
 import { resolveExtractModel } from "./tools/fetch_extract.js";
@@ -30,10 +30,8 @@ import { ToolRegistry } from "./tools/registry.js";
 import { readFileTool } from "./tools/read_file.js";
 import { writeFileTool } from "./tools/write_file.js";
 import { editFileTool } from "./tools/edit_file.js";
-import { installSkills } from "./skills/install.js";
-import { scheduleAdd, scheduleList, scheduleRemove } from "./schedule.js";
 import { scheduleTool } from "./tools/schedule_tool.js";
-import { loadPlugins, installPlugin, removePlugin, pluginsRoot, pluginComponentDirs } from "./plugins.js";
+import { loadPlugins, pluginsRoot, pluginComponentDirs } from "./plugins.js";
 import { loadProjectInstructions } from "./project_doc.js";
 import { readGitHead } from "./git_head.js";
 import { execShellTool } from "./tools/exec_shell.js";
@@ -47,7 +45,8 @@ import { webSearchTool } from "./tools/web_search.js";
 import { todoWriteTool } from "./tools/todo_write.js";
 import { runAgent } from "./agent/runAgent.js";
 import { resolveLang, setLang, getLang, t, readUserLang, writeUserLang } from "./i18n/i18n.js";
-import { helpText, isHelpRequest, findUnknownFlag } from "./cli_help.js";
+import { parseCliArgs, UnknownFlagError, type CliOptions } from "./cli/args.js";
+import { runSubcommand } from "./cli/subcommands.js";
 import { createTaskManager } from "./agent/tasks.js";
 import { createForegroundRegistry } from "./tui/foreground_registry.js";
 import { loadAgentDefs, type AgentDef } from "./agent/agent_defs.js";
@@ -76,7 +75,7 @@ import type { ApprovalGate } from "./approval/types.js";
 import { makeApprovalPrompt } from "./approval/stdin_prompt.js";
 import { PermissionGate } from "./permissions/gate.js";
 import { memoryDirFor, ensureMemoryDir, loadMemoryIndex, isRealUnderDir } from "./memory/memory_dir.js";
-import { loadPermissions, mergePermissions, appendPermissionSync, removePermissionSync, enterpriseSettingsPath, extractCliPermissions, type PermissionMode } from "./permissions/settings.js";
+import { loadPermissions, mergePermissions, appendPermissionSync, removePermissionSync, enterpriseSettingsPath, type PermissionMode } from "./permissions/settings.js";
 import { buildSystemPrompt, LONG_TASK_DIRECTIVE, LONG_TASK_DIRECTIVE_EN } from "./prompt/system_prompt.js";
 import { Session } from "./session/session.js";
 import { withCurrentSystemPrompt } from "./session/resume_prompt.js";
@@ -137,129 +136,20 @@ async function main() {
   process.on("SIGTERM", () => { cleanupForce(); process.exit(143); });
 
   const rawArgs = process.argv.slice(2);
-  // --help/--version 必须在任何初始化(读配置/连 API)之前拦下,否则整句会被当 prompt 发给模型。
-  if (isHelpRequest(rawArgs)) {
-    process.stdout.write(helpText(resolveLang(process.env, await readUserLang()), VERSION));
-    return;
-  }
-  if (rawArgs.includes("--version") || rawArgs.includes("-v")) {
-    process.stdout.write(`dao-code v${VERSION}\n`);
-    return;
-  }
-  // 操作员命令:dao trust —— 信任当前目录,允许加载其项目级 .dao/settings.json 与 hooks.json。不连 API。
-  if (rawArgs[0] === "trust") {
-    const cwd = process.cwd();
-    await addTrusted(cwd);
-    process.stdout.write(`✓ 已信任 ${cwd}(下次启动将加载其 .dao/settings.json 与 hooks.json)\n`);
-    return;
-  }
-  // 操作员命令:dao schedule add|list|remove —— 本地 OS crontab 定时跑 headless dao。不连 API。
-  if (rawArgs[0] === "schedule" || rawArgs[0] === "Schedule") {
-    const sub = rawArgs[1];
-    const w = (s: string) => process.stdout.write(s);
-    try {
-      if (sub === "add") {
-        const cron = rawArgs[2], prompt = rawArgs.slice(3).join(" ");
-        if (!cron || !prompt) { process.stderr.write('用法:dao schedule add "<cron 5 字段>" "<prompt>"\n'); process.exit(1); }
-        await scheduleAdd(cron, prompt, process.cwd(), process.execPath, w);
-      } else if (sub === "list") {
-        await scheduleList(w);
-      } else if (sub === "remove") {
-        await scheduleRemove(Number(rawArgs[2]), w);
-      } else {
-        process.stderr.write("用法:dao schedule <add \"<cron>\" \"<prompt>\" | list | remove <n>>\n");
-        process.exit(1);
-      }
-    } catch (e) { process.stderr.write(`schedule 失败:${(e as Error).message}\n`); process.exit(1); }
-    return;
-  }
-  // 操作员命令:dao plugin add|list|remove —— 插件(打包 skills,~/.dao/plugins/<名>/)。不连 API。
-  if (rawArgs[0] === "plugin") {
-    const sub = rawArgs[1];
-    const w = (s: string) => process.stdout.write(s);
-    try {
-      if (sub === "add" && rawArgs[2]) await installPlugin(rawArgs[2], w);
-      else if (sub === "list") {
-        const ps = await loadPlugins();
-        w(ps.length ? "已装插件:\n" + ps.map((p) => `  ${p.name} — ${p.description}`).join("\n") + "\n" : "未装任何插件。\n");
-      } else if (sub === "remove" && rawArgs[2]) await removePlugin(rawArgs[2], w);
-      else { process.stderr.write("用法:dao plugin <add <git-url|路径> | list | remove <名>>\n"); process.exit(1); }
-    } catch (e) { process.stderr.write(`plugin 失败:${(e as Error).message}\n`); process.exit(1); }
-    return;
-  }
-  // 操作员命令:dao skill add <git-url|本地路径> [--user|--project]。不连 API,装完即退。
-  if (rawArgs[0] === "skill" && rawArgs[1] === "add") {
-    const rest = rawArgs.slice(2);
-    const source = rest.find((a) => !a.startsWith("--"));
-    const scope: "user" | "project" = rest.includes("--project") ? "project" : "user"; // 默认用户级(技能多为通用)
-    if (!source) { process.stderr.write("用法:dao skill add <git-url|本地路径> [--user|--project]\n"); process.exit(1); }
-    try {
-      await installSkills(source, scope, process.cwd(), (s) => process.stdout.write(s));
-      process.stdout.write("(已在运行的 dao 会话从下一条消息起可用,无需重启)\n");
-    } catch (e) {
-      process.stderr.write(`安装失败:${(e as Error).message}\n`);
-      process.exit(1);
-    }
-    return;
-  }
-  // 不认识的 --xxx 直接报错:否则会被拼进提示词,触发一次真实运行(如拼错的 --hlep)。
-  const unknownFlag = findUnknownFlag(rawArgs);
-  if (unknownFlag) {
-    process.stderr.write(`未知参数:${unknownFlag}(运行 dao --help 查看可用参数)\n`);
+  if (await runSubcommand(rawArgs)) return;
+  let opts: CliOptions;
+  try {
+    opts = parseCliArgs(rawArgs);
+  } catch (e) {
+    if (!(e instanceof UnknownFlagError)) throw e;
+    process.stderr.write(`未知参数:${e.flag}(运行 dao --help 查看可用参数)\n`);
     process.exit(2);
   }
-  const yoloFlag = rawArgs.includes("--yolo");
-  const continueFlag = rawArgs.includes("--continue") || rawArgs.includes("-c");
-  // --continue/-c 可选带一个显式会话 id(如 dao -c 20260717-143212-b8wt),直接续写那一个会话文件;
-  // 不给就续写"最近一个可续写的会话"(findResumable)。取值规则:紧跟在 --continue/-c 后面、且本身
-  // 不是另一个已知 flag 的 token——否则这个 id 会被当成普通文本,连同别的内容一起被误发成一次性
-  // 提示词发给模型(真实撞见过:dao -c <id> 里的 id 被当 argvPrompt 直接发出去,触发一次真实 API 调用)。
-  const continueFlagIdx = (() => { const i = rawArgs.indexOf("--continue"); return i >= 0 ? i : rawArgs.indexOf("-c"); })();
-  const continueArgRaw = continueFlagIdx >= 0 ? rawArgs[continueFlagIdx + 1] : undefined;
-  const cliResumeId = continueArgRaw && !continueArgRaw.startsWith("-") ? continueArgRaw : undefined;
-  const taskFlag = rawArgs.includes("--goal") || rawArgs.includes("--task") || rawArgs.includes("--coordinator"); // --task/--coordinator 为旧别名,均进长任务自主模式(已并入)
-  // --eval:评测模式糖,等价于同时 --no-memory --no-skills --no-mcp --no-project-instructions --no-web。
-  // 每个子开关也可单独使用。--no-skills 的隔离范围覆盖"磁盘/插件自定义"通道:
-  // 磁盘/插件技能 + 自定义子代理定义(.dao/agents)+ 自定义 slash 命令(.dao/commands)——三者都是同一类
-  // 用户/项目/插件自带的、会改变模型行为的注入源,不隔离会让评测结果混入本机个性化配置的影响。
-  // DAO 自带的内置技能(BUNDLED_SKILLS)和 hooks 不受 --eval 影响:它们是 DAO 本身能力的一部分,
-  // 不是"本机个性化配置",评测时应该像真实使用一样可用;仍可用 --no-skills/--no-hooks 单独关闭。
-  // --no-web 关 WebSearch/WebFetch(和 MCP 同属"外部、不受控的信息源"):terminal-bench
-  // polyglot-rust-c 真实撞见过模型联网搜到并抓取了该题带 canary GUID 的官方 solve.sh 全文
-  // (2026-07-30 真实复测)——这类基准任务的参考答案已被公开镜像到 GitHub,评测时开着网络工具
-  // 就是给模型一条查答案的路,而不是在测真实解题能力,污染的是 reward 本身,不是某道具体题的
-  // 结果。这两个工具会连公网抓取任意内容,污染风险和 MCP server 是同一类,理应和 MCP 一起归入
-  // "评测保持纯净"的默认关闭范围。
-  const evalFlag = rawArgs.includes("--eval");
-  const noMemory = evalFlag || rawArgs.includes("--no-memory");
-  // 只管磁盘/插件技能 + 自定义子代理/命令,不管内置技能(见下面 noBuiltinSkills)。
-  const noSkills = evalFlag || rawArgs.includes("--no-skills");
-  // 内置技能单独一个开关,--eval 不隐含它,只有显式 --no-skills 才关。
-  const noBuiltinSkills = rawArgs.includes("--no-skills");
-  const noMcp = evalFlag || rawArgs.includes("--no-mcp");
-  const noHooks = rawArgs.includes("--no-hooks");
-  // 项目/用户级自定义指令(DAO.md,CLAUDE.md 的 DAO 对应物)。之前一直无条件加载并注入系统提示词,
-  // --eval 完全没覆盖到——同样是"用户自定义、会改变模型行为"的影响源,单独给一个子开关。
-  const noProjectInstructions = evalFlag || rawArgs.includes("--no-project-instructions");
-  const noWeb = evalFlag || rawArgs.includes("--no-web");
-  const verbose = rawArgs.includes("--verbose") || rawArgs.includes("--debug");
-  // headless 临时 key:--api-key <key> + --provider <deepseek|volcengine|qianfan|zhipu|...>
-  const apiKeyIdx = rawArgs.indexOf("--api-key");
-  const cliApiKey = apiKeyIdx >= 0 ? rawArgs[apiKeyIdx + 1] : undefined;
-  const providerIdx = rawArgs.indexOf("--provider");
-  const cliProviderRaw = providerIdx >= 0 ? rawArgs[providerIdx + 1] : undefined;
-  const cliProvider = isProvider(cliProviderRaw) ? cliProviderRaw : undefined;
-  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
-  // 同时把每个 flag 后面的参数值也加进 flags(避免被拼成 prompt)
-  if (cliApiKey) flags.add(cliApiKey);
-  if (cliProviderRaw) flags.add(cliProviderRaw);
-  if (cliResumeId) flags.add(cliResumeId);
-  const modelIdx = rawArgs.indexOf("--model");
-  const cliModel = modelIdx >= 0 ? rawArgs[modelIdx + 1] : undefined;
-  if (cliModel) flags.add(cliModel);
-  // 先抽取 CLI 权限规则/模式(--allow/--deny/--add-dir/--permission-mode),其余再去掉布尔 flag 作 prompt。
-  const { config: cliPerms, rest: argsAfterPerms } = extractCliPermissions(rawArgs);
-  const argvPrompt = argsAfterPerms.filter((a) => !flags.has(a)).join(" ").trim();
+  const {
+    prompt: argvPrompt, continue: continueFlag, resumeId: cliResumeId, yolo: yoloFlag, longTask: taskFlag,
+    verbose, noMemory, noSkills, noBuiltinSkills, noMcp, noHooks, noProjectInstructions, noWeb,
+    apiKey: cliApiKey, provider: cliProvider, model: cliModel, perms: cliPerms,
+  } = opts;
   isHeadlessOneShot = !!argvPrompt; // 回填给上面注册好的 exit cleanup 用
   const workspaceRoot = process.cwd();
   // 语言先于迁移提示解析:readUserLang 读 ~/.dao/settings.json(缺失→undefined,容错),
@@ -336,9 +226,6 @@ async function main() {
     return { key, provider, baseUrl, model, source: `profile:${target}` };
   };
   let resolved: ResolvedCredential | null = null;
-  if (apiKeyIdx >= 0 && (!cliApiKey || cliApiKey.startsWith("--") || !cliProvider)) {
-    throw new Error("请同时提供 --api-key 和有效的 --provider。");
-  }
   if (cliApiKey && cliProvider) {
     // headless 临时 key:构造合成凭证(不持久化,不存 profile)。
     // --model 显式指定则直接用;未给则按账户目录选首选模型(prepareAccount)。

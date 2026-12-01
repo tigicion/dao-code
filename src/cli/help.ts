@@ -1,4 +1,4 @@
-import type { Lang } from "./i18n/i18n.js";
+import type { Lang } from "../i18n/i18n.js";
 
 // 命令行参数表:help 文案、未知参数检查都从这里取,新增参数只改一处。
 const BOOL_FLAGS = [
