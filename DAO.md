@@ -8,14 +8,15 @@
 - 发布形态:`bun build --compile` 打成**单文件二进制** `dao`。
 
 ## 目录结构(`src/`)
-- `index.ts` — 启动/装配总入口(加载配置/记忆/技能/插件/MCP,建工具注册表、权限门、会话,跑 Ink 或 repl)。
+- `index.ts` — 组合根:解析参数 → 子命令 → 凭证/信任 → 装配运行时 → 一次性(headless)或 Ink 交互。
+- `cli/` — 启动各段:`args.ts` 参数解析、`subcommands.ts` 操作员子命令、`runtime.ts` 装配(配置/记忆/技能/插件/MCP、工具注册表、权限门、会话)、`headless.ts` 一次性运行(argv 或管道 stdin 全文作提示词)、`interactive.ts` Ink 交互。
 - `agent/` — 回合循环(`loop.ts`)、压缩(`compact.ts`,含 microcompact)、子代理(`subagent.ts`)+ 异步后台任务队列(`tasks.ts`)、worktree 隔离(`worktree.ts`)。
 - `tools/` — 所有工具(`defineTool({name,description,capability,approval,schema,handler})`);执行器 `execute.ts`(按 capability 并发/串行 + 审批)。还有 `sandbox.ts`(安全沙箱)、`ssrf.ts`(SSRF 防护)、`safe_env.ts`。
 - `permissions/` — CC 1:1 权限引擎(`engine.ts` 决策、`rules.ts` `Tool(specifier)` 匹配、`identity.ts` 工具名映射、`settings.ts` 规则来源合并)。
 - `prompt/system_prompt.ts` — 系统 prompt(含项目指令插槽 `{project_instruction_files}`)。
 - `memory/` — 三层记忆 + 蒸馏(distill)。`skills/`、`plugins.ts` — 技能/插件加载。
-- `session/` — 会话持久化(`log.ts`)。
-- `tui/app/App.tsx` — Ink 主组件(转录、输入、斜杠命令、审批模态)。`commands/` — 斜杠命令(`builtin.ts` prompt 命令 + `commands.ts` dispatch)。
+- `session/` — 会话持久化:`log.ts`(消息存 `state.json`)、`background_store.ts`(后台运行/事件/等待存 `background.json`,`owner.lock` 会话锁)。
+- `tui/app/App.tsx` — Ink 主组件(转录、输入、斜杠命令、审批模态)。`commands/` — 斜杠命令(`slash.ts` 单一命令表 + 分发,/help 与补全由命令表生成;`builtin.ts` prompt 命令;`session_cmds.ts`/`info_cmds.ts`/`settings_cmds.ts` 各类命令)。
 - `client/` — DeepSeek SSE 客户端。`hooks/`、`mcp/`、`config/`(凭证/密钥/多账户)、`approval/`。
 
 ## 常用命令
