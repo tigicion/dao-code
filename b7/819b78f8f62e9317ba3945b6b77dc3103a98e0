@@ -1,0 +1,35 @@
+CHANGELOG.md
+  s_909158a06ec2b6::t_426097b173f52e 7-10
+DAO.md
+  s_909158a06ec2b6::t_d44883b664dbcd 49-50
+src/cli/args.test.ts
+  s_909158a06ec2b6::t_31ec5c71cc4ea0 5-17
+src/cli/args.ts
+  s_909158a06ec2b6::t_5c77dfa525558e 24-27,75-83,85,109-110
+src/cli/cli_extras.test.ts
+  s_909158a06ec2b6::t_256b60a58a515d 1-26
+src/cli/cli_extras.ts
+  s_909158a06ec2b6::t_f1d059fc790cc2 1-28
+src/cli/help.test.ts
+  s_909158a06ec2b6::t_021b64d00d52c8 25
+src/cli/help.ts
+  s_909158a06ec2b6::t_dcf8b72f85b080 9,42-44,89-91
+src/cli/runtime.ts
+  s_909158a06ec2b6::t_4af512cd2550c1 26,202-204,208,305-306
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b7819b78f8f62e9317ba3945b6b77dc3103a98e0",
+  "prompts": {},
+  "sessions": {
+    "s_909158a06ec2b6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2caa6cdb-ee96-47b1-93b7-ac017ea97bc7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "huaruoxu1 <huaruoxu1@jd.com>"
+    }
+  }
+}
