@@ -1,5 +1,6 @@
 // 运行时装配:工具注册、MCP/LSP、技能/子代理/hooks、权限闸门、ToolContext、审计 sink、压缩与主回合。
 // 交互与 headless 两条运行路径共用同一个 Runtime;路径各自只管渲染、会话存储与退出提示。
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -198,9 +199,12 @@ export async function buildRuntime(opts: CliOptions, cred: ResolvedCredential, b
   }
 
   // MCP:连配置的 server,把其工具/资源/提示注册进来(名字 mcp__server__*)。失败的 server 不影响其余/启动。
+  // --mcp-config 排最后(同名以它为准;/mcp add 仍写第一个文件)。显式给的文件缺失就报错,免得悄悄没挂上。
+  for (const f of opts.mcpConfigFiles) if (!existsSync(f)) throw new Error(`--mcp-config 文件不存在:${f}`);
   const mcpConfigFiles = noMcp ? [] : [
     path.join(os.homedir(), ".dao", "mcp.json"),
     path.join(workspaceRoot, ".dao", "mcp.json"),
+    ...opts.mcpConfigFiles,
   ];
   const mcpConfig = noMcp ? { mcpServers: {} } : await loadMcpConfig(mcpConfigFiles);
   // elicitation 处理器:连接发生在 UI 就绪前,故经可变引用延迟绑定(下方赋值)。未绑定则婉拒。
@@ -297,7 +301,8 @@ export async function buildRuntime(opts: CliOptions, cred: ResolvedCredential, b
       projectInstructions: projectInstructionsText,
       lang,
       interactive: interactiveSession,
-    }) + agentTypesSection + skillsSection(skills, lang === "en" ? "en" : "zh");
+    }) + agentTypesSection + skillsSection(skills, lang === "en" ? "en" : "zh")
+    + (opts.appendSystemPromptFile ? `\n\n${readFileSync(opts.appendSystemPromptFile, "utf8").trim()}` : "");
 
   // Ink 交互态注册的审批/提问模态(App 挂载后填入);未填则回退 readline。
   let ink: InkUi | null = null;

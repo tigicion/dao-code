@@ -2,6 +2,19 @@ import { describe, it, expect } from "vitest";
 import { parseCliArgs, UnknownFlagError } from "./args.js";
 
 describe("parseCliArgs", () => {
+  it("--mcp-config 可重复、--append-system-prompt-file 取最后一个,值都不进 prompt", () => {
+    const o = parseCliArgs(["--mcp-config", "/a/mcp.json", "--append-system-prompt-file", "/a/hint.md", "--mcp-config", "b.json", "修 bug"]);
+    expect(o.mcpConfigFiles).toEqual(["/a/mcp.json", "b.json"]);
+    expect(o.appendSystemPromptFile).toBe("/a/hint.md");
+    expect(o.prompt).toBe("修 bug");
+  });
+
+  it("不给 --mcp-config 时为空数组", () => {
+    const o = parseCliArgs(["hi"]);
+    expect(o.mcpConfigFiles).toEqual([]);
+    expect(o.appendSystemPromptFile).toBeUndefined();
+  });
+
   it("--eval 展开为五个隔离开关,但不关内置技能与 hooks", () => {
     const o = parseCliArgs(["--eval", "做点事"]);
     expect(o).toMatchObject({ noMemory: true, noSkills: true, noMcp: true, noProjectInstructions: true, noWeb: true });

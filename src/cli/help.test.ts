@@ -22,6 +22,7 @@ describe("findUnknownFlag", () => {
     expect(findUnknownFlag(["--allow", "Bash(npm test)", "--add-dir", "/x", "--permission-mode", "yolo"])).toBeUndefined();
     expect(findUnknownFlag(["-c", "20260717-143212-b8wt"])).toBeUndefined();
     expect(findUnknownFlag(["--eval", "--no-web", "--verbose", "--model", "m", "task"])).toBeUndefined();
+    expect(findUnknownFlag(["--mcp-config", "/a/mcp.json", "--append-system-prompt-file", "/a/hint.md", "task"])).toBeUndefined();
   });
   it("未知的 --xxx 报出来,避免被当成提示词发给模型", () => {
     expect(findUnknownFlag(["--hlep"])).toBe("--hlep");

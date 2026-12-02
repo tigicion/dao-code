@@ -21,6 +21,8 @@ export interface CliOptions {
   model?: string;
   perms: PermissionsConfig;
   longTask: boolean;
+  mcpConfigFiles: string[];
+  appendSystemPromptFile?: string;
 }
 
 /** 不认识的 --xxx:调用方打印提示并以退出码 2 结束。 */
@@ -68,9 +70,16 @@ export function parseCliArgs(rawArgs: string[]): CliOptions {
   }
   const modelIdx = rawArgs.indexOf("--model");
   const model = modelIdx >= 0 ? rawArgs[modelIdx + 1] : undefined;
-  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web"]);
+  // --mcp-config(可重复)/--append-system-prompt-file:只对本次会话生效,与 Claude Code 同名同义。
+  const valuesOf = (f: string) => rawArgs.flatMap((a, i) => {
+    const v = rawArgs[i + 1];
+    return a === f && v !== undefined && !v.startsWith("--") ? [v] : [];
+  });
+  const mcpConfigFiles = valuesOf("--mcp-config");
+  const appendSystemPromptFile = valuesOf("--append-system-prompt-file").at(-1);
+  const flags = new Set(["--yolo", "--continue", "-c", "--goal", "--task", "--coordinator", "--verbose", "--debug", "--api-key", "--provider", "--model", "--eval", "--no-memory", "--no-skills", "--no-mcp", "--no-hooks", "--no-project-instructions", "--no-web", "--mcp-config", "--append-system-prompt-file"]);
   // 同时把每个 flag 后面的参数值也加进 flags(避免被拼成 prompt)
-  for (const v of [apiKey, providerRaw, resumeId, model]) if (v) flags.add(v);
+  for (const v of [apiKey, providerRaw, resumeId, model, ...mcpConfigFiles, appendSystemPromptFile]) if (v) flags.add(v);
   // 先抽取 CLI 权限规则/模式(--allow/--deny/--add-dir/--permission-mode),其余再去掉布尔 flag 作 prompt。
   const { config: perms, rest } = extractCliPermissions(rawArgs);
   return {
@@ -94,5 +103,7 @@ export function parseCliArgs(rawArgs: string[]): CliOptions {
     perms,
     // --task/--coordinator 为旧别名,均进长任务自主模式(已并入)
     longTask: has("--goal") || has("--task") || has("--coordinator"),
+    mcpConfigFiles,
+    appendSystemPromptFile,
   };
 }

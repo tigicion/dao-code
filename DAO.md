@@ -46,6 +46,8 @@ npm run typecheck && npm run lint && npm test
 | `DEEPSEEK_MODEL` | 默认模型 | `deepseek-v4-pro` |
 | `--api-key` | headless 模式传 key(交互模式 /account 管理) | — |
 | `--provider` | headless 模式指定 provider | — |
+| `--mcp-config` | 本次会话额外 MCP 配置(可重复,不落盘) | — |
+| `--append-system-prompt-file` | 本次会话追加系统提示 | — |
 | `DAO_MAX_TURNS` | 每轮最大工具回合 | `50` |
 | `DAO_THEME` | 终端主题 `light`/`dark` | 自动检测 |
 | `DAO_AUTO_APPROVE` | 跳过审批(仅沙箱/评估) | off |

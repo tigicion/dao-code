@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `--mcp-config <文件>`(可重复)与 `--append-system-prompt-file <文件>`:只对本次会话额外加载 MCP 配置、追加系统提示,不写任何配置文件;与 Claude Code 同名同义。指定文件不存在时报错退出。用于 IDE 终端等外部工具临时给 dao 挂上 MCP 与用法说明。
+
 ### 变更(精简,破坏性)
 
 - 不再自动加载工作区 `.env`(包括 `DEEPSEEK_API_KEY` / `ARK_API_KEY` / `DAO_*`),请改在 shell 里 `export`。原因:不受信任仓库的 `.env` 能在信任检查之前设置 `DAO_TRUST` / `DAO_AUTO_APPROVE`。
