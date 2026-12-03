@@ -29,7 +29,7 @@ export const GENERAL_PURPOSE_AGENT: BuiltInAgentDef = {
 // 探查子代理:只读、多策略搜索，默认继承主模型，避免猜测网关支持的模型名。
 export const EXPLORE_AGENT: BuiltInAgentDef = {
   agentType: "explore",
-  whenToUse: "只读·彻底探查子代理:多策略搜索代码库/资料,跨多位置与命名惯例,只回提炼后的结论(适合范围广、要点散的调查,可并行派多个)。",
+  whenToUse: "只读·彻底探查子代理:多策略搜索代码库/资料,跨多位置与命名惯例,只回提炼后的结论(适合范围广、要点散的调查)。",
   get model() { return process.env.DAO_EXPLORE_MODEL?.trim() || "inherit"; },
   disallowedTools: ["Agent", "Edit", "Write"],
   omitClaudeMd: true,

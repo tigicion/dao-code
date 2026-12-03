@@ -96,5 +96,23 @@ describe("runAsyncAgentLifecycle", () => {
     expect(patch.status).toBe("failed");
     expect(patch.result).toContain("网络中断");
     expect(patch.result).toContain("跑到一半");
+    expect(patch.result).not.toContain("并发");
+  });
+
+  it.each([
+    ["529 状态码", Object.assign(new Error("API error 529"), { status: 529 })],
+    ["429 限流", Object.assign(new Error("Too Many Requests"), { status: 429 })],
+    ["SSE 流内 E2004 max_concurrency", new Error("SSE error from gw: E2004: max_concurrency reached")],
+  ])("并发/过载失败(%s)时在结果里提示减少同时派发", async (_label, err) => {
+    const taskManager = mkTaskManager();
+    await runAsyncAgentLifecycle({
+      taskId: "task-1", agentId: "agent-1", prompt: "do x", model: "flash",
+      makeStream: () => throwingStream([], err),
+      taskManager,
+    });
+    const [, patch] = taskManager.update.mock.calls[0]!;
+    expect(patch.status).toBe("failed");
+    expect(patch.result).toContain(err.message);
+    expect(patch.result).toContain("同时运行的子代理");
   });
 });
