@@ -1,4 +1,4 @@
-// 从 models.dev 生成安装包内置快照 src/data/models_dev_seed.ts(发版时由 bundle / prepublishOnly 调用)。
+// 从 models.dev 生成安装包内置快照 src/data/models_dev_seed.ts(只在发版时由 prepublishOnly 调用;本地 bundle 不刷新,免得工作区被改脏)。
 // 每次整体重新生成(不合并旧快照),models.dev 下架或标为 deprecated 的模型自然消失。
 // 内容(套餐清单 + 模型属性)没变就不写,避免无谓改动;下载失败保留旧快照,不阻断构建。
 import { readFileSync, writeFileSync } from "node:fs";
