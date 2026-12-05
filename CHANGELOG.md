@@ -17,6 +17,7 @@
 - 删除非 TTY 的 readline REPL:管道 stdin 读完后作为一条一次性提示词运行,管道里的 `/命令` 不再分发。
 - 会话改存 `state.json` + `background.json`(会话锁 `owner.lock`),移除 SQLite / `better-sqlite3`。只有 `session.db` 的旧会话续写时只恢复消息,后台运行不恢复;不带 id 的 `dao -c` 找不到本版本之前创建的会话,请用 `dao -c <id>`。
 - 系统提示的环境段不再列出工具链版本。
+- 工具参数名对齐 Claude Code:`Glob` 的 `glob` 改为 `pattern`,`Read` / `Write` / `Edit` 的 `path` 改为 `file_path`。原因:模型按 Claude Code 的签名调用,频繁传错参数名。读取这些工具 `tool_input.path` / `tool_input.glob` 的钩子脚本需改用新字段名(与 Claude Code 钩子一致)。
 
 ### 变更
 

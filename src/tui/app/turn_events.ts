@@ -38,18 +38,18 @@ function rawActivityLabel(name: string, argsJson: string): string {
   const s = (v: unknown) => (typeof v === "string" ? v : "");
   const q = (v: unknown) => JSON.stringify(s(v));
   switch (name) {
-    case "Read": return `${toolVerb(name)} ${s(a.path)}${a.offset ? ` :${a.offset}` : ""}`;
+    case "Read": return `${toolVerb(name)} ${s(a.file_path)}${a.offset ? ` :${a.offset}` : ""}`;
     case "Grep": return `${toolVerb(name)} ${q(a.pattern)}${a.glob ? ` (${s(a.glob)})` : ""}`;
-    case "Glob": return `${toolVerb(name)} ${s(a.glob)}`;
+    case "Glob": return `${toolVerb(name)} ${s(a.pattern)}`;
     case "Bash": { // 首个非空行 + 余下行数;截断必带 …,避免 `rm -rf <半截路径>` 这种误导性标签
       const cmd = s(a.command).split("\n").map((l) => l.trim()).filter(Boolean);
       return `$ ${truncateWidth(cmd[0] ?? "", 120)}${cmd.length > 1 ? t("ui.tool.cmdMoreLines", cmd.length - 1) : ""}`;
     }
     case "JobOutput": return t("ui.tool.execPoll");
     case "JobStop": return t("ui.tool.execKill");
-    case "Write": return `${toolVerb(name)} ${s(a.path)}`;
-    case "Edit": return `${toolVerb(name)} ${s(a.path)}`;
-    case "MultiEdit": return `${toolVerb(name)} ${s(a.path)}${Array.isArray(a.edits) ? t("ui.tool.editGroups", a.edits.length) : ""}`;
+    case "Write": return `${toolVerb(name)} ${s(a.file_path)}`;
+    case "Edit": return `${toolVerb(name)} ${s(a.file_path)}`;
+    case "MultiEdit": return `${toolVerb(name)} ${s(a.file_path)}${Array.isArray(a.edits) ? t("ui.tool.editGroups", a.edits.length) : ""}`;
     case "WebSearch": return `${toolVerb(name)} ${q(a.query)}`;
     case "WebFetch": return `${toolVerb(name)} ${s(a.url)}`;
     case "TodoWrite": return t("ui.tool.todoWrite");
@@ -127,8 +127,8 @@ export function makeTurnEvents({ reasoningRef, setLive, pushItem, nextId, refres
       if (ok && (name === "Edit" || name === "MultiEdit")) {
         // edit/MultiEdit:红绿 diff(行号来自工具结果,高亮在 Row 渲染)。
         try {
-          const a = JSON.parse(call.function.arguments) as { path?: string; old_string?: string; new_string?: string; edits?: Array<{ old_string: string; new_string: string }> };
-          const path = String(a.path ?? "");
+          const a = JSON.parse(call.function.arguments) as { file_path?: string; old_string?: string; new_string?: string; edits?: Array<{ old_string: string; new_string: string }> };
+          const path = String(a.file_path ?? "");
           // 收集所有 ```diff 块(Edit:1 个;MultiEdit:每编辑 1 个)
           const allDm = [...contentStr.matchAll(/```diff\n([\s\S]*?)\n```/g)];
           const rows = allDm.length ? allDm.flatMap(m => m[1]!.split("\n")) : undefined;

@@ -17,17 +17,17 @@ export const editFileTool = defineTool({
   capability: "write",
   approval: "required",
   schema: z.object({
-    path: z.string().describe("相对工作区根目录的文件路径"),
+    file_path: z.string().describe("相对工作区根目录的文件路径"),
     old_string: z.string().describe("要被替换的原文(需唯一)"),
     new_string: z.string().describe("替换成的新文本"),
     replace_all: z.boolean().optional().describe("是否替换全部出现"),
   }),
   handler: async (args, ctx) => {
-    const abs = resolveWritePath(ctx.cwd ?? ctx.workspaceRoot, args.path);
+    const abs = resolveWritePath(ctx.cwd ?? ctx.workspaceRoot, args.file_path);
     // 同路径"读-改-写"全程持锁:并行编辑同一文件时排队,杜绝丢改动 / 撞临时文件。
     return withFileLock(abs, async () => {
       if (ctx.readFiles && !ctx.readFiles.has(abs)) {
-        throw new Error(`编辑前请先用 Read 读过它:${args.path}`);
+        throw new Error(`编辑前请先用 Read 读过它:${args.file_path}`);
       }
       const raw = await fs.readFile(abs, "utf8");
       // 精确匹配优先;失败后尝试归一化匹配。
@@ -42,11 +42,11 @@ export const editFileTool = defineTool({
       }
       if (count === 0) {
         const hint = diagnoseMismatch(raw, args.old_string);
-        throw new Error(`未找到 old_string:${args.path}${hint ? `。${hint}` : ""}`);
+        throw new Error(`未找到 old_string:${args.file_path}${hint ? `。${hint}` : ""}`);
       }
       if (count > 1 && !args.replace_all) {
         throw new Error(
-          `old_string 在 ${args.path} 出现 ${count} 次,不唯一;用 replace_all,或扩大 old_string 使其唯一——` +
+          `old_string 在 ${args.file_path} 出现 ${count} 次,不唯一;用 replace_all,或扩大 old_string 使其唯一——` +
             `扩大时新增的上下文文字必须原样也写进 new_string,不能只放大 old_string 却不放大 new_string,` +
             `否则会把这部分上下文文字删掉`,
         );
@@ -59,7 +59,7 @@ export const editFileTool = defineTool({
       // 带行号+上下文的 diff hunk(```diff 块):模型可读、TUI 据此渲染(复刻 CC)。
       const hunk = buildEditHunk(raw, oldString, args.new_string);
       const diffBlock = hunk.length ? `\n\`\`\`diff\n${hunk.join("\n")}\n\`\`\`` : "";
-      return msg(`已编辑 ${args.path}(替换 ${args.replace_all ? count : 1} 处,行 ${startLine})${diffBlock}`, `Edited ${args.path} (${args.replace_all ? count : 1} replacement(s), line ${startLine})${diffBlock}`);
+      return msg(`已编辑 ${args.file_path}(替换 ${args.replace_all ? count : 1} 处,行 ${startLine})${diffBlock}`, `Edited ${args.file_path} (${args.replace_all ? count : 1} replacement(s), line ${startLine})${diffBlock}`);
     });
   },
 });

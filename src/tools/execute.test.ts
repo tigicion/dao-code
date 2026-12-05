@@ -305,12 +305,12 @@ describe("describeCall", () => {
   });
   it("write/edit → 中文模式下只显路径", () => {
     setLang("zh");
-    expect(describeCall("Write", '{"path":"a.txt","content":"..."}')).toBe("写入 a.txt");
-    expect(describeCall("Edit", '{"path":"b.ts"}')).toBe("编辑 b.ts");
+    expect(describeCall("Write", '{"file_path":"a.txt","content":"..."}')).toBe("写入 a.txt");
+    expect(describeCall("Edit", '{"file_path":"b.ts"}')).toBe("编辑 b.ts");
   });
   it("write/edit → 英文模式下只显路径", () => {
     setLang("en");
-    expect(describeCall("Write", '{"path":"a.txt","content":"..."}')).toBe("Write a.txt");
-    expect(describeCall("Edit", '{"path":"b.ts"}')).toBe("Edit b.ts");
+    expect(describeCall("Write", '{"file_path":"a.txt","content":"..."}')).toBe("Write a.txt");
+    expect(describeCall("Edit", '{"file_path":"b.ts"}')).toBe("Edit b.ts");
   });
 });

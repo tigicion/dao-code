@@ -17,12 +17,12 @@ export const fileSearchTool = defineTool({
   capability: "read",
   approval: "auto",
   schema: z.object({
-    glob: z.string().describe("文件名/路径 glob"),
+    pattern: z.string().describe("文件名/路径 glob,如 *.ts、src/**/*.test.ts"),
     path: z.string().optional().describe("搜索子目录或具体某个文件,默认工作区根"),
   }),
   handler: async (args, ctx) => {
     const { abs: root } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path ?? ".");
-    const re = globToRegExp(args.glob);
+    const re = globToRegExp(args.pattern);
     const hits: { rel: string; mtime: number }[] = [];
     let scanned = 0;
     for await (const { abs, rel } of walkFiles(root)) {

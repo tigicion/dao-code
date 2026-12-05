@@ -15,12 +15,12 @@ export const readFileTool = defineTool({
   capability: "read",
   approval: "auto",
   schema: z.object({
-    path: z.string().describe("相对工作区根目录的文件路径"),
+    file_path: z.string().describe("相对工作区根目录的文件路径"),
     offset: z.number().int().min(1).optional().describe("起始行号(1-based,含)"),
     limit: z.number().int().min(1).optional().describe("最多读取的行数"),
   }),
   handler: async (args, ctx) => {
-    const { abs } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path);
+    const { abs } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.file_path);
     // 大小护栏:超大文件不整读(防 OOM/爆上下文),提示用 offset/limit 或 Grep。
     const st = await fs.stat(abs);
     const MAX_BYTES = 5 * 1024 * 1024;
@@ -31,7 +31,7 @@ export const readFileTool = defineTool({
       );
     }
     // 图片文件:读原始 buffer → magic bytes 探测格式 → base64 暂存到 ctx(execute.ts 构造 ContentPart[])
-    if (isImagePath(args.path)) {
+    if (isImagePath(args.file_path)) {
       const buf = await fs.readFile(abs);
       if (buf.length > MAX_BYTES) {
         return msg(
@@ -52,8 +52,8 @@ export const readFileTool = defineTool({
       }
       ctx.currentImageData = { base64: buf.toString("base64"), mediaType };
       return msg(
-        `[已读取图片: ${path.basename(args.path)} (${buf.length} bytes, ${mediaType})]`,
-        `[Image loaded: ${path.basename(args.path)} (${buf.length} bytes, ${mediaType})]`,
+        `[已读取图片: ${path.basename(args.file_path)} (${buf.length} bytes, ${mediaType})]`,
+        `[Image loaded: ${path.basename(args.file_path)} (${buf.length} bytes, ${mediaType})]`,
       );
     }
     const raw = await fs.readFile(abs, "utf8");

@@ -38,11 +38,11 @@ const req = (toolName: string, args: object, id = "1"): ApprovalRequest =>
 describe("PermissionGate", () => {
   it("越界写入点'始终允许' → 持久化目录,之后同目录其它文件不再问", async () => {
     const { gate, persisted } = mk("always");
-    const a = JSON.stringify({ path: path.join(outside, "a.txt") });
+    const a = JSON.stringify({ file_path: path.join(outside, "a.txt") });
     expect(gate.decide("Write", a, tool())).toBe("ask");
-    expect(await gate.requestBatch([req("Write", { path: path.join(outside, "a.txt") })])).toEqual(new Map([["1", true]]));
+    expect(await gate.requestBatch([req("Write", { file_path: path.join(outside, "a.txt") })])).toEqual(new Map([["1", true]]));
     expect(persisted.dirs).toEqual([outside]);
-    expect(gate.decide("Write", JSON.stringify({ path: path.join(outside, "b.txt") }), tool())).toBe("allow");
+    expect(gate.decide("Write", JSON.stringify({ file_path: path.join(outside, "b.txt") }), tool())).toBe("allow");
   });
 
   it("'本会话' 只在内存生效,不持久化;子代理 gate 共享", async () => {
@@ -76,14 +76,14 @@ describe("PermissionGate", () => {
 
   it("withOverride 换工作区根(worktree 子代理)", () => {
     const { gate } = mk("deny");
-    const a = JSON.stringify({ path: path.join(outside, "x.ts") });
+    const a = JSON.stringify({ file_path: path.join(outside, "x.ts") });
     expect(gate.decide("Edit", a, tool())).toBe("ask");
     expect(gate.withOverride("default", outside).decide("Edit", a, tool())).toBe("allow");
   });
 
   it("yolo:越界/凭据放行,硬黑名单仍问", () => {
     const { gate } = mk("deny", "bypassPermissions");
-    expect(gate.decide("Write", JSON.stringify({ path: "/usr/local/x" }), tool())).toBe("allow");
+    expect(gate.decide("Write", JSON.stringify({ file_path: "/usr/local/x" }), tool())).toBe("allow");
     expect(gate.decide("Bash", JSON.stringify({ command: "mkfs.ext4 /dev/sda" }), tool())).toBe("ask");
   });
 });

@@ -914,7 +914,7 @@ describe("sanitizeHistoryForResume", () => {
   });
 
   it("合法 JSON 的历史原样返回,不做无谓改写", () => {
-    const goodToolCall = { id: "c0", type: "function" as const, function: { name: "Read", arguments: '{"path": "a.ts"}' } };
+    const goodToolCall = { id: "c0", type: "function" as const, function: { name: "Read", arguments: '{"file_path": "a.ts"}' } };
     const messages = [
       { role: "assistant" as const, content: null, tool_calls: [goodToolCall] },
     ];

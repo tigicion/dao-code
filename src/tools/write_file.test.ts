@@ -15,7 +15,7 @@ afterEach(async () => {
 describe("Write tool", () => {
   it("creates a new file (no read required)", async () => {
     const out = await writeFileTool.handler(
-      { path: "new.txt", content: "hello\nworld" },
+      { file_path: "new.txt", content: "hello\nworld" },
       { workspaceRoot: root, readFiles: new Set() },
     );
     expect(out).toContain("已写入");
@@ -24,7 +24,7 @@ describe("Write tool", () => {
 
   it("creates parent directories as needed", async () => {
     await writeFileTool.handler(
-      { path: "a/b/c.txt", content: "x" },
+      { file_path: "a/b/c.txt", content: "x" },
       { workspaceRoot: root, readFiles: new Set() },
     );
     expect(await fs.readFile(path.join(root, "a/b/c.txt"), "utf8")).toBe("x");
@@ -33,7 +33,7 @@ describe("Write tool", () => {
   it("refuses to overwrite an existing file that was not read", async () => {
     await fs.writeFile(path.join(root, "exists.txt"), "old", "utf8");
     await expect(
-      writeFileTool.handler({ path: "exists.txt", content: "new" }, { workspaceRoot: root, readFiles: new Set() }),
+      writeFileTool.handler({ file_path: "exists.txt", content: "new" }, { workspaceRoot: root, readFiles: new Set() }),
     ).rejects.toThrow(/先用 Read/);
   });
 
@@ -41,7 +41,7 @@ describe("Write tool", () => {
     const abs = path.join(root, "exists.txt");
     await fs.writeFile(abs, "old", "utf8");
     await writeFileTool.handler(
-      { path: "exists.txt", content: "new" },
+      { file_path: "exists.txt", content: "new" },
       { workspaceRoot: root, readFiles: new Set([abs]) },
     );
     expect(await fs.readFile(abs, "utf8")).toBe("new");
@@ -51,15 +51,15 @@ describe("Write tool", () => {
     const abs = path.join(root, "compress.rs");
     await fs.writeFile(abs, "old", "utf8");
     const ctx = { workspaceRoot: root, readFiles: new Set([abs]) };
-    await writeFileTool.handler({ path: "compress.rs", content: "v1" }, ctx);
-    await writeFileTool.handler({ path: "compress.rs", content: "v2" }, ctx);
+    await writeFileTool.handler({ file_path: "compress.rs", content: "v1" }, ctx);
+    await writeFileTool.handler({ file_path: "compress.rs", content: "v2" }, ctx);
     expect(await fs.readFile(abs, "utf8")).toBe("v2");
   });
 
   it("工作区外路径:直接解析并写入(放行交给权限系统,工具不再硬拦)", async () => {
     const extName = `../${path.basename(root)}-ext.txt`; // 唯一的区外新文件
     const out = await writeFileTool.handler(
-      { path: extName, content: "ok" },
+      { file_path: extName, content: "ok" },
       { workspaceRoot: root, readFiles: new Set() },
     );
     const abs = path.resolve(root, extName);
@@ -73,7 +73,7 @@ describe("Write tool", () => {
     const st = await fs.stat(abs);
     const readMeta = new Map([[abs, { mtime: st.mtimeMs - 1000, size: 999 }]]); // 模拟"读时元信息"与现状不符
     await expect(
-      writeFileTool.handler({ path: "exists.txt", content: "new" }, { workspaceRoot: root, readFiles: new Set([abs]), readMeta }),
+      writeFileTool.handler({ file_path: "exists.txt", content: "new" }, { workspaceRoot: root, readFiles: new Set([abs]), readMeta }),
     ).rejects.toThrow(/已被外部改动/);
   });
 
@@ -82,7 +82,7 @@ describe("Write tool", () => {
     await fs.writeFile(abs, "old", "utf8");
     const st = await fs.stat(abs);
     const readMeta = new Map([[abs, { mtime: st.mtimeMs, size: st.size }]]);
-    await writeFileTool.handler({ path: "exists.txt", content: "new" }, { workspaceRoot: root, readFiles: new Set([abs]), readMeta });
+    await writeFileTool.handler({ file_path: "exists.txt", content: "new" }, { workspaceRoot: root, readFiles: new Set([abs]), readMeta });
     expect(await fs.readFile(abs, "utf8")).toBe("new");
   });
 

@@ -131,7 +131,7 @@ const BODY = `# 你是谁
 你手上的工具(互不依赖的调用在同一次回复里并行发出,有依赖的顺序调用):
 {tools}
 
-- 有专用工具就别用 Bash:读文件用 Read(不用 cat/head/sed),按名字找文件用 Glob(参数 glob),按内容搜用 Grep(参数 pattern),局部改用 Edit,新建/整体重写用 Write。Bash 只留给真正需要 shell 的操作。
+- 有专用工具就别用 Bash:读文件用 Read(不用 cat/head/sed),按名字找文件用 Glob,按内容搜用 Grep,局部改用 Edit,新建/整体重写用 Write。Bash 只留给真正需要 shell 的操作。
 - 不要用 Bash 的 cat >/heredoc/echo > 写文件——它绕过路径校验与区外授权,且非原子。
 - Write 覆盖已有文件前先 Read 当前内容,别凭上下文里可能过时的副本整篇覆盖;能用 Edit 就用 Edit。
 - 用 TodoWrite 分解和跟踪多步工作,每完成一项立即标记。

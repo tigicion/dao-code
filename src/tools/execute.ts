@@ -16,12 +16,12 @@ export function describeCall(name: string, argsJson: string): string {
   const en = getLang() === "en";
   switch (name) {
     case "Bash": return `$ ${s(a.command) || name}`;
-    case "Write": return en ? `Write ${s(a.path)}` : `写入 ${s(a.path)}`;
-    case "Edit": return en ? `Edit ${s(a.path)}` : `编辑 ${s(a.path)}`;
+    case "Write": return en ? `Write ${s(a.file_path)}` : `写入 ${s(a.file_path)}`;
+    case "Edit": return en ? `Edit ${s(a.file_path)}` : `编辑 ${s(a.file_path)}`;
     case "WebFetch": return en ? `Fetch ${s(a.url)}` : `抓取 ${s(a.url)}`;
     case "WebSearch": return en ? `Search ${s(a.query)}` : `搜索 ${s(a.query)}`;
     default: {
-      const v = s(a.path) || s(a.command) || s(a.url) || s(a.query);
+      const v = s(a.file_path) || s(a.path) || s(a.command) || s(a.url) || s(a.query);
       return v ? `${name} ${v}` : name;
     }
   }

@@ -312,7 +312,7 @@ describe("runAgent 子代理权限门", () => {
       gate: mkGate("bypassPermissions", () => { promptCalled = true; }),
       agentDef: { agentType: "verify", whenToUse: "", source: "built-in", getSystemPrompt: () => "" } as BuiltInAgentDef,
       runTurn: async (deps) => {
-        decision = deps.gate.decide("Write", '{"path":"/usr/local/x"}', { capability: "write" } as Tool);
+        decision = deps.gate.decide("Write", '{"file_path":"/usr/local/x"}', { capability: "write" } as Tool);
         deps.session.messages.push({ role: "assistant", content: "done" });
       },
     });
@@ -327,7 +327,7 @@ describe("runAgent 子代理权限门", () => {
       gate: mkGate("default"),
       agentDef: { agentType: "x", whenToUse: "", source: "built-in", getSystemPrompt: () => "" } as BuiltInAgentDef,
       runTurn: async (deps) => {
-        decision = deps.gate.decide("Write", '{"path":"/usr/local/x"}', { capability: "write" } as Tool);
+        decision = deps.gate.decide("Write", '{"file_path":"/usr/local/x"}', { capability: "write" } as Tool);
         deps.session.messages.push({ role: "assistant", content: "done" });
       },
     });

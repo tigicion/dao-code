@@ -4,11 +4,11 @@ import type { CallIdentity } from "./rules.js";
 // 返回 null = 该工具无 CC 对应(memory/todo/agent 等),退回 DAO 能力默认放行逻辑。
 const MAP: Record<string, { ccTool: string; arg: string }> = {
   Bash: { ccTool: "Bash", arg: "command" },
-  Read: { ccTool: "Read", arg: "path" },
-  Edit: { ccTool: "Edit", arg: "path" },
-  Write: { ccTool: "Write", arg: "path" },
+  Read: { ccTool: "Read", arg: "file_path" },
+  Edit: { ccTool: "Edit", arg: "file_path" },
+  Write: { ccTool: "Write", arg: "file_path" },
   Grep: { ccTool: "Grep", arg: "path" },
-  Glob: { ccTool: "Glob", arg: "glob" },
+  Glob: { ccTool: "Glob", arg: "pattern" },
   WebFetch: { ccTool: "WebFetch", arg: "url" },
   WebSearch: { ccTool: "WebSearch", arg: "query" },
 };

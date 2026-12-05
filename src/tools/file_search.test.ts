@@ -24,19 +24,19 @@ afterEach(async () => {
 
 describe("Glob tool", () => {
   it("finds top-level files by glob, newest first", async () => {
-    const out = await fileSearchTool.handler({ glob: "*.ts" }, ctx());
+    const out = await fileSearchTool.handler({ pattern: "*.ts" }, ctx());
     const lines = out.split("\n");
     expect(lines).toEqual(["new.ts", "old.ts"]);
   });
 
   it("finds nested files with ** glob", async () => {
-    const out = await fileSearchTool.handler({ glob: "**/*.ts" }, ctx());
+    const out = await fileSearchTool.handler({ pattern: "**/*.ts" }, ctx());
     expect(out).toContain(path.join("sub", "deep.ts"));
     expect(out).toContain("new.ts");
   });
 
   it("returns (无匹配) when nothing matches", async () => {
-    const out = await fileSearchTool.handler({ glob: "*.json" }, ctx());
+    const out = await fileSearchTool.handler({ pattern: "*.json" }, ctx());
     expect(out).toBe("(无匹配)");
   });
 

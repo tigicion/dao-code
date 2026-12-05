@@ -810,7 +810,7 @@ describe("App", () => {
               {
                 id: "c1",
                 type: "function" as const,
-                function: { name: "Edit", arguments: JSON.stringify({ path: "a.ts", old_string: "旧行", new_string: "新行A\n新行B" }) },
+                function: { name: "Edit", arguments: JSON.stringify({ file_path: "a.ts", old_string: "旧行", new_string: "新行A\n新行B" }) },
               },
               { role: "tool", tool_call_id: "c1", content: "已编辑 a.ts(替换 1 处)" },
             );
@@ -836,7 +836,7 @@ describe("App", () => {
       <App {...makeDeps({
         submit: async (_t, { events }) => {
           events.toolResult(
-            { id: "c1", type: "function" as const, function: { name: "Edit", arguments: JSON.stringify({ path: "a.ts", old_string: "  return 1", new_string: "  return 2" }) } },
+            { id: "c1", type: "function" as const, function: { name: "Edit", arguments: JSON.stringify({ file_path: "a.ts", old_string: "  return 1", new_string: "  return 2" }) } },
             { role: "tool", tool_call_id: "c1", content: `已编辑 a.ts(替换 1 处,行 2)\n${diff}` },
           );
           events.assistantDone({ role: "assistant", content: "ok" });
@@ -859,7 +859,7 @@ describe("App", () => {
       <App {...makeDeps({
         submit: async (_t, { events }) => {
           events.toolResult(
-            { id: "c1", type: "function" as const, function: { name: "Read", arguments: JSON.stringify({ path: "a.ts" }) } },
+            { id: "c1", type: "function" as const, function: { name: "Read", arguments: JSON.stringify({ file_path: "a.ts" }) } },
             { role: "tool", tool_call_id: "c1", content: "L1\nL2\nL3" },
           );
           events.assistantDone({ role: "assistant", content: "ok" });
@@ -1019,7 +1019,7 @@ describe("App", () => {
         verbose: true,
         submit: async (_t, { events }) => {
           events.toolResult(
-            { id: "c1", type: "function" as const, function: { name: "Read", arguments: JSON.stringify({ path: "src/foo.ts" }) } },
+            { id: "c1", type: "function" as const, function: { name: "Read", arguments: JSON.stringify({ file_path: "src/foo.ts" }) } },
             { role: "tool", tool_call_id: "c1", content: "line1\nline2" },
           );
           events.assistantDone({ role: "assistant", content: "ok" });
@@ -1273,7 +1273,7 @@ describe("App", () => {
         {...makeDeps({
           submit: async (_t, { events }) => {
             events.toolResult(
-              { id: "c1", type: "function" as const, function: { name: "Read", arguments: JSON.stringify({ path: "src/foo.ts" }) } },
+              { id: "c1", type: "function" as const, function: { name: "Read", arguments: JSON.stringify({ file_path: "src/foo.ts" }) } },
               { role: "tool", tool_call_id: "c1", content: "line1\nline2\nline3" },
             );
             events.assistantDone({ role: "assistant", content: "ok" });
