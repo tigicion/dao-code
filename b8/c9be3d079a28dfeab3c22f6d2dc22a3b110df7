@@ -1,0 +1,63 @@
+src/tools/read_file.ts
+  s_c9122604e6ffb5::t_349fbca842c481 18
+  s_c9122604e6ffb5::t_1ae8bb3711b9fe 23,34,55-56
+src/tools/write_file.test.ts
+  s_c9122604e6ffb5::t_c15990486bc82e 18,27,36,44,54-55,62,76,85
+src/tools/file_search.test.ts
+  s_c9122604e6ffb5::t_c15990486bc82e 27,33,39
+src/tools/file_search.ts
+  s_c9122604e6ffb5::t_1ae8bb3711b9fe 25
+  s_c9122604e6ffb5::t_349fbca842c481 20
+src/tools/edit_file.ts
+  s_c9122604e6ffb5::t_349fbca842c481 20
+  s_c9122604e6ffb5::t_1ae8bb3711b9fe 26,30,45,49,62
+src/agent/loop.test.ts
+  s_c9122604e6ffb5::t_19b236599a88a9 917
+src/permissions/identity.ts
+  s_c9122604e6ffb5::t_349fbca842c481 7-9,11
+src/tools/execute.test.ts
+  s_c9122604e6ffb5::t_19b236599a88a9 308-309,313-314
+src/tools/edit_file.test.ts
+  s_c9122604e6ffb5::t_c15990486bc82e 23,32-33,41,50,59,69,77,86
+src/tui/app/App.test.tsx
+  s_c9122604e6ffb5::t_36b46f05685d94 813,839,862,1022,1276
+src/permissions/engine.test.ts
+  s_c9122604e6ffb5::t_c15990486bc82e 45-46,49-51,54-56,59,64,67-70,72-73,76-77,93-96,100,103-104,106,119
+src/permissions/gate.test.ts
+  s_c9122604e6ffb5::t_04e73229354253 41,79
+  s_c9122604e6ffb5::t_c15990486bc82e 43,45,86
+src/tools/write_file.ts
+  s_c9122604e6ffb5::t_349fbca842c481 18
+  s_c9122604e6ffb5::t_1ae8bb3711b9fe 22,33,41,48
+CHANGELOG.md
+  s_c9122604e6ffb5::t_7c4cd9d7cacf22 20
+src/tools/read_file.test.ts
+  s_c9122604e6ffb5::t_c15990486bc82e 19,26,32,45,53,59,64,71,79,86,94,100
+src/tools/execute.ts
+  s_c9122604e6ffb5::t_349fbca842c481 24
+  s_c9122604e6ffb5::t_04e73229354253 19-20
+src/prompt/system_prompt.ts
+  s_c9122604e6ffb5::t_349fbca842c481 134
+src/agent/runAgent.test.ts
+  s_c9122604e6ffb5::t_c15990486bc82e 315,330
+src/tui/app/turn_events.ts
+  s_c9122604e6ffb5::t_349fbca842c481 41,43,50-52,130-131
+src/tools/registry.test.ts
+  s_c9122604e6ffb5::t_c28da708250f81 76-77,84,89-90,138,142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b8c9be3d079a28dfeab3c22f6d2dc22a3b110df7",
+  "prompts": {},
+  "sessions": {
+    "s_c9122604e6ffb5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e8b0c67b-944a-4cb4-bbc1-bc618d37f90a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "huaruoxu1 <huaruoxu1@jd.com>"
+    }
+  }
+}
