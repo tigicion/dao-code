@@ -1,0 +1,42 @@
+src/tools/registry.ts
+  s_726314ee9534da::t_057f1833aaba36 6
+  s_726314ee9534da::t_f76542bc5c9b0a 242,245
+  s_726314ee9534da::t_026a6682767904 252-257,260-268
+  s_726314ee9534da::t_17c749501c9ba6 269
+src/tools/grep_files.test.ts
+  s_726314ee9534da::t_42dd00a351c3e4 118,121-126
+src/tools/edit_file.ts
+  s_726314ee9534da::t_68b72df97a1692 9
+  s_726314ee9534da::t_4b888064b3ef77 44
+src/tools/registry.test.ts
+  s_726314ee9534da::t_924dd937f71c33 69-85
+src/tools/edit_mismatch.ts
+  s_726314ee9534da::t_6455a948530cbb 106,110-114
+  s_726314ee9534da::t_3944528303ef67 116
+  s_726314ee9534da::t_0dd33c7713621e 70-105,107-109,115,117,121-122,125-130
+  s_726314ee9534da::t_ad37745d38de3f 118,123-124
+  s_726314ee9534da::t_952cc0f2800af0 119-120
+src/tools/edit_mismatch.test.ts
+  s_726314ee9534da::t_c24583a24f7348 2,106-130
+  s_726314ee9534da::t_324823eef1e9a0 131
+src/tools/grep_files.ts
+  s_726314ee9534da::t_33b96dcaf671a1 45
+CHANGELOG.md
+  s_726314ee9534da::t_3abea045f45810 26-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a8673283948d593e99589664ba39ca8c3b4a6c9d",
+  "prompts": {},
+  "sessions": {
+    "s_726314ee9534da": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7ea8a860-4ea3-4290-ac50-7ea0bd45aad6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "huaruoxu1 <huaruoxu1@jd.com>"
+    }
+  }
+}
