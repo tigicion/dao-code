@@ -1,0 +1,26 @@
+src/i18n/messages/zh.ts
+  s_39c3f1cd9ad1ee::t_892a7d90bf6132 219
+src/tui/app/App.tsx
+  s_39c3f1cd9ad1ee::t_892a7d90bf6132 33-34,101,163-164,167,177,504,507,579-586,680
+  s_39c3f1cd9ad1ee::t_3bd802ee9ec27f 407-414
+src/i18n/messages/en.ts
+  s_39c3f1cd9ad1ee::t_892a7d90bf6132 219
+src/tui/app/App.test.tsx
+  s_39c3f1cd9ad1ee::t_b9bd7aff4951f2 1870-1916
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dfb89bd9ad3501c3588085eea11bf4b7ca659327",
+  "prompts": {},
+  "sessions": {
+    "s_39c3f1cd9ad1ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cff7a830-27e4-4250-bd32-c989050dba8a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "huaruoxu1 <huaruoxu1@jd.com>"
+    }
+  }
+}
