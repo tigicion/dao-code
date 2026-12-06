@@ -30,6 +30,8 @@ const modeLabel = (m: string): string => (MODE_KEYS.has(m) ? t("mode." + m) : m)
 const MAX_LIVE_LINES = 12; // 流式动态区尾部行数的【上限】;实际取 liveCap(按屏高自适应)。完成后整段进 <Static>,故不丢内容。
 
 const ACCOUNT_ADD = /^\s*\/accounts?\s+add(?:\s|$)/;
+// 只有"/"后紧跟不含空格/斜杠的一个词才算命令,避免把 /Users/xxx/a.png 这类路径当命令。
+const SLASH_COMMAND = /^\/[^\s/]+(\s|$)/;
 
 export function App(deps: AppDeps) {
   const { exit } = useApp();
@@ -96,6 +98,7 @@ export function App(deps: AppDeps) {
   const [bgRunning, setBgRunning] = useState(0);
   const [bgShells, setBgShells] = useState(0);
   const [queued, setQueued] = useState<string[]>([]); // 运行中排队的用户输入(steering)
+  const [pendingCmds, setPendingCmds] = useState<string[]>([]); // 运行中输入、需等回合结束再执行的斜杠命令
   const [expanded, setExpanded] = useState(!!deps.verbose); // ctrl+o 展开全量(--verbose 启动时默认开)
 
   // 首次 pushItem 时分两步:先单独提交 welcome 进 <Static>,再在下一帧提交真正的 item。
@@ -157,10 +160,11 @@ export function App(deps: AppDeps) {
     deps.register({ approvalPrompt: approval.request, askUser, askChoice });
   }, [deps]);
 
-  async function onSubmit(raw: string) {
+  // deferred:回合结束后补执行的排队命令,不清空用户此刻正在打的草稿。
+  async function onSubmit(raw: string, deferred = false) {
     const text = raw.trim(); // 展示用(可能含 [粘贴#N] 占位)
     const full = expandPastes(text); // 喂模型/命令用(占位展开:文本 → string,图片 → ContentPart[])
-    setField({ text: "", cursor: 0 });
+    if (!deferred) setField({ text: "", cursor: 0 });
     if (!text) return;
     const addingAccount = typeof full === "string" && ACCOUNT_ADD.test(full);
     if (!addingAccount) lastSubmitRef.current = text;
@@ -170,7 +174,7 @@ export function App(deps: AppDeps) {
     // 会把粘贴/拖进来的绝对路径(如 /Users/xxx/Desktop/a.jpeg,同样以 "/" 开头)也当命令处理,
     // 送进 dispatchCommand 找不到匹配,报一句不知所云的"未知命令:/Users/..."。路径这类不像命令的
     // 内容直接落到下面当普通文本发送,让模型看到原文自己判断,而不是被命令分发拦在半路报错。
-    const looksLikeSlashCommand = /^\/[^\s/]+(\s|$)/.test(text);
+    const looksLikeSlashCommand = SLASH_COMMAND.test(text);
     if (typeof full === "string" && (looksLikeSlashCommand || addingAccount)) {
       // Only commands that may mutate execution/history need to stop the turn.
       if (commandNeedsPause(full, deps.commands)) {
@@ -400,6 +404,14 @@ export function App(deps: AppDeps) {
     if (!busy) void flushLeftoverSteering();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, taskTick, queued]);
+  // 回合结束:依次执行运行中排队的斜杠命令(一次性取走,串行跑,避免并发改会话)。
+  useEffect(() => {
+    if (busy || pendingCmds.length === 0) return;
+    const cmds = pendingCmds;
+    setPendingCmds([]);
+    void (async () => { for (const c of cmds) await onSubmit(c, true); })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, pendingCmds]);
 
   // 后台 shell 存在时定期轮询(进程退出不触发 taskTick,需主动刷新计数)。
   useEffect(() => {
@@ -489,9 +501,10 @@ export function App(deps: AppDeps) {
     if (key.escape && (busy || schedulerStatus?.state === "waiting")) {
       // 有还没被消费的排队输入:先只取消这些排队输入,不打断正在跑的回合——第二次 ESC 才真正中断。
       // 取消的内容不回填输入框(和下面"中断当前回合"的回填语义不一样,避免和用户当前草稿混在一起)。
-      if ((deps.scheduler?.cancelQueued() ?? 0) > 0 || queued.length > 0) {
+      if ((deps.scheduler?.cancelQueued() ?? 0) > 0 || queued.length > 0 || pendingCmds.length > 0) {
         deps.drainSteering?.();
         setQueued([]);
+        setPendingCmds([]);
         notice(t("ui.notice.steeringCancelled"));
         return;
       }
@@ -563,6 +576,14 @@ export function App(deps: AppDeps) {
         if (v) {
           const ev = expandPastes(v);
           if (typeof ev === "string" && ACCOUNT_ADD.test(ev)) { void onSubmit(v); return; }
+          // 斜杠命令不当普通文本塞进回合:只读/开关类立即执行;会打断回合的(pauses)和无调度器时,等回合结束再执行。
+          if (SLASH_COMMAND.test(v)) {
+            if (deps.scheduler && !commandNeedsPause(typeof ev === "string" ? ev : v, deps.commands)) { void onSubmit(v); return; }
+            setPendingCmds((q) => [...q, v]);
+            notice(t("ui.notice.commandDeferred", v.slice(0, 50)));
+            setField({ text: "", cursor: 0 });
+            return;
+          }
           if (deps.scheduler) {
             deps.scheduler.submit(ev);
             pushItem({ id: nextId(), kind: "user", text: pastePreview(v) });
@@ -656,7 +677,7 @@ export function App(deps: AppDeps) {
           {/* 唯一的状态行:spinner + 当前活动/动词 + 耗时 + 工具数 + 排队数(长任务也看得见在干嘛)。 */}
           <Text color={c("dim")}>
             {spin} {live.lastActivity || (live.content ? t("ui.live.generating") : verb)}…{" "}
-            ({elapsed}s{live.toolCount > 0 ? ` · ${t("ui.live.toolCount", live.toolCount)}` : ""}{queued.length ? ` · ${t("ui.live.queued", queued.length)}` : ""} · {t("ui.live.interrupt")})
+            ({elapsed}s{live.toolCount > 0 ? ` · ${t("ui.live.toolCount", live.toolCount)}` : ""}{queued.length + pendingCmds.length ? ` · ${t("ui.live.queued", queued.length + pendingCmds.length)}` : ""} · {t("ui.live.interrupt")})
           </Text>
         </Box>
       )}

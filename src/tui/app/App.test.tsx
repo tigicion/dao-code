@@ -1867,6 +1867,53 @@ describe('App shared scheduler', () => {
     } finally { gate.resolve(); ui.unmount(); scheduler.close(); }
   });
 
+  it('真实调度器:运行中输入斜杠命令——只读命令立即执行,pauses 命令等回合结束再执行,都不进模型', async () => {
+    setLang('zh');
+    const { BackgroundRuntime } = await import('../../agent/background_runtime.js');
+    const { SessionScheduler } = await import('../../agent/session_scheduler.js');
+    const { Session } = await import('../../session/session.js');
+    const { deferred } = await import('../../agent/background_test_helpers.js');
+    const runtime = new BackgroundRuntime(); const session = new Session('', 'm'); const gate = deferred<void>();
+    const user = vi.fn(async (text: string | unknown) => { session.addUser(text as string); });
+    const runCommand = vi.fn(async () => ({ handled: true, output: 'ok' }));
+    const scheduler = new SessionScheduler({ runtime, session, save: () => {}, user,
+      run: async (_signal, boundary) => { await gate.promise; await boundary(); return { kind: 'completed' }; } });
+    const ui = render(<App {...makeDeps({ scheduler, runCommand })} />);
+    try {
+      await delay(); scheduler.submit('start'); await delay();
+      ui.stdin.write('/cost'); await delay(); ui.stdin.write('\r'); await delay();
+      expect(runCommand).toHaveBeenCalledWith('/cost');
+      ui.stdin.write('/clear'); await delay(); ui.stdin.write('\r'); await delay();
+      expect(runCommand).not.toHaveBeenCalledWith('/clear');
+      expect(scheduler.status().state).toBe('running'); // 没打断当前回合
+      expect(ui.lastFrame()).toContain('当前回合结束后执行:/clear');
+      expect(scheduler.queuedCount()).toBe(0);
+      gate.resolve(); await scheduler.finished(); await delay(); await delay();
+      expect(runCommand).toHaveBeenCalledWith('/clear');
+      expect(user.mock.calls.map((c) => c[0])).toEqual(['start']); // 命令没被当文本发给模型
+    } finally { gate.resolve(); ui.unmount(); scheduler.close(); }
+  });
+
+  it('运行中排队的命令可被 Esc 取消,且不打断当前回合', async () => {
+    setLang('zh');
+    let sawAbort = false;
+    const runCommand = vi.fn(async () => ({ handled: true }));
+    const ui = render(<App {...makeDeps({
+      runCommand,
+      submit: async (_t, { signal }) => new Promise<void>((_r, reject) => {
+        signal.addEventListener('abort', () => { sawAbort = true; reject(new Error('aborted')); });
+      }),
+    })} />);
+    ui.stdin.write('go'); await delay(); ui.stdin.write('\r'); await delay();
+    ui.stdin.write('/model'); await delay(); ui.stdin.write('\r'); await delay();
+    ui.stdin.write('\x1b'); await delay();
+    expect(sawAbort).toBe(false);
+    expect(ui.lastFrame()).toContain('已取消排队中的补充输入');
+    ui.stdin.write('\x1b'); await delay(); await delay();
+    expect(sawAbort).toBe(true);
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
   it('renders waiting, Esc pauses automatic wakeup, new user input resumes', async () => {
     setLang('zh');
     const { BackgroundRuntime } = await import('../../agent/background_runtime.js');

@@ -216,6 +216,7 @@ export const zh: Record<string, string> = {
   "ui.notice.error": "出错:{0}",
   "ui.notice.cancelled": "已取消。",
   "ui.notice.queued": "⏎ 已排队:{0}",
+  "ui.notice.commandDeferred": "⏎ 当前回合结束后执行:{0}",
   "ui.notice.inputAdded": "已追加，将随下一次模型请求发送。",
   "ui.notice.steeringCancelled": "已取消排队中的补充输入(当前回合继续跑,再按一次 ESC 才会中断它)。",
   "ui.notice.convertedToBackground": "已将 {0} 个前台调用转为后台,完成后会自动通知你。",

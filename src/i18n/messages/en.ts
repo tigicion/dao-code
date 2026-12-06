@@ -216,6 +216,7 @@ export const en: Record<string, string> = {
   "ui.notice.error": "Error: {0}",
   "ui.notice.cancelled": "Cancelled.",
   "ui.notice.queued": "⏎ Queued: {0}",
+  "ui.notice.commandDeferred": "⏎ Will run after the current turn: {0}",
   "ui.notice.inputAdded": "Added to the next model request.",
   "ui.notice.steeringCancelled": "Cancelled queued input (current turn keeps running; press ESC again to interrupt it).",
   "ui.notice.convertedToBackground": "Converted {0} foreground call(s) to background; you'll be notified when they finish.",
