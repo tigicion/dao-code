@@ -66,6 +66,23 @@ describe("ToolRegistry", () => {
     );
   });
 
+  it("多余参数值为空(\"\"/null)→ 静默丢弃,照常执行、不加提示", async () => {
+    // 真实撞见(20261206-101701-w04g):GLM 给 Grep 凭空带了 "output_dir": ""
+    const reg = new ToolRegistry();
+    reg.register(makeEcho());
+    const out = await reg.dispatch("echo", '{"text":"hi","output_dir":"","x":null}', { workspaceRoot: "/tmp" });
+    expect(out).toBe("echo:hi");
+  });
+
+  it("多余参数有值 → 照常执行,结果末尾提示哪些参数被忽略", async () => {
+    const reg = new ToolRegistry();
+    reg.register(makeEcho());
+    const out = await reg.dispatch("echo", '{"text":"hi","multiline":true,"output_dir":""}', { workspaceRoot: "/tmp" });
+    expect(out).toMatch(/^echo:hi\n/);
+    expect(out).toMatch(/已忽略.*multiline/);
+    expect(out).not.toMatch(/output_dir/);
+  });
+
   it("throws when args fail schema validation", async () => {
     const reg = new ToolRegistry();
     reg.register(makeEcho());

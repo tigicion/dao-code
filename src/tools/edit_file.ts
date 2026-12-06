@@ -6,7 +6,7 @@ import { atomicWrite } from "./fs_atomic.js";
 import { buildEditHunk } from "./diff_hunk.js";
 import { withFileLock } from "./file_lock.js";
 import { msg } from "./lang.js";
-import { diagnoseMismatch, findActualString } from "./edit_mismatch.js";
+import { closestRegions, diagnoseMismatch, findActualString } from "./edit_mismatch.js";
 
 export const editFileTool = defineTool({
   name: "Edit",
@@ -41,7 +41,7 @@ export const editFileTool = defineTool({
         }
       }
       if (count === 0) {
-        const hint = diagnoseMismatch(raw, args.old_string);
+        const hint = diagnoseMismatch(raw, args.old_string) ?? closestRegions(raw, args.old_string);
         throw new Error(`未找到 old_string:${args.file_path}${hint ? `。${hint}` : ""}`);
       }
       if (count > 1 && !args.replace_all) {

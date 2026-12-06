@@ -115,11 +115,15 @@ describe("Grep tool", () => {
     expect(keys).toEqual(["context", "glob", "head_limit", "ignore_case", "mode", "only_matching", "path", "pattern"]);
   });
 
-  it("传已删除的参数(如 multiline/offset)明确报错,不静默忽略", async () => {
+  it("传不支持的参数:空值静默忽略;有值照常搜索并提示被忽略,不再整次报错", async () => {
     const r = new ToolRegistry();
     r.register(grepFilesTool);
-    await expect(r.dispatch("Grep", JSON.stringify({ pattern: "foo", multiline: true }), ctx())).rejects.toThrow(/不接受参数 \[multiline\]/);
-    await expect(r.dispatch("Grep", JSON.stringify({ pattern: "foo", offset: 200 }), ctx())).rejects.toThrow(/不接受参数 \[offset\]/);
+    const empty = await r.dispatch("Grep", JSON.stringify({ pattern: "foo", output_dir: "" }), ctx());
+    expect(empty).toContain("a.ts:1:const foo = 1;");
+    expect(empty).not.toMatch(/已忽略/);
+    const withVal = await r.dispatch("Grep", JSON.stringify({ pattern: "foo", multiline: true }), ctx());
+    expect(withVal).toContain("a.ts:1:const foo = 1;");
+    expect(withVal).toMatch(/已忽略.*multiline/);
   });
 
   it("结果被截断时提示如何拿到更多", async () => {

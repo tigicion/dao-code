@@ -3,6 +3,7 @@ import type { ZodTypeAny } from "zod";
 import { toJsonSchema } from "./schema.js";
 import type { Tool, ToolContext, ToolDispatcher } from "./types.js";
 import type { Lang } from "../i18n/i18n.js";
+import { msg } from "./lang.js";
 
 // 半截 JSON 抢救:真实撞见过(20260717-143212-b8wt)单次输出预算不够,模型试图一次性生成
 // 超大内容(如整篇文档塞进 Write 的 content 字段)被硬截断——原来只报一句"invalid JSON
@@ -238,15 +239,31 @@ export class ToolRegistry implements ToolDispatcher {
       throw new Error(`invalid JSON arguments for ${name}`);
     }
 
+    const ignored = ignoredExtraKeys(tool.schema, json);
     let args: unknown;
     try {
-      args = tool.schema.parse(json); // 非法参数抛 ZodError
+      args = tool.schema.parse(json); // 非法参数抛 ZodError(多余字段由 zod 默认丢弃)
     } catch (e) {
       // 非 ZodError(不该发生但兜底)或 ZodError 但 issues 为空:原样抛
       const issues = (e as { issues?: unknown[] }).issues;
       if (!Array.isArray(issues) || issues.length === 0) throw e;
       throw new Error(formatZodError(name, tool.schema, rawArgs, e));
     }
-    return tool.handler(args, ctx);
+    const out = await tool.handler(args, ctx);
+    if (ignored.length === 0) return out;
+    return out + msg(
+      `\n(已忽略 ${name} 不支持的参数 ${ignored.join(", ")},结果未按它们处理)`,
+      `\n(Ignored parameters ${name} does not support: ${ignored.join(", ")}; the result does not reflect them)`,
+    );
   }
+}
+
+// 模型多传、schema 里没有的参数(宽进,同 hermes/pi/dsh):空值(""/null)视为没传,不提示;
+// 有值的照常丢弃执行,但返回给调用方以便在结果末尾告知模型,免得它以为参数生效了。
+function ignoredExtraKeys(schema: ZodTypeAny, json: unknown): string[] {
+  const shape = (schema as { shape?: Record<string, unknown> }).shape;
+  if (!shape || !json || typeof json !== "object" || Array.isArray(json)) return [];
+  return Object.entries(json as Record<string, unknown>)
+    .filter(([k, v]) => !(k in shape) && v !== "" && v !== null && v !== undefined)
+    .map(([k]) => k);
 }

@@ -42,7 +42,7 @@ export const grepFilesTool = defineTool({
     context: z.number().int().min(0).optional().describe("匹配行前后各显示 N 行"),
     head_limit: z.number().int().min(1).optional().describe("最多返回条数,默认 200"),
     only_matching: z.boolean().optional().describe("只返回匹配文本本身(<<...>> 标边界),不受整行截断影响"),
-  }).strict(), // 严格:旧参数(multiline/offset/type…)按习惯传进来时报错,而不是被静默丢掉导致结果悄悄出错
+  }), // 多余参数(如旧的 multiline/offset)不报错:registry 照常执行并在结果末尾提示被忽略
   handler: async (args, ctx) => {
     const { abs: root } = classifyPath(ctx.cwd ?? ctx.workspaceRoot, args.path ?? ".");
     let re: RegExp;
