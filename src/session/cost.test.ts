@@ -50,6 +50,7 @@ describe("人民币计费", () => {
   });
 
   it("MiniMax canonical and lowercase aliases use the official standard baseline", () => {
+    expect(pricesFor("MiniMax-M4")).toEqual({ inputHit: 0.34, inputMiss: 5.44, output: 21.08 });
     expect(pricesFor("MiniMax-M3.1-Flash")).toEqual({ inputHit: 0.102, inputMiss: 1.02, output: 4.08 });
     expect(pricesFor("minimax-m3.1-flash")).toEqual({ inputHit: 0.102, inputMiss: 1.02, output: 4.08 });
     expect(pricesFor("MiniMax-M3")).toEqual({ inputHit: 0.408, inputMiss: 2.04, output: 8.16 });

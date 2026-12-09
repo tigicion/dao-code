@@ -139,8 +139,8 @@ describe("MODELS_BY_PROVIDER", () => {
   it("zhipu coding plan 两档:glm-5.3 + glm-5.3-flash", () => {
     expect(MODELS_BY_PROVIDER.zhipu).toEqual(["glm-5.3", "glm-5.3-flash"]);
   });
-  it("MiniMax direct is Flash-first and keeps M3 as the second owned choice", () => {
-    expect(MODELS_BY_PROVIDER.minimax).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M3"]);
+  it("MiniMax direct retains the Flash default and offers M4 and M3", () => {
+    expect(MODELS_BY_PROVIDER.minimax).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]);
   });
 });
 
@@ -153,6 +153,7 @@ describe("supportsVision", () => {
     expect(supportsVision("glm-5.3-flash")).toBe(true);
   });
   it("MiniMax M3.1 Flash and M3 support image input", () => {
+    expect(supportsVision("MiniMax-M4")).toBe(true);
     expect(supportsVision("MiniMax-M3.1-Flash")).toBe(true);
     expect(supportsVision("MiniMax-M3")).toBe(true);
     expect(supportsVision("minimax-m3.1-flash")).toBe(true);

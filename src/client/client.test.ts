@@ -114,16 +114,19 @@ describe("streamChat", () => {
     expect(sentBody.stream).toBe(true);
   });
 
-  it("normalizes MiniMax M3.1 Flash thinking to the OpenAI reasoning_effort contract", async () => {
+  it.each([
+    ["https://api.minimax.io/v1", "MiniMax-M4"],
+    ["https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash"],
+  ])("normalizes disabled thinking for %s %s", async (baseUrl, model) => {
     let sentBody: any;
     const capturingFetch = (async (_url: string, init: any) => {
       sentBody = JSON.parse(init.body);
       return new Response(sseStream(["data: [DONE]\\n\\n"]), { status: 200 });
     }) as unknown as typeof fetch;
     await run(streamChat({
-      baseUrl: "https://api.minimaxi.com/v1",
+      baseUrl,
       apiKey: "sk",
-      model: "MiniMax-M3.1-Flash",
+      model,
       messages: [{ role: "user", content: "hi" }],
       extra: { thinking: { type: "disabled" } },
       fetchImpl: capturingFetch,

@@ -58,7 +58,7 @@ export const MODELS_BY_PROVIDER: Record<Provider, string[]> = {
   zhipu: ["glm-5.3", "glm-5.3-flash"],
   anthropic: [DEFAULTS.anthropic.model],
   openai: [DEFAULTS.openai.model],
-  minimax: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+  minimax: ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"],
 };
 
 // 支持视觉(图片输入)的模型名集合。按模型粒度精确匹配(跨 provider)。
@@ -74,6 +74,7 @@ export const VISION_MODELS = new Set<string>([
   "kimi-k2.6",
   "kimi-k2.7-code",
   "glm-5.3-flash",
+  "minimax-m4",
   "minimax-m3.1-flash",
   "minimax-m3",
 ]);
