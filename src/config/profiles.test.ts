@@ -59,9 +59,9 @@ describe("migrateConfig · 已下线 provider", () => {
 });
 
 describe("isOfficialEndpoint", () => {
-  it("recognizes direct MiniMax accounts in both regions and retains their saved model", () => {
+  it.each(["https://api.minimax.cn/v1", "https://api.minimaxi.com/v1"])("recognizes direct MiniMax accounts at %s and retains their saved model", (baseUrl) => {
     expect(DEFAULTS.minimax).toEqual({ baseUrl: "https://api.minimax.io/v1", model: "MiniMax-M3.1-Flash" });
-    const profile = { provider: "minimax", baseUrl: "https://api.minimaxi.com/v1", model: "MiniMax-M4" };
+    const profile = { provider: "minimax", baseUrl, model: "MiniMax-M4" };
     expect(isOfficialEndpoint("minimax", DEFAULTS.minimax.baseUrl)).toBe(true);
     expect(officialProviderOf(profile.baseUrl + "/")).toBe("minimax");
     expect(officialProviderOf("https://api.minimax.io.example/v1")).toBeUndefined();

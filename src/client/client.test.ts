@@ -116,6 +116,8 @@ describe("streamChat", () => {
 
   it.each([
     ["https://api.minimax.io/v1", "MiniMax-M4", undefined, "max"],
+    ["https://api.minimax.cn/v1", "MiniMax-M4", undefined, "max"],
+    ["https://api.minimax.cn/v1/", "MiniMax-M4", "none", "low"],
     ["https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash", undefined, "max"],
     ["https://api.minimaxi.com/v1", "MiniMax-M4", "none", "low"],
     ["https://api.minimax.io/v1", "MiniMax-M4", "minimal", "low"],
@@ -124,7 +126,7 @@ describe("streamChat", () => {
     let sentBody: any;
     const capturingFetch = (async (_url: string, init: any) => {
       sentBody = JSON.parse(init.body);
-      return new Response(sseStream(["data: [DONE]\\n\\n"]), { status: 200 });
+      return new Response(sseStream(["data: [DONE]\n\n"]), { status: 200 });
     }) as unknown as typeof fetch;
     await run(streamChat({
       baseUrl,
@@ -139,16 +141,21 @@ describe("streamChat", () => {
     expect(sentBody.thinking).toBeUndefined();
   });
 
-  it("preserves MiniMax gateway and M3 thinking fields for explicit custom requests", async () => {
+  it.each([
+    ["https://gateway.example/v1", "MiniMax-M3.1-Flash"],
+    ["https://api.minimax.cn.example/v1", "MiniMax-M4"],
+    ["https://api.minimax.cn/v1/proxy", "MiniMax-M4"],
+    ["https://api.minimax.cn/v1", "MiniMax-M3"],
+  ])("preserves explicitly configured thinking for %s %s", async (baseUrl, model) => {
     let sentBody: any;
     const capturingFetch = (async (_url: string, init: any) => {
       sentBody = JSON.parse(init.body);
-      return new Response(sseStream(["data: [DONE]\\n\\n"]), { status: 200 });
+      return new Response(sseStream(["data: [DONE]\n\n"]), { status: 200 });
     }) as unknown as typeof fetch;
     await run(streamChat({
-      baseUrl: "https://gateway.example/v1",
+      baseUrl,
       apiKey: "sk",
-      model: "MiniMax-M3.1-Flash",
+      model,
       messages: [{ role: "user", content: "hi" }],
       extra: { thinking: { type: "disabled" } },
       fetchImpl: capturingFetch,

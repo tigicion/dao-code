@@ -41,7 +41,7 @@ export const normalizeBaseUrl = (url: string): string => url.replace(/\/+$/, "")
 export function isOfficialEndpoint(provider: Provider, baseUrl: string): boolean {
   const endpoint = normalizeBaseUrl(baseUrl);
   if (provider === "minimax") {
-    return [DEFAULTS.minimax.baseUrl, "https://api.minimaxi.com/v1"].includes(endpoint.toLowerCase());
+    return [DEFAULTS.minimax.baseUrl, "https://api.minimax.cn/v1", "https://api.minimaxi.com/v1"].includes(endpoint.toLowerCase());
   }
   return endpoint === DEFAULTS[provider].baseUrl;
 }

@@ -24,7 +24,7 @@ const arkItem = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("fetchAccountCatalog", () => {
-  it.each(["https://api.minimax.io/v1", "https://api.minimaxi.com/v1"])("discovers M4 from the MiniMax account at %s", async (baseUrl) => {
+  it.each(["https://api.minimax.io/v1", "https://api.minimax.cn/v1", "https://api.minimaxi.com/v1"])("discovers M4 from the MiniMax account at %s", async (baseUrl) => {
     const fetchImpl = vi.fn(async () => Response.json({ data: [{ id: "MiniMax-M4" }] }));
     const catalog = await discoverModels({ provider: "minimax", baseUrl, key: "test-key" }, { fetchImpl });
     expect(catalog).toEqual({ source: "account", models: [{ id: "MiniMax-M4" }] });
