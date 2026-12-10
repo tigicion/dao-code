@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { runTurn } from "./loop.js";
-import { compactMessages } from "./compact.js";
+import { compactMessages, createCompactor } from "./compact.js";
 import { Session } from "../session/session.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { AssistantMessage, StreamChatOptions, ChatMessage } from "../client/types.js";
@@ -56,11 +56,10 @@ describe("长任务韧性 eval", () => {
     let calls = 0;
     const streamChat = () => { calls++; return boom("DeepSeek API error 529: overloaded"); };
     const s = new Session("SYS", "pro"); s.addUser("go");
-    await runTurn(deps(s, { streamChat })); // 不再 throw,正常 resolve
+    const outcome = await runTurn(deps(s, { streamChat })); // 不再 throw,正常 resolve 为 failed
     expect(calls).toBe(2); // 首次 + 重试一次,不再继续
-    expect(s.messages[0]).toEqual({ role: "system", content: "SYS" });
-    expect(s.messages[1]).toEqual({ role: "user", content: "go" });
-    expect(s.messages.at(-1)!.role).toBe("assistant"); // 收尾消息,不是裸异常
+    expect(outcome.kind).toBe("failed");
+    expect(s.messages).toEqual([{ role: "system", content: "SYS" }, { role: "user", content: "go" }]); // 上下文原样保留
   });
 
   it("致命错误不被吞:400 bad request 返回 failed(不重试)", async () => {
@@ -78,19 +77,21 @@ describe("长任务韧性 eval", () => {
       { role: "user", content: "继续" }, { role: "assistant", content: "ok" },
       { role: "user", content: "再继续" }, { role: "assistant", content: "ok2" },
     ];
-    const out = await compactMessages(msgs, { summarize: async () => "早期做了 X 的一部分" }, "[ ] 完成 X 的剩余部分");
+    const out = await compactMessages(msgs, { summarize: async () => "早期做了 X 的一部分", tailTokens: 0, pinned: "[ ] 完成 X 的剩余部分" });
     expect(out[0]).toEqual({ role: "system", content: "SYS" }); // 系统锚穿过压缩
     expect(out.some((m) => typeof m.content === "string" && m.content.includes("完成 X 的剩余部分"))).toBe(true); // 任务清单穿过
   });
 
-  it("压缩失败兜底:summarize 抛错 → 硬截断,任务仍可继续(不因压缩崩)", async () => {
+  it("超限压缩失败兜底:summarize 抛错 → 硬截断,任务仍可继续(不因压缩崩)", async () => {
     const msgs: ChatMessage[] = [
       { role: "system", content: "SYS" },
       { role: "user", content: "a" }, { role: "assistant", content: "1" },
       { role: "user", content: "b" }, { role: "assistant", content: "2" },
       { role: "user", content: "c" }, { role: "assistant", content: "3" },
     ];
-    const out = await compactMessages(msgs, { summarize: async () => { throw new Error("flash down"); } }, "[ ] 任务X");
+    const c = createCompactor({ summarize: async () => { throw new Error("flash down"); }, tailTokens: () => 0, pinned: () => "[ ] 任务X", isOverflow: () => false });
+    const { messages: out, status } = await c.compact(msgs, "overflow");
+    expect(status).toBe("truncated");
     expect(out[0]).toEqual({ role: "system", content: "SYS" });
     expect(out.some((m) => typeof m.content === "string" && m.content.includes("任务X"))).toBe(true);
     expect(out.length).toBeGreaterThan(1); // 没崩,产出了可继续的消息序列

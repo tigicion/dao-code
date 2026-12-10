@@ -19,13 +19,12 @@ async function* throwingStream(before: ChatMessage[], err: Error): AsyncGenerato
 function mkTaskManager() {
   return {
     appendMessage: vi.fn((_taskId: string, _m: ChatMessage) => true),
-    updateSummary: vi.fn((_taskId: string, _s: string) => true),
     update: vi.fn((_taskId: string, _patch: { status?: "completed" | "failed" | "canceled"; result?: string }) => true),
   };
 }
 
 describe("runAsyncAgentLifecycle", () => {
-  it("两个子代理报模型不存在时结束任务并唤醒主会话，不留在 TaskWait", async () => {
+  it("两个子代理报模型不存在时结束任务并唤醒主会话,不留在等待态", async () => {
     const taskManager = createTaskManager();
     const runtime = new BackgroundRuntime([taskManager]);
     const session = new Session("SYS", "gateway-model");
@@ -33,9 +32,7 @@ describe("runAsyncAgentLifecycle", () => {
     let calls = 0;
     const scheduler = new SessionScheduler({
       runtime, session, save: () => {}, user: async () => {},
-      run: async () => ++calls === 1
-        ? { kind: "waiting", wait: runtime.prepare({ ids: ["a", "b"], mode: "all" }).handle }
-        : { kind: "completed" },
+      run: async () => { calls++; return { kind: "completed" }; },
     });
     try {
       scheduler.submit("review");
@@ -99,29 +96,23 @@ describe("runAsyncAgentLifecycle", () => {
     expect(patch.status).toBe("failed");
     expect(patch.result).toContain("网络中断");
     expect(patch.result).toContain("跑到一半");
+    expect(patch.result).not.toContain("并发");
   });
 
-  it("makeStream 收到缓存安全参数回调时启动摘要,stream 结束后停止", async () => {
+  it.each([
+    ["529 状态码", Object.assign(new Error("API error 529"), { status: 529 })],
+    ["429 限流", Object.assign(new Error("Too Many Requests"), { status: 429 })],
+    ["SSE 流内 E2004 max_concurrency", new Error("SSE error from gw: E2004: max_concurrency reached")],
+  ])("并发/过载失败(%s)时在结果里提示减少同时派发", async (_label, err) => {
     const taskManager = mkTaskManager();
-    const stopFn = vi.fn();
-    const startSummarization = vi.fn(() => ({ stop: stopFn }));
-    const messages: ChatMessage[] = [{ role: "assistant", content: "done" }];
-
     await runAsyncAgentLifecycle({
       taskId: "task-1", agentId: "agent-1", prompt: "do x", model: "flash",
-      makeStream: (onCacheSafeParams) => {
-        onCacheSafeParams({ systemPrompt: "sp", forkContextMessages: [] });
-        return fakeStream(messages);
-      },
+      makeStream: () => throwingStream([], err),
       taskManager,
-      startSummarization,
     });
-
-    expect(startSummarization).toHaveBeenCalledWith(
-      "task-1", "agent-1",
-      { systemPrompt: "sp", messages: [], model: "flash" },
-      expect.any(Function),
-    );
-    expect(stopFn).toHaveBeenCalledTimes(1);
+    const [, patch] = taskManager.update.mock.calls[0]!;
+    expect(patch.status).toBe("failed");
+    expect(patch.result).toContain(err.message);
+    expect(patch.result).toContain("同时运行的子代理");
   });
 });

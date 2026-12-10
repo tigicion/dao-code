@@ -67,3 +67,64 @@ export function diagnoseMismatch(raw: string, oldString: string): string | null 
   }
   return null; // 理论上不会到这:能匹配上又逐字符相同就该是精确匹配,矛盾;稳妥兜底不报诊断
 }
+
+// 精确、形近都匹配不上(多半是模型凭记忆把内容本身写错了):在文件里找和 old_string 最相似的位置,
+// 回带行号的原文片段,让模型照着改正一次到位,不用再 Read(参考 hermes/aider 的 "Did you mean")。
+// 锚点取 old_string 里最长的一行(比首行更有区分度,避开 `}`、`</if>` 这类到处都是的行)。
+const MAX_SCAN_BYTES = 2_000_000;
+const MAX_REGION_LINES = 40;
+
+function bigrams(s: string): Map<string, number> {
+  const m = new Map<string, number>();
+  for (let i = 0; i < s.length - 1; i++) {
+    const b = s.slice(i, i + 2);
+    m.set(b, (m.get(b) ?? 0) + 1);
+  }
+  return m;
+}
+
+// Dice 系数(字符二元组):0~1,对单个字符的增删改不敏感,够用且便宜。
+function similarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const B = bigrams(b);
+  let inter = 0;
+  for (const [k, v] of bigrams(a)) inter += Math.min(v, B.get(k) ?? 0);
+  return (2 * inter) / (a.length + b.length - 2);
+}
+
+export function closestRegions(raw: string, oldString: string, maxResults = 2): string | null {
+  if (raw.length > MAX_SCAN_BYTES) return null;
+  const oldLines = oldString.split("\n");
+  let anchorIdx = -1;
+  for (let i = 0; i < oldLines.length; i++) {
+    if (oldLines[i]!.trim().length > (anchorIdx < 0 ? 0 : oldLines[anchorIdx]!.trim().length)) anchorIdx = i;
+  }
+  if (anchorIdx < 0) return null;
+  const anchor = oldLines[anchorIdx]!.trim();
+  const lines = raw.split("\n");
+  // 锚点行粗筛候选位置,再按整块(old_string 逐行对齐)平均相似度精排——锚点行本身可能正是写错的那行。
+  const hits = lines
+    .map((l, i) => [similarity(anchor, l.trim()), i] as const)
+    .filter(([s]) => s >= 0.5)
+    .map(([, i]) => {
+      const w = i - anchorIdx;
+      const sum = oldLines.reduce((acc, ol, j) => acc + similarity(ol.trim(), (lines[w + j] ?? "").trim()), 0);
+      return [sum / oldLines.length, i] as const;
+    })
+    .sort((a, b) => b[0] - a[0]);
+  const floor = (hits[0]?.[0] ?? 0) - 0.1; // 只附和最佳候选差不多像的,明显更差的是噪音
+  const regions: string[] = [];
+  const taken: [number, number][] = [];
+  for (const [score, i] of hits) {
+    if (score < floor) break;
+    const start = Math.max(0, i - anchorIdx - 1);
+    const end = Math.min(lines.length, start + Math.min(oldLines.length + 2, MAX_REGION_LINES));
+    if (taken.some(([s, e]) => start < e && s < end)) continue; // 和已选片段重叠
+    taken.push([start, end]);
+    regions.push(lines.slice(start, end).map((l, j) => `${String(start + j + 1).padStart(5)}| ${l}`).join("\n"));
+    if (regions.length >= maxResults) break;
+  }
+  if (regions.length === 0) return null;
+  return `文件里最接近的原文如下(行号| 内容,复制时去掉行号前缀),old_string 请照它逐字写:\n${regions.join("\n  ---\n")}`;
+}

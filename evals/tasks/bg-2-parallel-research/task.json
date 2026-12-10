@@ -1,0 +1,5 @@
+{
+  "kind": "local",
+  "desc": "子代理:三个独立调查并行派发并汇总",
+  "prompt": "下面三个问题彼此独立。请把它们交给子代理并行调查(每个问题一个子代理),汇总后把答案写入 answers.json,键名分别为 billing_jp_tax、auth_admin_ttl_seconds、search_stopword_count(值都用数字):\n1) billing 模块里地区 jp 最终生效的税率是多少(小数)?\n2) auth 模块里 admin 角色的 session 有效期是多少秒?\n3) search 模块默认会过滤掉多少个不同的停用词?"
+}

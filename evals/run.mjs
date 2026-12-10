@@ -24,13 +24,13 @@
 // 设计依据(2025-26 评测研究):真实取材;fail2pass+pass2pass 双轨(SWE-bench);隐藏测试防 gaming
 // (ImpossibleBench);pass^k 看可靠性而非能力;去污染靠近期任务。
 
-import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { weightedCompletion } from "./score.mjs";
 import { materializeTrace, findSessionDir } from "./materialize-trace.mjs";
+import { exec as execProc } from "./exec.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, "..");
@@ -40,7 +40,15 @@ const TASKS_DIR = path.join(__dirname, "tasks");
 const RUNS_DIR = path.join(__dirname, "runs"); // 每次跑的轨迹/diff/测试输出落盘,供失败复盘
 const RUNS = Number(process.env.EVAL_RUNS || 3);
 const TIMEOUT = Number(process.env.EVAL_TIMEOUT_MS || 180000);
-const MODEL = process.env.DEEPSEEK_MODEL || "deepseek-v4-pro";
+// dao 只用激活 profile 的模型(不读任何模型环境变量);标题照此显示,真实请求模型以 trace/cache.jsonl 为准。
+async function activeProfileModel() {
+  try {
+    const cfg = JSON.parse(await fs.readFile(path.join(os.homedir(), ".dao", "config.json"), "utf8"));
+    const p = cfg.profiles?.[cfg.activeProfile];
+    return p ? `${p.model}(profile ${cfg.activeProfile}, ${p.provider})` : "未知(无激活 profile)";
+  } catch { return "未知(读不到 ~/.dao/config.json)"; }
+}
+const MODEL = await activeProfileModel();
 
 // docker 是否可用(用于 kind:"docker";不可用就跳过而非崩溃)
 let DOCKER_OK = null;
@@ -55,20 +63,8 @@ const exists = async (p) => { try { await fs.access(p); return true; } catch { r
 const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
 const countTools = (s) => (stripAnsi(s).match(/→ /g) || []).length;
 
-// 跑一个子进程,返回 {code, out}
-function exec(cmd, args, { cwd, input, env } = {}) {
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env } });
-    let out = "";
-    child.stdout?.on("data", (d) => (out += d.toString()));
-    child.stderr?.on("data", (d) => (out += d.toString()));
-    const timer = setTimeout(() => child.kill("SIGKILL"), TIMEOUT);
-    if (input) child.stdin.write(input);
-    child.stdin?.end();
-    child.on("close", (code) => { clearTimeout(timer); resolve({ code, out }); });
-    child.on("error", (e) => { clearTimeout(timer); resolve({ code: 127, out: String(e) }); });
-  });
-}
+// 跑一个子进程,返回 {code, out};超时杀整个进程组(见 exec.mjs)
+const exec = (cmd, args, opts = {}) => execProc(cmd, args, { timeoutMs: TIMEOUT, ...opts });
 
 // 跑 dao(prompt → argv 一次性;input → REPL 管道),自动放行审批。
 function runDao({ cwd, prompt, input }) {

@@ -5,11 +5,9 @@ describe("runBuiltinCommand", () => {
   it("simplify → 质量清理 prompt", () => {
     expect(runBuiltinCommand("simplify", "")?.prompt).toContain("质量清理");
   });
-  it("remember 无参 → 用法;有参 → 含事实 + MemoryWrite", () => {
+  it("remember 无参 → 用法;有参 → 记住:<事实>", () => {
     expect(runBuiltinCommand("remember", "")?.output).toContain("用法");
-    const r = runBuiltinCommand("remember", "用户偏好简洁");
-    expect(r?.prompt).toContain("MemoryWrite");
-    expect(r?.prompt).toContain("用户偏好简洁");
+    expect(runBuiltinCommand("remember", "foo")?.prompt).toBe("记住:foo");
   });
   it("debug-session → 读 .dao/sessions,带问题描述", () => {
     const r = runBuiltinCommand("debug-session", "卡死了");
@@ -19,9 +17,11 @@ describe("runBuiltinCommand", () => {
   it("skillify → 写 .dao/skills + dao 工具名", () => {
     expect(runBuiltinCommand("skillify", "")?.prompt).toContain(".dao/skills");
   });
-  it("batch → 含并行 agent + worktree 隔离指引", () => {
+  it("batch → 同一条消息多次调用 Agent 并行派发,不再提不存在的 tasks/isolate/worktree", () => {
     const r = runBuiltinCommand("batch", "把模块拆成微服务");
-    expect(r?.prompt).toContain("isolate:true");
+    expect(r?.prompt).toContain("同一条消息里多次调用 Agent");
+    expect(r?.prompt).not.toMatch(/isolate|tasks:|worktree/);
+    expect(BUILTIN_COMMANDS.batch?.description).not.toContain("worktree");
     expect(r?.prompt).toContain("把模块拆成微服务");
     expect(runBuiltinCommand("batch", "")?.output).toContain("用法");
   });

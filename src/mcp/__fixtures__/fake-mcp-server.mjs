@@ -1,4 +1,4 @@
-// 测试用的最小 stdio MCP server。connectMcpServers 会以 `node 本文件` 形式 spawn 它。
+// 测试用的最小 stdio MCP server。McpManager 会以 `node 本文件` 形式 spawn 它。
 // 行为:
 //  - 默认:只注册 echo 工具(回显 msg)。现有 连接/重连 测试依赖这个最小形态(tools=1、无 resources/prompts 能力)。
 //  - MCP_FAKE_RICH=1:额外注册一个 resource、一个 prompt、一个触发 elicitation 的工具(测 resources/prompts/elicitation)。
@@ -12,6 +12,9 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 
 const crashFile = process.env.MCP_FAKE_CRASH_FILE;
 const crashOn = process.env.MCP_FAKE_CRASH_ON;
+
+// MCP_FAKE_DELAY_MS:启动前先睡一会(测 init 并行连接)。
+if (process.env.MCP_FAKE_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.MCP_FAKE_DELAY_MS)));
 
 const server = new McpServer({ name: "fake", version: "0.0.1" });
 
@@ -40,6 +43,11 @@ if (process.env.MCP_FAKE_RICH) {
     "greet",
     { description: "打招呼模板", argsSchema: { who: z.string() } },
     async ({ who }) => ({ messages: [{ role: "user", content: { type: "text", text: `say hi to ${who}` } }] }),
+  );
+  server.registerTool(
+    "fail",
+    { description: "总是返回 isError 结果", inputSchema: {} },
+    async () => ({ isError: true, content: [{ type: "text", text: "boom" }] }),
   );
   server.registerTool(
     "ask_name",

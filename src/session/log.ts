@@ -1,5 +1,7 @@
-import { DurableStore, readDurableState, type BackgroundCheckpoint } from "./durable_store.js";
-import { renameSync, appendFileSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
+import type { BackgroundStore, BackgroundCheckpoint } from "./background_store.js";
+import { durableText } from "./durable_file.js";
+import { t } from "../i18n/i18n.js";
+import { appendFileSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 // 规范化路径(解符号链接,如 macOS /var→/private/var),失败则原样返回,用于 cwd 比较。
@@ -7,7 +9,6 @@ const canon = (p: string): string => {
   try { return realpathSync(p); } catch { return p; }
 };
 import type { ChatMessage, Usage } from "../client/types.js";
-import type { Mode } from "../tools/tools_for_mode.js";
 import type { TurnEvents } from "../tui/render.js";
 
 // 会话事件日志(append-only,可观测/可重放)+ 状态快照(崩溃恢复/续跑)。
@@ -22,16 +23,14 @@ export type SessionEvent =
   | { t: "notice"; text: string }
   | { t: "usage"; usage: Usage }
   | { t: "compaction"; before: number; after: number }
-  | { t: "checkpoint"; ref: string; label: string }
   | { t: "turn_end" };
 
 export interface PersistedState {
-  storageVersion?: 2;
   id: string;
   cwd: string;
   model: string;
-  mode: Mode;
   title?: string; // /rename 设置;/resume 列表可显示
+  taskTitle?: string; // 首条任务摘录,独立于手动标题;压缩后仍保留,供终端标签命名。
   messages: ChatMessage[];
   usage: { promptTokens: number; completionTokens: number; cacheHitTokens: number; cacheMissTokens: number };
   updatedAt: number;
@@ -55,7 +54,7 @@ export interface SessionMeta {
 // 从消息里摘出首条纯文本用户消息,压成单行、截到 SUMMARY_LEN 供 /resume 列表展示。
 // 多模态消息(content 是 ContentPart[])跳过——同 transcriptFromMessages 的取舍,只认字符串正文。
 const SUMMARY_LEN = 60;
-function firstUserExcerpt(messages: ChatMessage[]): string | undefined {
+export function firstUserExcerpt(messages: ChatMessage[]): string | undefined {
   const m = messages.find((m) => m.role === "user" && typeof m.content === "string" && (m.content as string).trim());
   if (!m) return undefined;
   const flat = (m.content as string).replace(/\s+/g, " ").trim();
@@ -68,8 +67,8 @@ export interface SessionStore {
   append(e: SessionEvent): void;
   saveState(s: Omit<PersistedState, "id" | "updatedAt" | "done">): void;
   markDone(): void;
-  durable?: DurableStore;
-  bindBackground?(get: () => BackgroundCheckpoint): void;
+  /** 后台执行记录(运行/事件/子代理消息)单独存放在 background.json;每次落 state.json 后同步其检查点。 */
+  bindBackground?(store: BackgroundStore, get: () => BackgroundCheckpoint): void;
   close?(): void;
 }
 
@@ -80,45 +79,43 @@ function genId(): string {
   return `${stamp}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function createSessionStore(baseDir: string, id?: string, options?: { cwd: string; durable: true }): SessionStore {
+export function createSessionStore(baseDir: string, id?: string): SessionStore {
   const sid = id ?? genId();
   const dir = path.join(baseDir, sid);
   try { mkdirSync(dir, { recursive: true }); } catch {}
-  const durable = options ? new DurableStore(dir,sid,options.cwd) : undefined;
+  let bgStore: BackgroundStore | undefined;
   let background: (() => BackgroundCheckpoint) | undefined;
   const eventsPath = path.join(dir, "events.jsonl");
   const statePath = path.join(dir, "state.json");
   const metaPath = path.join(dir, "meta.json");
-  let last: PersistedState | null = durable?.state() ?? null;
+  let last: PersistedState | null = null;
   const flush = () => {
     if (!last) return;
-    durable?.save(last,background?.());
-    // V2 exports are history only: old binaries must not auto-resume live V2 work.
-    try {
-      writeFileSync(statePath + ".tmp", JSON.stringify(durable ? {...last,done:true,formatVersion:2} : last));
-      renameSync(statePath + ".tmp", statePath);
-    } catch(error) { if(!durable)throw error; }
+    // 先写临时文件再 rename:写到一半崩溃时 state.json 仍是上一份完整快照。
+    durableText(statePath, JSON.stringify(last));
     // 同步写轻量 meta(秒列用):只含元信息,不含 messages。
     try {
       const meta: SessionMeta = {
-        id: last.id, cwd: last.cwd, title: last.title, updatedAt: last.updatedAt, done: durable ? true : last.done,
+        id: last.id, cwd: last.cwd, title: last.title, updatedAt: last.updatedAt, done: last.done,
         messageCount: last.messages.length,
         userMessageCount: last.messages.filter((m) => m.role === "user").length,
-        summary: firstUserExcerpt(last.messages),
+        summary: last.taskTitle ?? firstUserExcerpt(last.messages),
       };
       writeFileSync(metaPath, JSON.stringify(meta));
     } catch {}
+    // 后台检查点在 state.json 之后落:中间崩溃最多重复送达一次后台结果,不会丢。
+    if (bgStore && background) bgStore.saveBackground(background());
   };
-  return {
+  const store: SessionStore = {
     id: sid,
-    dir, durable,
-    bindBackground(get) { background=get; },
-    close() { durable?.close(); },
+    dir,
+    bindBackground(db, get) { bgStore = db; background = get; },
+    close() { bgStore?.close(); },
     append(e) {
       try { appendFileSync(eventsPath, JSON.stringify({ ...e, ts: Date.now() }) + "\n"); } catch {}
     },
     saveState(s) {
-      last = { id: sid, updatedAt: Date.now(), done: false, ...s, ...(durable ? {storageVersion:2 as const} : {}) };
+      last = { id: sid, updatedAt: Date.now(), done: false, ...s };
       flush();
     },
     markDone() {
@@ -129,15 +126,22 @@ export function createSessionStore(baseDir: string, id?: string, options?: { cwd
       }
     },
   };
+  return store;
 }
 
 export function loadState(baseDir: string, id: string): PersistedState | null {
-  if(existsSync(path.join(baseDir,id,"session.db"))) return readDurableState(path.join(baseDir,id)) ?? null;
   try {
     return JSON.parse(readFileSync(path.join(baseDir, id, "state.json"), "utf8")) as PersistedState;
   } catch {
     return null;
   }
+}
+
+/** loadState 读不到时给用户看的原因:state.json 在但解析不了、旧版只有 session.db、其余按未找到。 */
+export function resumeFailure(baseDir: string, id: string): string {
+  const dir = path.join(baseDir, id);
+  if (existsSync(path.join(dir, "state.json"))) return t("session.resume.corrupt", id);
+  return existsSync(path.join(dir, "session.db")) ? t("session.resume.legacyNoState", id) : t("session.resume.notFound", id);
 }
 
 // 把一组 TurnEvents 包一层:在转发给内层(渲染)的同时,把关键事件写进会话日志。
@@ -175,10 +179,6 @@ export function logEvents(inner: TurnEvents, store: SessionStore): TurnEvents {
 
 // 轻量读取会话元信息(秒列用)。优先 meta.json;旧会话无 meta 时回退从 state.json 派生(兼容)。
 export function loadMeta(baseDir: string, id: string): SessionMeta | null {
-  if(existsSync(path.join(baseDir,id,"session.db"))) {
-    const st=loadState(baseDir,id);
-    return st ? {id:st.id,cwd:st.cwd,title:st.title,updatedAt:st.updatedAt,done:st.done,messageCount:st.messages.length,userMessageCount:st.messages.filter(m=>m.role==="user").length,summary:firstUserExcerpt(st.messages)} : null;
-  }
   try {
     return JSON.parse(readFileSync(path.join(baseDir, id, "meta.json"), "utf8")) as SessionMeta;
   } catch {
@@ -187,7 +187,7 @@ export function loadMeta(baseDir: string, id: string): SessionMeta | null {
     return {
       id: st.id, cwd: st.cwd, title: st.title, updatedAt: st.updatedAt, done: st.done,
       messageCount: st.messages.length, userMessageCount: st.messages.filter((m) => m.role === "user").length,
-      summary: firstUserExcerpt(st.messages),
+      summary: st.taskTitle ?? firstUserExcerpt(st.messages),
     };
   }
 }

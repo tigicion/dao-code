@@ -1,11 +1,11 @@
-import { toolExecution } from "../session/tool_execution.js";
+import { toolBatch } from "../session/tool_execution.js";
 import type { ToolCall, ToolMessage } from "../client/types.js";
 import type { Capability, ToolContext } from "./types.js";
 import type { ToolRegistry } from "./registry.js";
 import type { ApprovalGate, ApprovalRequest } from "../approval/types.js";
-import { isSensitiveCall, isDangerousCall } from "../permissions/engine.js";
+import { commandOf } from "../permissions/engine.js";
+import { hardlineReason } from "../permissions/hardline.js";
 import { auditDecision } from "../permissions/audit.js";
-import { rememberRule } from "../permissions/identity.js";
 import { getLang } from "../i18n/i18n.js";
 
 // 给审批/展示用的人类可读摘要:命令保留【真实换行】(而非原始 JSON 的字面 \n),路径类只显路径。
@@ -16,25 +16,24 @@ export function describeCall(name: string, argsJson: string): string {
   const en = getLang() === "en";
   switch (name) {
     case "Bash": return `$ ${s(a.command) || name}`;
-    case "Write": return en ? `Write ${s(a.path)}` : `写入 ${s(a.path)}`;
-    case "Edit": return en ? `Edit ${s(a.path)}` : `编辑 ${s(a.path)}`;
-    case "NotebookEdit": return en ? `Edit notebook ${s(a.path)}` : `编辑笔记本 ${s(a.path)}`;
+    case "Write": return en ? `Write ${s(a.file_path)}` : `写入 ${s(a.file_path)}`;
+    case "Edit": return en ? `Edit ${s(a.file_path)}` : `编辑 ${s(a.file_path)}`;
     case "WebFetch": return en ? `Fetch ${s(a.url)}` : `抓取 ${s(a.url)}`;
     case "WebSearch": return en ? `Search ${s(a.query)}` : `搜索 ${s(a.query)}`;
     default: {
-      const v = s(a.path) || s(a.command) || s(a.url) || s(a.query);
+      const v = s(a.file_path) || s(a.path) || s(a.command) || s(a.url) || s(a.query);
       return v ? `${name} ${v}` : name;
     }
   }
 }
 
-// 并发安全(参考 的 isConcurrencySafe):只读/网络/plan 类不改工作区文件、无副作用顺序问题 → 可并行;
+// 并发安全(参考 的 isConcurrencySafe):只读/网络类不改工作区文件、无副作用顺序问题 → 可并行;
 // write/exec 改文件或有外部副作用 → 作"屏障":独占执行,不与任何工具并发(防 race / 不确定状态)。
-const SAFE_CAPS = new Set<Capability>(["read", "network", "plan"]);
+const SAFE_CAPS = new Set<Capability>(["read", "network"]);
 const MAX_CONCURRENCY = 8; // 安全工具批的并发上限,避免一口气打满 fd / 连接
 
 // 工具结果是否表示失败(非零退出/超时/中断/Error)——用于错误级联、审计 ok 判定、反思层失败信号。
-export const looksFailed = (content: string): boolean =>
+const looksFailed = (content: string): boolean =>
   content.startsWith("Error") || /\[exit ([1-9]\d*)\]|\[超时|\[已中断\]/.test(content);
 
 // PreToolUse 钩子产物(== ctx.preToolHook 的返回);executeToolCalls 在裁决阶段每工具只跑一次,
@@ -47,7 +46,7 @@ function applyUpdatedInput(argsJson: string, outcome: PreHookOutcome | undefined
   return outcome?.updatedInput ? JSON.stringify(outcome.updatedInput) : argsJson;
 }
 
-async function dispatchUnjournaled(
+async function dispatchOne(
   tc: ToolCall,
   registry: ToolRegistry,
   ctx: ToolContext,
@@ -81,22 +80,10 @@ async function dispatchUnjournaled(
     }
     return { role: "tool", tool_call_id: tc.id, content };
   } catch (err) {
-    if (name === "TaskWait") ctx.rollbackTaskWait?.();
     const errMsg = `Error: ${(err as Error).message}`;
     audit(errMsg);
     return { role: "tool", tool_call_id: tc.id, content: errMsg };
   }
-}
-
-async function dispatchOne(tc: ToolCall, registry: ToolRegistry, ctx: ToolContext, preOutcome?: PreHookOutcome, effectiveArgs?: string): Promise<ToolMessage> {
-  const store=ctx.durableStore;
-  if(!store)return dispatchUnjournaled(tc,registry,ctx,preOutcome,effectiveArgs);
-  const scope=ctx.toolScope??"root";
-  const cached=store.beforeTool({scope,id:tc.id,name:tc.function.name,args:effectiveArgs??tc.function.arguments},registry.get(tc.function.name)?.capability!=="read");
-  if(cached)return cached;
-  const result=await toolExecution.run({scope,id:tc.id},()=>dispatchUnjournaled(tc,registry,ctx,preOutcome,effectiveArgs));
-  store.afterTool(scope,tc.id,result);
-  return result;
 }
 
 const rejectMsg = (tc: ToolCall, content: string): ToolMessage => ({
@@ -107,7 +94,7 @@ const rejectMsg = (tc: ToolCall, content: string): ToolMessage => ({
 
 // 权限感知 + 并发安全地执行一批 tool_call:
 // - 裁决:allow 待运行 / deny 直接拦截回灌 / ask 合并审批后定夺
-// - 执行:安全工具(read/network/plan)成批并行(限 MAX_CONCURRENCY);write/exec 作屏障独占运行
+// - 执行:安全工具(read/network)成批并行(限 MAX_CONCURRENCY);write/exec 作屏障独占运行
 // - 结果按原顺序返回
 export async function executeToolCalls(
   toolCalls: ToolCall[],
@@ -115,27 +102,17 @@ export async function executeToolCalls(
   ctx: ToolContext,
   gate: ApprovalGate,
 ): Promise<ToolMessage[]> {
-  if (toolCalls.length > 1 && toolCalls.some((tc) => tc.function.name === "TaskWait")) {
-    const others = toolCalls.filter((tc) => tc.function.name !== "TaskWait");
-    const completed = others.length ? await executeToolCalls(others, registry, ctx, gate) : [];
-    const byId = new Map(completed.map((m) => [m.tool_call_id, m]));
-    return toolCalls.map((tc) => byId.get(tc.id) ?? rejectMsg(tc, "Error: TaskWait 必须单独调用,本批未登记等待。"));
-  }
-  const results = new Map<string, ToolMessage>();
+  // 这批调用启动的后台任务记为同一批(以首个调用 id 标识),同批成功结果攒齐再唤醒模型。
+  return toolBatch.run(toolCalls[0]?.id ?? "", () => executeBatch(toolCalls, registry, ctx, gate));
+}
 
-  // -1. headless 会话"第一步必须先用 TodoWrite"硬拦截(ctx.todoWriteRequired 字段背景见
-  // types.ts):这一批里含 TodoWrite → 标记完成,本批其余调用照常放行;不含 → 整批拒绝执行,
-  // 一条都不派发。只检查"第一步",done 置为 true 后本会话不再检查。
-  if (ctx.headless && ctx.todoWriteRequired && !ctx.todoWriteRequired.done) {
-    if (toolCalls.some((tc) => tc.function.name === "TodoWrite")) {
-      ctx.todoWriteRequired.done = true;
-    } else {
-      const reason = "[操作被拒绝] 这是无人值守的 headless 会话,运行时要求第一步必须先调用 " +
-        "TodoWrite 把任务拆成具体子步骤——本次调用未执行,请先建计划再继续。";
-      for (const tc of toolCalls) results.set(tc.id, rejectMsg(tc, reason));
-    }
-  }
-  const runnable = toolCalls.filter((tc) => !results.has(tc.id));
+async function executeBatch(
+  toolCalls: ToolCall[],
+  registry: ToolRegistry,
+  ctx: ToolContext,
+  gate: ApprovalGate,
+): Promise<ToolMessage[]> {
+  const results = new Map<string, ToolMessage>();
 
   // 0. PreToolUse 钩子:每工具只跑一次,缓存结果(裁决阶段 block/permissionDecision 与派发阶段
   //    updatedInput/additionalContext 共用同一次执行,绝不重复跑 hook 命令)。
@@ -143,57 +120,42 @@ export async function executeToolCalls(
   // 先 apply 再 gate.decide/敏感检测,杜绝"按原参放行、按改写参(可能 rm -rf)执行"的绕过。
   const preHooks = new Map<string, PreHookOutcome>();
   const effArgs = new Map<string, string>(); // tc.id → updatedInput apply 后的最终入参
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     let outcome: PreHookOutcome | undefined;
-    if(ctx.preToolHook) {
-      const store=ctx.durableStore,scope=ctx.toolScope??"root",id=`${tc.id}:prehook`;
-      const cached=store?.beforeTool({scope,id,name:`PreToolUse:${tc.function.name}`,args:tc.function.arguments},true);
-      if(cached)outcome=JSON.parse(String(cached.content));
-      else {
-        outcome=await ctx.preToolHook(tc.function.name,tc.function.arguments);
-        store?.afterTool(scope,id,{role:"tool",tool_call_id:id,content:JSON.stringify(outcome??{})});
-      }
-    }
+    if (ctx.preToolHook) outcome = await ctx.preToolHook(tc.function.name, tc.function.arguments);
     if (outcome) preHooks.set(tc.id, outcome);
     effArgs.set(tc.id, applyUpdatedInput(tc.function.arguments, outcome));
   }
 
   // 1. 逐次裁决:产出"待运行"集合与即时拒绝消息。
-  // async for-of:Bash 的 Bash 工具需 AST 解析(精确子命令提取 + too-complex fail-closed)。
   const gatedRequests: ApprovalRequest[] = [];
   const toRun = new Set<string>();
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     const tool = registry.get(tc.function.name);
     const args = effArgs.get(tc.id)!; // 最终入参(已 apply updatedInput);裁决一律基于它
-    let decision = tool ? await gate.decideAsync(tc.function.name, args, tool) : "allow";
+    let decision = tool ? gate.decide(tc.function.name, args, tool) : "allow";
     const cap0 = tool?.capability ?? "unknown";
     // PreToolUse 钩子的"最后一公里"裁决覆盖规则判定:
-    // block/deny 最强(直接拒);ask 强制人工审批;allow 仅在非敏感/非危险时把 ask 降为放行,绝不覆盖规则 deny。
+    // block/deny 最强(直接拒);ask 强制人工审批;allow 可把 ask 降为放行,但硬黑名单除外。
     const hook = preHooks.get(tc.id);
     if (hook?.block || hook?.permissionDecision === "deny") decision = "deny";
     else if (hook?.permissionDecision === "ask" && decision !== "deny") decision = "ask";
     else if (hook?.permissionDecision === "allow" && decision === "ask") {
-      const risky = isSensitiveCall(tc.function.name, args) || isDangerousCall(tc.function.name, args);
-      if (!risky) decision = "allow";
+      const cmd = commandOf(tc.function.name, args);
+      if (!(cmd && hardlineReason(cmd))) decision = "allow";
     }
     if (decision === "allow") { toRun.add(tc.id); ctx.permAudit?.decided(tc.function.name, cap0, "allow", "rule"); }
     else if (decision === "deny") {
       const reason = hook?.block || hook?.permissionDecision === "deny"
         ? `[被 hook 阻止] ${hook.reason || "权限被 hook 拒绝(deny)。"}`
-        : "该操作被权限规则拒绝(deny)。deny 是不可协商的硬拦截,无法通过用户同意覆盖--不要重试、不要询问用户能否执行。如需放行,请用户在 .dao/settings.json 调整 permissions。";
+        : "该操作被工具自身的安全检查拒绝(deny),无法通过用户同意覆盖--不要重试同一调用。";
       results.set(tc.id, rejectMsg(tc, reason)); ctx.permAudit?.decided(tc.function.name, cap0, "deny", "rule");
     }
     else {
-      // sensitive=true 标记敏感目标/危险命令:auto 模式跳过分类器直接走人工;
-      // dangerous=true 标记极端危险命令(rm -rf /、提权等)——子开关开启后仍要确认,
-      // 审批界面据此不提供"开启敏感操作整体放行"选项。
-      const sensitive = isSensitiveCall(tc.function.name, args) || isDangerousCall(tc.function.name, args);
-      const dangerous = isDangerousCall(tc.function.name, args);
+      // 硬黑名单/凭据等标记与"始终允许"的记忆键由 gate.requestBatch 补全。
       gatedRequests.push({
         id: tc.id, toolName: tc.function.name, capability: tool!.capability,
         summary: describeCall(tc.function.name, args), argsJson: args,
-        sensitive, dangerous,
-        noPersist: rememberRule(tc.function.name, args) === null, // 记不成规则 → 才不提供"始终允许"
       });
     }
   }
@@ -204,19 +166,13 @@ export async function executeToolCalls(
   for (const r of gatedRequests) {
     const tc = toolCalls.find((t) => t.id === r.id)!;
     const capA = registry.get(tc.function.name)?.capability ?? "unknown";
-    // 区分这次是分类器自动放行的还是真弹窗问了人——gate 没实现该方法(如测试假 gate)时默认按
-    // "human"记,宁可高估打扰次数也不能把真人审批悄悄记成分类器。
-    const source = gate.lastApprovalSource?.(tc.id) ?? "human";
-    if (approvals.get(tc.id)) { toRun.add(tc.id); ctx.permAudit?.decided(tc.function.name, capA, "ask-approved", source); }
-    // 走到这里的拒绝都是人工审批里用户选了"否"(auto 模式不再自动拒绝,拿不准的会转人工;
-    // 分类器本身从不产出"拒绝",denied 恒为 human)。
+    if (approvals.get(tc.id)) { toRun.add(tc.id); ctx.permAudit?.decided(tc.function.name, capA, "ask-approved", "human"); }
     else { results.set(tc.id, rejectMsg(tc, "用户拒绝执行该工具。")); ctx.permAudit?.decided(tc.function.name, capA, "ask-denied", "human"); }
   }
 
   // S3.3 审计:记录写/执行/网络类工具的最终裁决(放行/拒绝)到 .dao/audit.log。
-  // 只覆盖 runnable(headless TodoWrite 硬拦截拒绝的调用从未进入权限裁决,不在这里记)。
   const auditIso = new Date().toISOString();
-  for (const tc of runnable) {
+  for (const tc of toolCalls) {
     const cap = registry.get(tc.function.name)?.capability;
     if (cap === "write" || cap === "exec" || cap === "network") {
       auditDecision(ctx.workspaceRoot, auditIso, {

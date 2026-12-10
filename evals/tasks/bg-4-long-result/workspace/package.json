@@ -1,0 +1,2 @@
+{ "name": "digest-tool", "version": "0.3.1", "type": "module", "private": true, "license": "MIT",
+  "bin": { "digest": "src/cli.mjs" } }

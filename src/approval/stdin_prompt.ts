@@ -1,6 +1,6 @@
 import type { ApprovalDecision, ApprovalPrompt, ApprovalRequest } from "./types.js";
 
-// 用注入的 ask(prompt→一行回答)构建审批提示函数,与 REPL 共用同一 stdin。
+// 用注入的 ask(prompt→一行回答)构建审批提示函数,与信任问答共用同一 stdin。
 // isInteractive=false(无 TTY,如 headless/argvPrompt 一次性调用)时直接拒绝、绝不触碰 stdin——
 // 曾经不分场景一律尝试读 stdin,在没有真实终端的容器里读行为不稳定(有的请求能读到"关闭"信号
 // 立即当空串处理成拒绝,某次却卡住不返回,连 harbor 自己的 timeout 强制取消都没能救回来)。
@@ -13,18 +13,13 @@ export function makeApprovalPrompt(ask: (prompt: string) => Promise<string>, isI
         out.set(req.id, "deny");
         continue;
       }
-      const hint = req.sensitive
-        ? (req.dangerous
-          ? "[y]是(仅本次) [n]否" // 极端危险:不提供始终允许
-          : "[y]是(仅本次) [a]始终允许(同类不再问) [n]否")
-        : "[y]是(允许一次) [a]始终允许(记住,同类不再问) [n]否";
+      const once = req.dangerous || req.noPersist; // 没有可记的键:只能仅本次
+      const hint = once ? "[y]仅本次 [n]否" : "[y]仅本次 [s]本会话 [a]始终允许 [n]否";
       const ans = (await ask(`\n需要批准:${req.summary}\n  ${hint} > `))
         .trim()
         .toLowerCase();
-      // 极端危险命令(dangerous)不接受"始终允许"——提示里没给 [a],按了也当拒绝。
       const decision: ApprovalDecision =
-        req.dangerous ? (ans === "y" ? "once" : "deny")
-        : ans === "y" ? "once" : ans === "a" ? "always" : "deny";
+        ans === "y" ? "once" : once ? "deny" : ans === "s" ? "session" : ans === "a" ? "always" : "deny";
       out.set(req.id, decision);
     }
     return out;

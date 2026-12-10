@@ -13,7 +13,7 @@
 
 ![Dao Code demo](docs/assets/demo.gif)
 
-Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读代码、写代码、跑命令、修 bug,边流式展示推理与工具调用,边在审批门下安全执行,直到任务做完。它面向 **DeepSeek V4**(1M 上下文),中文优先,灵感来自 Claude Code,但走的是另一条路——**不靠贵模型堆体验,而是充分发挥 DeepSeek 的高性价比与极低缓存定价:通过工程化的字节稳定前缀与缓存复用 fork,让跨会话记忆与全程自我纠错几乎不增加 token 开销。**
+Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读代码、写代码、跑命令、修 bug,边流式展示推理与工具调用,边在审批门下安全执行,直到任务做完。它面向 **DeepSeek V4**(1M 上下文),中文优先,灵感来自 Claude Code,但走的是另一条路——**不靠贵模型堆体验,而是充分发挥 DeepSeek 的高性价比与极低缓存定价:通过工程化的字节稳定前缀,让跨会话记忆几乎不增加 token 开销。**
 
 ---
 
@@ -30,7 +30,7 @@ Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读�
 ### 💰 成本
 
 - **单价低** —— DeepSeek 处于主流可用模型的最低价位档,输入/输出单价都远低于第一梯队闭源模型。
-- **缓存再砍一截** —— DeepSeek 前缀缓存命中价 ≈ 未命中的约 **1/120**(低约两个数量级)。Dao Code 把系统前缀 / 工具表 / 记忆按【逐字节稳定】铺排,反思与记忆都走复用缓存的 fork,让命中率持续走高。
+- **缓存再砍一截** —— DeepSeek 前缀缓存命中价 ≈ 未命中的约 **1/120**(低约两个数量级)。Dao Code 把系统前缀 / 工具表 / 记忆索引在会话内按【逐字节稳定】铺排,让命中率持续走高。
 - **实测(真实开源 bug-fix,非玩具演示)** —— 7 道 SWE-bench 风格任务(valibot / date-fns / es-toolkit / sqlglot / hono),合计 **389 万输入 tok**,**聚合缓存命中 95.8%**(单任务 85.4%–97.7%)。DeepSeek V4 Pro 现价下,**一次完整功能开发(读+改+测+自审)¥0.07–0.21、均 ¥0.15**,7 任务合计 **¥1.07**。每个数都可追溯到 `evals/runs/<task>/run-1/agent.log`,`/cost` 随时复看。
 - **对标 Claude Code 的成本** —— 把这 7 个任务的**同一 token 轨迹**按各家官方单价各算一遍(并把 Dao Code 的高命中率一并算给 Claude、对它有利),总成本仍 **比 Claude Opus 4.8 省 ~30×、比 Sonnet 4.6 省 ~18×**。
 
@@ -50,8 +50,8 @@ Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读�
 
 ### 🧠 体验
 
-- **可信的记忆 + 反思层** —— 跨会话记住你的偏好与项目约定,且**每次启动按当前代码确定性校验**:过期的剔除、变了的标注,而非盲目堆历史(别家记得住,但会记错)。卡住时自我审视、跑偏时拉回方向。三者都以**复用主前缀缓存的 fork 子代理**实现——提质,却几乎不额外烧钱。
-- **长任务不跑偏、不撞墙** —— 接近上下文上限自动压缩穿越、每 N 轮周期性纠偏防 scope 蔓延,自主跑很久也稳得住。
+- **看得见的记忆** —— 跨会话记住你的偏好、纠正与项目背景,存成**你能直接打开、编辑的 Markdown 文件**;每次写入和删除都是对话里可见的普通工具调用,没有后台暗中抽取。
+- **长任务不撞墙** —— 接近上下文上限自动压缩,任务清单穿越压缩,自主跑很久也稳得住。
 - **宪法式优先级** —— 安全与真实 > 你当前的指令 > Dao Code 核心策略(模型 / 缓存纪律)> 技能 / 记忆。装来的第三方技能能改"做事流程",但改不动安全与缓存底线。
 
 ### ✅ 已被验证
@@ -67,25 +67,21 @@ Dao Code(命令 `dao`)是终端原生的 AI 编码助手:在你的终端里读�
 
 ### 🗜️ 上下文 & 缓存工程
 
-系统前缀**字节稳定**吃满 DeepSeek 前缀缓存;反思与记忆走**复用主缓存的 fork**(不破前缀);接近上限自动压缩(反应式重试 + 旧工具结果就地清理 + 增量摘要 + 摘要失败硬截断兜底),超大输出落盘、上下文只留指针。`/cost` 看命中率与花费,`/audit cache` 用四维指纹定位"谁破了缓存"。
+系统前缀**字节稳定**吃满 DeepSeek 前缀缓存;接近上限自动压缩(反应式重试 + 旧工具结果就地清理 + 增量摘要 + 摘要失败硬截断兜底),超大输出落盘、上下文只留指针。`/cost` 看命中率与花费。
 
-### 🧠 跨会话记忆(会自我校验)
+### 🧠 跨会话记忆(纯文件)
 
-会话结束自动蒸馏你的偏好、项目约定与关键事实;**启动时按当前代码确定性校验**——过期的剔除、变了的标注,而非盲目堆历史。衰减 GC 清死记忆,模型可 `memory_read` 按需检索。
-
-### 🔍 反思层(卡住/跑偏自我纠正)
-
-**挑战者**:连续失败或同错复发时,派独立视角怀疑性复核、质疑前提;**纠偏者**:长任务每 N 轮复述最初目标、揪 scope 蔓延;**reply-challenger**:你重提同一问题时自动介入。三者都跑复用缓存的 fork,几乎不额外烧钱。
+你纠正它、说明偏好、或交代代码里看不出的背景时,它当场往 `~/.dao/projects/<仓库>/memory/` 写一条一事一文件的 Markdown,并在 `MEMORY.md` 加一行索引。每次会话开头加载索引,正文按需读取;说"忘掉…"它就删掉对应文件。`/memory` 查看目录与索引。
 
 ### 🪢 长任务稳健
 
-会话日志 + 崩溃恢复(`dao -c`，支持后台 Shell 接回、离线结果导入、持久等待；`/recovery` 核实未知结果);**影子 git 检查点**(`/restore` `/rewind`,独立快照、不碰你的 `.git`);todo 穿越压缩防目标漂移;DoD 验收(`/dod` + `verify_done`);卡死检测止损;并行 / 后台 / worktree 隔离子代理 + 子↔父双向通信;`--goal` 长任务自主模式。
+会话日志 + 崩溃恢复(`dao -c`，支持后台 Shell 接回、离线结果导入、持久等待;中断时结果未落盘的工具调用标为"结果未知,先核实");`/rewind` 回退对话;todo 穿越压缩防目标漂移;后台子代理(一律异步,结果作为新消息送达,`JobOutput`/`JobStop` 查看与停止);`--goal` 长任务自主模式。
 
 ### 🎐 道家美学的终端体验
 
-Ink 富渲染 + 太极开屏 + 亮暗自适应;`@` 引文件、slash Tab 补全、**steering(回合运行中打字排队)**、带行号+语法高亮的 diff、思考块、todo 复选框、道家动词 spinner;**ESC 一键打断**(模型流与 shell 一并停);非 TTY 自动回退纯文本 REPL。
+Ink 富渲染 + 太极开屏 + 亮暗自适应;`@` 引文件、slash Tab 补全、**steering(回合运行中打字排队)**、带行号+语法高亮的 diff、思考块、todo 复选框、道家动词 spinner;**ESC 一键打断**(模型流与 shell 一并停);管道 stdin 作为一次性提示词运行。
 
-> **基本功(均已落地)**:24 个工具 · `allow/ask/deny` 分层权限 + `auto` 智能审批 + 安全纵深(密钥扫描/SSRF/沙箱/钥匙串)· Skills(含**外来技能自动适配**工具名与模型档)· MCP(stdio + HTTP/SSE,tools/resources/prompts)· Hooks(5 生命周期事件)· 自定义子代理 / slash 命令 / 插件 · profile 多账户(`/account`)· OS 定时调度(`/schedule`)。详见 [扩展系统](#-扩展系统)与下方工具一览。
+> **基本功(均已落地)**:24 个工具 · 边界式权限(工作区内放行 + 灾难命令硬黑名单)+ 安全纵深(密钥扫描/SSRF/沙箱/钥匙串)· Skills(兼容 Claude Code 技能格式)· MCP(stdio + HTTP/SSE,tools/resources/prompts)· Hooks(5 生命周期事件)· 自定义子代理 / slash 命令 / 插件 · profile 多账户(`/account`)· OS 定时调度(`/schedule`)。详见 [扩展系统](#-扩展系统)与下方工具一览。
 
 ---
 
@@ -126,7 +122,7 @@ npm install && npm run build && npm link   # 之后可全局 dao
    dao                # 已安装(二进制/全局);或 npx dao-code
    ```
 
-   首次在终端运行且没检测到 key 时,会引导你粘贴,并存到 `~/.dao/config.json`(下次自动读,无需再配)。
+   首次选服务商，粘贴 API key 即可。DAO 自动命名账户并查询模型；密钥优先存入系统钥匙串，不可用时存入用户配置。自定义网关还需提供 API 地址，并确认要使用的模型。之后用 `/account` 添加或切换账户。
 
 3. 或用 headless 一次性模式传 key:
 
@@ -141,8 +137,8 @@ npm install && npm run build && npm link   # 之后可全局 dao
 | 命令 | 作用 |
 |---|---|
 | `/init` | 扫描本仓库生成 `DAO.md`(项目概览/约定,供以后会话自动加载) |
-| `/model [id]` | 切换模型(不带参数在 `deepseek-v4-pro` / `deepseek-v4-flash` 间切换) |
-| `/mode [x]` | 权限模式 `default` / `auto`(智能审批)/ `yolo`(亦 **Shift+Tab** 循环) |
+| `/model [id]` | 打开时刷新当前账户的模型列表。套餐不提供列表时尝试公开套餐目录，离线时显示本地备选。也可输入服务商提供的模型 ID。 |
+| `/mode [x]` | 权限模式 `default` / `yolo`(亦 **Shift+Tab** 切换) |
 | `/plan` | 快捷切换 plan(只读+提方案)/ normal |
 | `/goal <目标>` | 长任务自主模式(自动批准 + 连续推进,大任务自动分阶段) |
 | `/cost` | 查看 token 用量与缓存命中率 |
@@ -166,11 +162,11 @@ dao
 - 输入消息回车发送;`↑/↓` 翻历史;`Esc` 打断当前回合;`/` 开头走斜杠命令(带补全提示)。
 - 行内编辑:`←/→` 移光标、`Ctrl-A/E` 行首尾、`Ctrl-W` 删词、`Backspace/Delete` 按光标删;支持粘贴(不自动提交)。
 - `@` 引用文件:输入 `@` + 路径片段,列出匹配文件,`Tab` 补全。
-- 写/执行类操作经审批门(`[y]本次 [a]记住(写 allow 规则) [n]拒绝`);也可在 `.dao/settings.json` 用 allow/ask/deny 规则预先放行或拦截(见「扩展系统 · 权限控制」);`/yolo` 或 `--yolo` 全自动批准(deny 仍拦)。
+- 工作区内的读写与命令直接执行;越界写入、凭据文件、MCP 工具和灾难命令才经审批门(`[y]本次 [s]本会话 [a]始终允许 [n]拒绝`,见「扩展系统 · 权限控制」);`/yolo` 或 `--yolo` 全自动批准(灾难命令仍需确认)。
 
 运行中按 **Ctrl+T** 查看子 agent 执行情况:状态、耗时、工具调用次数和最近输出(每秒读取本地记录,不请求模型)。`↑/↓` 切换任务,`PgUp/PgDn` 翻看历史,`Esc` 或 `Ctrl+T` 关闭面板且不打断任务。已完成和失败的任务也保留在列表中。需要更大预算时可运行 `DAO_SUBAGENT_MAX_TURNS=800 dao`;单个 agent 定义中的 `maxTurns` 优先于该变量。
 
-**一次性模式**(把任务作为参数,跑完即退,不蒸馏记忆,适合脚本):
+**一次性模式**(把任务作为参数,跑完即退,适合脚本):
 
 ```bash
 dao "把 src/utils.ts 里的 formatDate 改成支持时区"
@@ -191,42 +187,38 @@ dao "把 src/utils.ts 里的 formatDate 改成支持时区"
 
 - **agent loop**(`src/agent/loop.ts`):每回合调 `streamChat` 流式拿推理+回答,模型若请求工具就经审批门执行、把结果回灌,循环至完成或达最大轮数;`AbortSignal` 透传给模型流与工具,支持 ESC 中断。
 - **模式**:plan 模式下,即便模型请求写/执行工具也会被本轮允许表直接拒绝(只读+提方案);normal 模式正常执行。
-- **记忆**(`src/memory/`):启动时迁移→加载→对实时代码确定性验证→注入固定前缀;退出时用便宜的 flash 模型蒸馏新事实,去重后 upsert。
+- **记忆**(`src/memory/memory_dir.ts`):定位 `~/.dao/projects/<git 根 slug>/memory/`,构建系统提示时读一次 `MEMORY.md`;模型用普通文件工具写、删记忆文件(该目录内的编辑与单文件 `rm` 免审批)。
 - **缓存与压缩**:系统前缀固定以吃 DeepSeek 前缀缓存;接近 1M 上下文上限时自动压缩早期消息为摘要。
 
 ---
 
 ## 🪢 长任务稳健性
 
-面向"自主跑很久、不漂移、可恢复、能验收"的长任务:
+面向"自主跑很久、不漂移、可恢复"的长任务:
 
 - **会话日志 + 崩溃恢复**:每回合把事件写 `.dao/sessions/<id>/events.jsonl`、状态快照写 `state.json`;崩溃/异常退出后 `dao -c` 恢复上次会话(`src/session/log.ts`)。
-- **影子 git 检查点**:独立 `.dao/shadow.git` 对工作区快照(不碰你的 `.git`/不改你的历史);`/restore` 一键回退上一回合改动(`src/session/checkpoint.ts`)。
 - **任务清单穿越压缩**:`todo_write` 维护的清单在压缩后作为 system 消息重注入,防长任务目标漂移。
-- **验证驱动完成(DoD)**:`/dod <命令>`(或 `DAO_VERIFY_CMD`)设可执行验收命令,`verify_done` 跑它——通过(exit 0)才算完成;没设则模型据证据自判。
-- **卡死检测 + 止损**:重复同一工具调用/反复同一错误达阈值 → 先提醒换思路、再卡则停止,防空转烧预算(`src/agent/stuck.ts`)。
 - **超大输出落盘**:工具输出超阈值时全量落 `.dao/spill/`、上下文只留截断+指针,按需 `read_file` 取回。
-- **并行 / 后台子代理 + 通知队列**:`agent` 传 `tasks[]` 并行,或 `background:true` 后台跑(立即返回、不阻塞主循环);完成后结果作为 `<task-notification>` 自动注入续跑(`src/agent/tasks.ts`)。
-- **按需记忆检索**:`memory_read` 让模型主动检索跨会话记忆(启动只注入 top-K,被截断/刚写的也查得到)。
-- **长任务自主模式**:`dao --goal`(旧名 `--task` / `--coordinator` 仍兼容)或运行时 `/goal <目标>` —— 自动批准 + 自主连续推进 + 更高轮数;大任务自动分阶段编排(研究并行 → 综合 → 实现 → `verify_done` 验收),仅真卡住才问你。
+- **后台子代理 + 事件唤醒**:`Agent` 一律在后台跑子代理(同一条消息里多次调用即并行,最多 10 个同时跑、其余排队)。主代理把不依赖结果的事做完就结束回合;子代理或后台 shell 完成时,结果作为新消息注入并自动开新一轮,交互模式与 headless 一致(`src/agent/session_scheduler.ts`)。
+- **长任务自主模式**:`dao --goal`(旧名 `--task` / `--coordinator` 仍兼容)或运行时 `/goal <目标>` —— 自动批准 + 自主连续推进 + 更高轮数;大任务自动分阶段编排(研究并行 → 综合 → 实现 → 验证),仅真卡住才问你。
 
 ---
 
 ## 🧩 扩展系统
 
-- **权限控制**:规则三态 `allow / ask / deny`,语法 `Tool(specifier)`——`Bash(npm run test:*)`(命令前缀)、`Edit(src/**)`/`Read(//etc/**)`(gitignore 式路径 glob)、`WebFetch(domain:example.com)`、裸工具名、`mcp__server__tool`。优先级 **deny > 危险命令 > bypass > 敏感目标 > ask > allow > 模式/能力默认**(deny 是硬黑名单,YOLO 下也拦;`rm -rf /` 这类危险命令任何模式都强制确认)。
-  - **分层**(低→高优先级):`~/.dao/settings.json`(用户)< `.dao/settings.json`(项目,入库)< `.dao/settings.local.json`(本地,不入库)< **CLI**(`--allow`/`--deny`/`--add-dir`/`--permission-mode`)< **企业托管策略**(`/etc/dao/managed-settings.json` 等,不可被下层覆盖)。
-  - **复合命令逐段检查**:`cd /tmp && rm -rf x` 会按 `&&`/`||`/`;`/`|` 拆开,任一子命令命中 deny 即整条拦截(杜绝绕过)。
-  - **权限模式**(`/mode <x>` 或 **Shift+Tab** 循环;状态栏显示):`default`(按需审批)/ `auto`(AI 分类器智能审批:只读与工作区内编辑自动放行,敏感目标与拿不准的调用交分类器——私钥如 `~/.ssh/id_rsa` 会被分类器 BLOCK、拿不准转人工)/ `bypassPermissions`(=YOLO,免审批,仅 deny 与危险命令仍拦;可 `/mode yolo` 或 `/yolo` 会话内切换)。`plan`(只读规划,写/exec 一律 deny)也是权限模式,但不参与 `/mode` 切换——用 `/plan`、`settings.defaultMode` 或 `--permission-mode plan` 进入。
-  - **审批四档**:`[y]` 本次 / `[s]` 本会话 / `[a]` 记住(写 allow 规则到 `.dao/settings.local.json`)/ `[n]` 拒绝。
-  - `additionalDirectories`:预授权的工作区外目录,读取不弹窗。
-  - 引擎:`src/permissions/`(rules / identity / settings / engine / gate),含端到端测试。
+- **权限控制**:不静态猜命令(正则/AI 分类器猜 bash/python 只会在"问太多"与"漏太多"间二选一),只看几件确定的事:
+  - **硬黑名单**(任何模式含 YOLO 都要确认,且只能"仅本次"):`rm -r` 删根/家/系统目录、`mkfs`、`dd`/重定向写裸盘、fork bomb、`curl|sh`、关机重启、`git push --force`。只看命令位置,引号字符串与 heredoc 正文不算(commit message 里写 `rm -rf ~` 不会被拦)。
+  - **默认模式**:Bash 与工作区内读写直接放行;只在 **写工作区外路径**、**读写凭据/密钥文件**(`~/.ssh`、`~/.aws`、`.env`、`*.pem` 等)、**首次调用 MCP 工具** 时询问。
+  - **YOLO**(`/yolo`、`/mode yolo`、Shift+Tab、`--yolo`):只剩硬黑名单要确认。`plan` 不是权限模式,而是会话只读状态(写/执行工具直接移除)。
+  - **审批**:`[y]` 仅本次 / `[s]` 本会话 / `[a]` 始终允许 / `[n]` 拒绝。"始终允许"按类别记,下次同类不再问:越界写入 → 把该目录(所在 git 仓库根)加进 `additionalDirectories`;凭据文件 → 记该文件;MCP → 记工具名。`/permissions` 查看与移除。
+  - **配置**:`permissions.allow`(放行规则,语法 `Tool(specifier)`)、`permissions.additionalDirectories`、`permissions.defaultMode`(`default`/`bypassPermissions`);分层 `~/.dao/settings.json` < `.dao/settings.json` < `.dao/settings.local.json` < CLI(`--allow`/`--add-dir`/`--permission-mode`)< 企业托管策略。旧的 `deny`/`ask`/`autoMode` 字段已废弃,自定义拦截请用 PreToolUse hook。
+  - 引擎:`src/permissions/`(hardline / engine / gate / rules / settings)。
 - **自定义子代理类型**:`.dao/agents/<name>.md`(frontmatter:name/description/tools 白名单/model + 正文 prompt)。`agent` 工具 `agent_type` 指定;各有专属角色与工具。
 - **自定义 slash 命令**:`.dao/commands/<name>.md`(正文为 prompt 模板,`$ARGUMENTS`/`$1`)。`/<name> 参数` 展开成一个回合跑。
 - **Skill(开箱即用技能)**:`.dao/skills/<name>/SKILL.md`。渐进式披露:启动只列 name+description,模型用 `skill` 工具按需加载正文。
 - **Hooks(生命周期钩子)**:`.dao/hooks.json`。PreToolUse(可阻断)/PostToolUse(如自动格式化)/UserPromptSubmit(注入上下文/阻断)/SessionStart/End。
 - **MCP**:`.dao/mcp.json`。连 stdio MCP server,工具自动注册为 `mcp__<server>__<tool>`。
-- **子代理编排**:并行 `tasks[]`、`background:true` 异步后台、`isolate:true` git worktree 隔离、`task_send` 给运行中任务追加指令、前台超时自动转后台、转录落盘 `.dao/subagents/`。
+- **子代理类型**:内置 `general-purpose`(全部工具)与 `explore`(只读);`.dao/agents/*.md` 自定义。子代理不能嵌套、不能问用户、不管理后台任务;进程重启时被中断的子代理以失败结算。
 - **steering**:回合运行中也能打字,回车排队,当前回合结束后自动处理。
 
 > 兼容 Claude Code:`settings.json`、`SKILL.md`、`hooks.json`、`mcp.json` 与 CC 同款格式(工具名自动映射 `Bash↔exec_shell` 等),现成的 CC 配置/技能可直接拿来用。
@@ -242,15 +234,13 @@ dao "把 src/utils.ts 里的 formatDate 改成支持时区"
 | `write_file` | 新建或整体重写文件(覆盖前需先读过) |
 | `edit_file` / `multi_edit` | 精确字符串替换(单处 / 一次多处) |
 | `notebook_edit` | 编辑 Jupyter notebook 单元 |
-| `exec_shell`(+`_poll`/`_kill`) | 在工作区执行 shell;支持前台/后台(`background=true`)、读后台输出、终止 |
+| `exec_shell` | 在工作区执行 shell;支持前台/后台(`background=true`) |
 | `grep_files` / `file_search` | 按内容正则 / 按文件名 glob 搜索 |
 | `ask_user` | 向用户提一个澄清问题并等回答 |
 | `fetch_url` / `web_search` | 抓网页纯文本 / DuckDuckGo 联网搜索 |
 | `todo_write` | 维护单层任务清单(整表替换) |
-| `verify_done` | 跑 DoD 验收命令判定任务是否完成 |
-| `memory_write` / `memory_read` | 记一条跨会话记忆 / 按需检索记忆 |
 | `skill` / `skill_install` | 加载技能正文 / 安装外部技能 |
-| `agent` / `task_send` / `message_parent` | 派子代理 / 给运行中子代理追加指令 / 子→父回传 |
+| `Agent` / `JobOutput` / `JobStop` | 派后台子代理 / 查看后台任务(子代理、shell、监控)/ 停止任务 |
 | `schedule` | 创建 OS crontab 定时任务 |
 
 ---
@@ -287,7 +277,7 @@ EVAL_RUNS=1 node evals/run.mjs # 冒烟
 - **启发式优化**——按内省结论选一个"够用但不过度"的干预强度,能用软提醒解决就不上硬机制,证据不够就不轻易升级。
 - **复查**——真实复测,并且对"看起来生效了"保持怀疑:机制触发了不等于任务通过。这一步不核对到 reward 数字和归因链条都对上,闭环就不算完。
 
-**最能体现这套方法论的案例是 `TodoWrite` 硬拦截。** headless 会话会闷头推理满 15 分钟预算、一次工具都不调。*内省*:先核对系统提示词——"先规划再动手"这句话确实原样注入了(逐字节核对过转录),问题不是指令没送到,而是**软性文字指令对模型没有真实约束力**这个更根本的结论。*启发式优化*:既然软文字层已经验证无效,直接升级到机制层——不是建议,是运行时硬拦截:headless 会话首批工具调用里不含 `TodoWrite` 就整批拒绝执行。*复查*:真实复测确认机制本身确实生效(模型第一步就是 `TodoWrite`)——但复查没有止步于此,继续往下看 reward:某道题机制正确触发后 reward 依然是 0,因为真正的卡点早就转移到一个和"要不要先规划"毫无关系的内存损坏 bug。如果复查只满足于"机制触发了"就收工,会记出一个虚假的胜利;闭环只有在 reward 和归因链条都对得上时才算真正闭合。
+**最能体现这套方法论的案例是 `TodoWrite` 硬拦截(历史案例,该拦截现已删除)。** headless 会话会闷头推理满 15 分钟预算、一次工具都不调。*内省*:先核对系统提示词——"先规划再动手"这句话确实原样注入了(逐字节核对过转录),问题不是指令没送到,而是**软性文字指令对模型没有真实约束力**这个更根本的结论。*启发式优化*:既然软文字层已经验证无效,直接升级到机制层——不是建议,是运行时硬拦截:headless 会话首批工具调用里不含 `TodoWrite` 就整批拒绝执行。*复查*:真实复测确认机制本身确实生效(模型第一步就是 `TodoWrite`)——但复查没有止步于此,继续往下看 reward:某道题机制正确触发后 reward 依然是 0,因为真正的卡点早就转移到一个和"要不要先规划"毫无关系的内存损坏 bug。如果复查只满足于"机制触发了"就收工,会记出一个虚假的胜利;闭环只有在 reward 和归因链条都对得上时才算真正闭合。(后来在核心精简中这道拦截被删除:它是为评测加的约束,headless 运行不再强制首步 `TodoWrite`。)
 
 同一套内省-启发式优化-复查纪律,在其它题上也抓到了单靠调提示词永远抓不到的问题:超时被强杀前用后台快照循环保住自己的诊断证据;一道 `qemu` 家族题其实是被宿主机(Rosetta 2 的能力缺口)杀掉而不是模型的锅,改成本地原生构建;评测模式的联网权限让模型抓到了泄漏的参考答案而不是自己解题,加了一个显式开关禁用联网。
 
@@ -304,20 +294,15 @@ EVAL_RUNS=1 node evals/run.mjs # 冒烟
 | `DAO_THEME` | `light` / `dark` 强制终端背景 | 据 `COLORFGBG` / OSC 11 探测,否则 `dark` |
 | `DAO_REASONING_EFFORT` | 思考强度 | `max` |
 | `DAO_MAX_TURNS` | 主会话单回合最大模型轮数 | 不限 |
-| `DAO_SUBAGENT_MAX_TURNS` | 子 agent 最大模型轮数(正整数;调用级覆盖 > agent 定义 `maxTurns` > 此变量) | `500` |
+| `DAO_SUBAGENT_MAX_TURNS` | 子 agent 最大模型轮数(正整数;调用级覆盖 > 此变量) | `500` |
 | `DAO_EXPLORE_MODEL` | 探查子代理模型;填写网关支持的完整模型 ID，不配置则跟随当前主模型 | `inherit` |
 | `DAO_AUTO_APPROVE` | 跳过所有审批(**仅限沙箱/eval**) | 关 |
-| `DAO_REFOCUS_EVERY` | 纠偏者:长任务每 N 轮复核方向(`0`=关;仅 `--goal` 长任务生效) | `3` |
-| `DAO_FAIL_STREAK` | 挑战者:连续失败达此轮数 → 审视进展(交互式生效) | `3` |
-| `DAO_REPEAT_ERR` | 挑战者:同一错误复发达此次数 → 审视进展(交互式生效) | `2` |
-| `DAO_CHALLENGE_REPEAT_SIM` | 挑战者:用户重提同一问题的相似度阈值,达到则异步唤起审视者(`0`=关;仅交互式) | `0.1` |
-| `DAO_REFLECT` | 设 `0` 全局关闭反思层(挑战者+纠偏者) | 开 |
 
 ---
 
 ## 🗺️ 状态
 
-已发布 **v0.3.0**(npm `dao-code` + Releases 多平台二进制)。核心完整:Ink TUI 与太极欢迎屏、流式 agent 循环、24 工具、分层权限、持久记忆、缓存工程、反思层、长任务稳健、Skills/MCP/Hooks/子代理扩展、真实 OSS 评测 harness。持续迭代中,欢迎 issue/PR。
+已发布 **v0.3.0**(npm `dao-code` + Releases 多平台二进制)。核心完整:Ink TUI 与太极欢迎屏、流式 agent 循环、24 工具、分层权限、持久记忆、缓存工程、长任务稳健、Skills/MCP/Hooks/子代理扩展、真实 OSS 评测 harness。持续迭代中,欢迎 issue/PR。
 
 ---
 

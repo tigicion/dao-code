@@ -1,6 +1,6 @@
 {
   "name": "dao-code",
-  "version": "0.5.14",
+  "version": "0.6.0",
   "description": "Dao Code —— 道家美学的 DeepSeek V4 终端编码 agent(Ink TUI · 太极欢迎屏 · 流式+工具+审批 · 持久记忆 · prompt-cache 感知)",
   "author": "tigicion",
   "type": "module",
@@ -34,12 +34,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "typecheck:eval": "tsc --noEmit -p evals/memory/tsconfig.json",
-    "prepublishOnly": "npm run build",
-    "verify:mem": "tsx scripts/verify-memory.ts",
-    "accept:mem": "bash scripts/accept-memory.sh",
+    "prepublishOnly": "tsx scripts/sync-models-dev.ts && npm run build",
     "accept:cache": "bash scripts/accept-cache.sh",
-    "debug:distill": "tsx scripts/debug-distill.ts",
     "debug:harness-wire": "tsx scripts/dump-harness-wire.ts",
     "lint": "eslint ."
   },
@@ -61,23 +57,16 @@
   },
   "homepage": "https://github.com/tigicion/dao-code#readme",
   "bugs": "https://github.com/tigicion/dao-code/issues",
-  "optionalDependencies": {
-    "@lmnr-ai/lmnr": "^0.8.36"
-  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "better-sqlite3": "^12.11.1",
     "cli-highlight": "^2.1.11",
     "ink": "^7.0.5",
     "react": "^19.2.7",
-    "tree-sitter-wasms": "^0.1.13",
     "vscode-jsonrpc": "^9.0.1",
-    "web-tree-sitter": "^0.25.10",
     "zod": "^3.23.0",
     "zod-to-json-schema": "^3.23.0"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.2.17",
     "eslint": "^9.39.4",

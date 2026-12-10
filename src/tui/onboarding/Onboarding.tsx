@@ -12,12 +12,15 @@ import type { Maxim } from "../maxim.js";
 import { LanguageStep } from "./steps/LanguageStep.js";
 import { ProviderStep } from "./steps/ProviderStep.js";
 import { KeyStep } from "./steps/KeyStep.js";
+import { CustomGateway } from "./steps/CustomGateway.js";
 import { TrustStep } from "./steps/TrustStep.js";
 
 export interface OnboardingDeps {
   welcome: { info: WelcomeInfo; caps: Capabilities; bg: Background; maxim: Maxim };
   detectedLang: Lang;
-  validate: (c: { baseUrl: string; key: string; provider: Provider }) => Promise<ValidateResult>;
+  prepareAccount: (c: { baseUrl: string; key: string; provider: Provider }) => Promise<{ ok: true; model: string } | Exclude<ValidateResult, { ok: true }>>;
+  fetchModels: (c: { baseUrl: string; key: string; provider: Provider }) => Promise<string[]>;
+  validate: (c: { baseUrl: string; key: string; provider: Provider; model: string }) => Promise<ValidateResult>;
   persist: (provider: Provider, meta: { baseUrl: string; model: string }, key: string) => Promise<{ resolved: ResolvedCredential }>;
   writeLang: (lang: Lang) => Promise<void>;
   trustCurrent: () => Promise<void>;
@@ -25,18 +28,16 @@ export interface OnboardingDeps {
 }
 export interface OnboardingResult { resolved: ResolvedCredential; lang: Lang; trusted: boolean }
 
-type Step = "language" | "provider" | "key" | "trust";
-const STEP_NO: Record<Step, number> = { language: 1, provider: 2, key: 3, trust: 4 };
+type Step = "language" | "provider" | "key" | "gateway" | "trust";
 
-export function Onboarding({ welcome, detectedLang, validate, persist, writeLang, trustCurrent, workspaceRoot, onFinish }: OnboardingDeps & { onFinish: (r: OnboardingResult | null) => void }) {
+export function Onboarding({ welcome, detectedLang, prepareAccount, fetchModels, validate, persist, writeLang, trustCurrent, workspaceRoot, onFinish }: OnboardingDeps & { onFinish: (r: OnboardingResult | null) => void }) {
   const { bg } = welcome;
-  const [step, setStep] = useState<Step>("language");
+  const [step, setStep] = useState<Step>("provider");
   const [lang, setLang_] = useState<Lang>(detectedLang);
   const [provider, setProvider] = useState<Provider>("deepseek");
   const [resolved, setResolved] = useState<ResolvedCredential | null>(null);
   const [error, setError] = useState<string | null>(null);
   const c = (sem: Parameters<typeof semHex>[0]) => semHex(sem, bg);
-  const meta = { baseUrl: DEFAULTS[provider].baseUrl, model: DEFAULTS[provider].model };
 
   // 任何持久化/收尾异常都不能让已挂载的 Ink UI 永久冻屏:渲染醒目错误行 + onFinish(null) 让 index.ts 干净退出。
   const fail = (e: unknown) => {
@@ -44,12 +45,18 @@ export function Onboarding({ welcome, detectedLang, validate, persist, writeLang
     onFinish(null);
   };
 
-  const onKeyDone = async (k: string) => {
+  const save = async (source: Provider, meta: { baseUrl: string; model: string }, key: string) => {
     try {
-      const { resolved: r } = await persist(provider, meta, k);
+      const { resolved: r } = await persist(source, meta, key);
       setResolved(r);
       setStep("trust");
     } catch (e) { fail(e); }
+  };
+  const submitKey = async (key: string) => {
+    const { baseUrl } = DEFAULTS[provider];
+    const result = await prepareAccount({ provider, baseUrl, key });
+    if (!result.ok) return t(`validate.reason.${result.reason}`);
+    await save(provider, { baseUrl, model: result.model }, key);
   };
 
   const finishTrust = async (trusted: boolean) => {
@@ -63,16 +70,20 @@ export function Onboarding({ welcome, detectedLang, validate, persist, writeLang
   return (
     <Box flexDirection="column">
       <Welcome info={welcome.info} caps={welcome.caps} bg={bg} maxim={welcome.maxim} skipFooter />
-      <Box marginTop={1}><Text color={c("jade")}>{t("onboard.progress", STEP_NO[step], 4)}</Text></Box>
       <Box marginTop={1}>
         {step === "language" ? (
           <LanguageStep bg={bg} initial={detectedLang} onPick={(l) => { setLang_(l); setStep("provider"); }} />
         ) : step === "provider" ? (
-          <ProviderStep bg={bg} onPick={(p) => { setProvider(p); setStep("key"); }} />
+          <ProviderStep bg={bg} onLanguage={() => setStep("language")} onPick={(p) => {
+            if (p === "custom") { setStep("gateway"); return; }
+            setProvider(p);
+            setStep("key");
+          }} />
+        ) : step === "gateway" ? (
+          <CustomGateway bg={bg} fetchModels={fetchModels} validate={validate}
+            onReady={(meta, key) => save("deepseek", meta, key)} onCancel={() => setStep("provider")} />
         ) : step === "key" ? (
-          <KeyStep bg={bg} provider={provider} meta={meta} validate={validate}
-            onDone={(k) => { void onKeyDone(k); }}
-            onAbort={() => onFinish(null)} />
+          <KeyStep bg={bg} provider={provider} onSubmit={submitKey} onAbort={() => onFinish(null)} />
         ) : (
           <TrustStep bg={bg} root={workspaceRoot} onDecide={(tr) => { void finishTrust(tr); }} />
         )}

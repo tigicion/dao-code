@@ -66,6 +66,23 @@ describe("ToolRegistry", () => {
     );
   });
 
+  it("多余参数值为空(\"\"/null)→ 静默丢弃,照常执行、不加提示", async () => {
+    // 真实撞见(20261206-101701-w04g):GLM 给 Grep 凭空带了 "output_dir": ""
+    const reg = new ToolRegistry();
+    reg.register(makeEcho());
+    const out = await reg.dispatch("echo", '{"text":"hi","output_dir":"","x":null}', { workspaceRoot: "/tmp" });
+    expect(out).toBe("echo:hi");
+  });
+
+  it("多余参数有值 → 照常执行,结果末尾提示哪些参数被忽略", async () => {
+    const reg = new ToolRegistry();
+    reg.register(makeEcho());
+    const out = await reg.dispatch("echo", '{"text":"hi","multiline":true,"output_dir":""}', { workspaceRoot: "/tmp" });
+    expect(out).toMatch(/^echo:hi\n/);
+    expect(out).toMatch(/已忽略.*multiline/);
+    expect(out).not.toMatch(/output_dir/);
+  });
+
   it("throws when args fail schema validation", async () => {
     const reg = new ToolRegistry();
     reg.register(makeEcho());
@@ -73,21 +90,21 @@ describe("ToolRegistry", () => {
   });
 
   it("缺必填字段 + 传了错误参数名(记串)→ 提示点出传了什么、工具要什么", async () => {
-    // 真实撞见(20260916-154427-ebx2):模型把 Glob 的 `glob` 写成 `pattern`(和 Grep 记串),
-    // zod 报原始 JSON 数组,模型要自己解析才知道哪错了。优化后应直接点出"你传了 pattern,但工具不含 glob"。
+    // 真实撞见(20260916-154427-ebx2):模型把 Glob 的参数名记串,
+    // zod 报原始 JSON 数组,模型要自己解析才知道哪错了。优化后应直接点出"你传了 glob,但工具不含 pattern"。
     const reg = new ToolRegistry();
     reg.register(defineTool({
       name: "Glob",
       description: "search files",
       capability: "read", approval: "auto",
       schema: z.object({
-        glob: z.string().describe("文件名/路径 glob"),
+        pattern: z.string().describe("文件名/路径 glob"),
         path: z.string().optional().describe("搜索子目录"),
       }),
       handler: async () => "",
     }));
-    await expect(reg.dispatch("Glob", '{"pattern": "**/*.ts"}', { workspaceRoot: "/tmp" })).rejects.toThrow(
-      /Glob 缺少必填参数「glob」.*你传了 \[pattern\].*参数名可能写错了.*Glob 接受的参数.*glob\(string, 必填/s,
+    await expect(reg.dispatch("Glob", '{"glob": "**/*.ts"}', { workspaceRoot: "/tmp" })).rejects.toThrow(
+      /Glob 缺少必填参数「pattern」.*你传了 \[glob\].*参数名可能写错了.*Glob 接受的参数.*pattern\(string, 必填/s,
     );
   });
 
@@ -135,11 +152,11 @@ describe("ToolRegistry", () => {
       name: "Read",
       description: "read file",
       capability: "read", approval: "auto",
-      schema: z.object({ path: z.string().describe("文件路径") }),
+      schema: z.object({ file_path: z.string().describe("文件路径") }),
       handler: async () => "",
     }));
     await expect(reg.dispatch("Read", "{}", { workspaceRoot: "/tmp" })).rejects.toThrow(
-      /Read 缺少必填参数「path」.*Read 需要参数「path」.*但你没传任何参数.*Read 接受的参数.*path\(string, 必填/s,
+      /Read 缺少必填参数「file_path」.*Read 需要参数「file_path」.*但你没传任何参数.*Read 接受的参数.*file_path\(string, 必填/s,
     );
   });
 
@@ -323,113 +340,5 @@ describe("ToolRegistry.countMcpTools", () => {
     const r = new ToolRegistry();
     r.register(mk("Read"));
     expect(r.countMcpTools()).toBe(0);
-  });
-});
-
-const mkDeferred = (name: string, description: string) =>
-  defineTool({ name, description, capability: "read", approval: "auto", shouldDefer: true, schema: z.object({ x: z.string() }), handler: async () => "" });
-
-describe("ToolRegistry 延迟加载(shouldDefer)", () => {
-  it("deferred 工具初始只发简短描述 + 空 parameters", () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。支持循环和一次性。"));
-    const api = r.toApiTools();
-    expect(api).toHaveLength(1);
-    expect(api[0]!.function.name).toBe("CronCreate");
-    expect(api[0]!.function.description).toBe("创建定时任务");
-    const params = api[0]!.function.parameters as any;
-    expect(params.properties).toEqual({});
-  });
-
-  it("非 deferred 工具不受影响", () => {
-    const r = new ToolRegistry();
-    r.register(mk("Read"));
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    const api = r.toApiTools();
-    expect(api).toHaveLength(2);
-    expect(api[0]!.function.name).toBe("Read");
-    expect(api[1]!.function.description).toBe("创建定时任务");
-  });
-
-  it("searchAndActivateDeferred 激活后 toApiTools 发完整 schema", () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。支持循环和一次性。"));
-    let api = r.toApiTools();
-    expect((api[0]!.function.parameters as any).properties).toEqual({});
-    const out = r.searchAndActivateDeferred("cron");
-    expect(out).toContain("CronCreate");
-    expect(out).toContain("已激活");
-    api = r.toApiTools();
-    expect((api[0]!.function.parameters as any).properties).toHaveProperty("x");
-  });
-
-  it("已激活的 deferred 工具不再被搜索到", () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    r.searchAndActivateDeferred("cron");
-    const out = r.searchAndActivateDeferred("cron");
-    expect(out).toContain("没有延迟加载工具匹配");
-  });
-
-  it("查无命中 -> 提示", () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    const out = r.searchAndActivateDeferred("不存在的xyz");
-    expect(out).toContain("没有延迟加载工具匹配");
-  });
-
-  it("空查询 -> 提示", () => {
-    const r = new ToolRegistry();
-    expect(r.searchAndActivateDeferred("")).toContain("请提供搜索关键词");
-  });
-
-  it("未激活就直接调用、按空 schema 传参导致校验失败 -> 明确提示先 ToolSearch,不是甩一段原始 ZodError", async () => {
-    // 模型看到的是 toApiTools 吐出的空 parameters(properties:{}),没意识到要先 ToolSearch 就直接
-    // 调用,大概率按这个空 schema 传 {}——真实 schema 一校验(缺 x)就报错。原始 ZodError 是一段
-    // JSON,模型读不出"我该去 ToolSearch"这个动作,会反复重试同样的错(真实撞见:CronCreate/TaskGet
-    // 这类工具被这样连续问了好几次)。
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    await expect(r.dispatch("CronCreate", "{}", { workspaceRoot: "/tmp" })).rejects.toThrow(/ToolSearch/);
-  });
-
-  it("已激活后再传空参数 -> 走正常的 ZodError,不再套这层延迟加载提示(已经激活,不该误导)", async () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    r.searchAndActivateDeferred("cron");
-    await expect(r.dispatch("CronCreate", "{}", { workspaceRoot: "/tmp" })).rejects.toThrow();
-    try {
-      await r.dispatch("CronCreate", "{}", { workspaceRoot: "/tmp" });
-      throw new Error("should have thrown");
-    } catch (e) {
-      expect((e as Error).message).not.toContain("ToolSearch");
-    }
-  });
-});
-
-describe("ToolRegistry.toApiTools opts.hideUnactivatedDeferred", () => {
-  it("为 true 时,未激活的延迟工具整条不出现在数组里(不是占位空 schema)", () => {
-    const r = new ToolRegistry();
-    r.register(mk("Read"));
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    const api = r.toApiTools(undefined, undefined, { hideUnactivatedDeferred: true });
-    expect(api.map((t) => t.function.name)).toEqual(["Read"]);
-  });
-
-  it("激活后即使开启 hideUnactivatedDeferred,也照常发完整 schema", () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    r.searchAndActivateDeferred("cron");
-    const api = r.toApiTools(undefined, undefined, { hideUnactivatedDeferred: true });
-    expect(api.map((t) => t.function.name)).toEqual(["CronCreate"]);
-    expect((api[0]!.function.parameters as any).properties).toHaveProperty("x");
-  });
-
-  it("省略/false 时保留旧的占位 schema 行为(供系统提示摘要等纯文本场景使用)", () => {
-    const r = new ToolRegistry();
-    r.register(mkDeferred("CronCreate", "创建定时任务。"));
-    const api = r.toApiTools();
-    expect(api.map((t) => t.function.name)).toEqual(["CronCreate"]);
-    expect((api[0]!.function.parameters as any).properties).toEqual({});
   });
 });

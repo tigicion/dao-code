@@ -5,8 +5,13 @@ import type { Maxim } from "../maxim.js";
 import type { TurnEvents } from "../render.js";
 import type { ApprovalPrompt } from "../../approval/types.js";
 import type { Provider } from "../../config/profiles.js";
+import type { AccountModels } from "../../config/model_catalog.js";
 import type { ContentPart } from "../../client/types.js";
 import type { TabAttention } from "../tab_attention.js";
+import type { Semantic } from "../theme.js";
+
+// 语义色 → 当前背景下的终端色值(随 /theme 切换)。
+export type Paint = (sem: Semantic) => string;
 
 // transcript 里一条已完成的条目(进 <Static>,终端原生滚动)。
 export type TranscriptItem =
@@ -30,12 +35,10 @@ export interface LiveState {
 export interface StatusInfo {
   model: string;
   accountName?: string; // 当前激活的 profile 名(显示在 StatusBar 模型名前)
-  mode: string;
-  permMode?: string; // 有效权限模式:default/auto/bypassPermissions
+  permMode?: string; // 有效权限模式:default/bypassPermissions
   promptTokens: number;
   completionTokens: number;
   cacheHitRatio: number;
-  costCNY?: number; // P3-17 本会话估算￥成本
   yolo: boolean;
   longTask?: boolean; // 长任务自主模式(含原 Coordinator 阶段化编排)
   branch?: string;
@@ -56,7 +59,9 @@ export interface AppDeps {
   skipBanner?: boolean;
   // 跑一个用户回合:由 index 绑定真实 session/registry/gate;App 提供 events(喂 state)与 signal(ESC 取消)。
   submit: (text: string | ContentPart[], hooks: { events: TurnEvents; signal: AbortSignal }) => Promise<void>;
-  // 斜杠命令(/model /plan /clear /compact /help /exit;以及自定义命令展开成 prompt)。
+  // 内置斜杠命令表(补全菜单、Tab 补全与"是否先暂停"判断共用;顺序即菜单顺序)。
+  commands: import("../../commands/slash.js").SlashCommand[];
+  // 斜杠命令分发(命令表 → 自定义命令 → 技能 /slug;展开成 prompt 的跑一个回合)。
   runCommand: (line: string) => { handled: boolean; output?: string; exit?: boolean; compact?: boolean; prompt?: string; clearTranscript?: boolean; resumeItems?: TranscriptItem[] } | Promise<{ handled: boolean; output?: string; exit?: boolean; compact?: boolean; prompt?: string; clearTranscript?: boolean; resumeItems?: TranscriptItem[] }>;
   compact: () => Promise<{ before: number; after: number }>;
   getStatus: () => StatusInfo;
@@ -65,19 +70,19 @@ export interface AppDeps {
   // Shift+Tab 循环权限模式(CC 风格);返回切换后的模式标签用于提示。省略则不绑定。
   cycleMode?: () => string;
   // App 挂载后注册自己的审批/提问模态,供 index 的 gate 与 ctx.ask 委派。
-  register: (ui: { approvalPrompt: ApprovalPrompt; askUser: (q: string) => Promise<string>; askChoice: (q: string, options: string[], multi?: boolean) => Promise<string> }) => void;
+  register: (ui: { approvalPrompt: ApprovalPrompt; askUser: (q: string) => Promise<string>; askChoice: (q: string, options: string[], multi?: boolean, meta?: import("../../tools/types.js").ChoiceMeta) => Promise<string> }) => void;
   // 桌面通知(标题, 正文);省略则不通知。审批/提问弹窗展示时调用一次,让切走的用户知道 dao 在等确认。
   notify?: (title: string, message: string) => void;
   // 标签标题圆点:需要输入或回合完成时点亮,查看/输入后清除。
-  tabAttention?: Pick<TabAttention, "mark" | "clear">;
+  tabAttention?: Pick<TabAttention, "mark" | "clear"> & Partial<Pick<TabAttention, "setTitle">>;
+  // 只读内存中的会话名:手动命名优先,其次首条任务摘录;不触发模型或磁盘读取。
+  getTabName?: () => string | undefined;
   // @文件补全:给前缀(子串),返回匹配的工作区相对路径(已截断);省略则不补全。
   completeFiles?: (prefix: string) => string[];
   // /resume 无参时的交互选择:返回本工作区历史会话(已按最近排序),App 弹出上下选择器;省略则退回文本列表。
   listResume?: () => { id: string; label: string }[];
   // 续跑:用上次会话重建的 transcript 初始条目(已带 id)。
   initialItems?: TranscriptItem[];
-  // 异步后台任务:取出待注入的 <task-notification>(空闲时自动作为新回合喂给模型)。
-  drainNotifications?: () => string[];
   // 订阅后台任务状态变化(完成/失败/取消)→ 触发 UI 刷新与通知处理。
   subscribeTasks?: (cb: () => void) => void | (() => void);
   // 当前运行中的后台任务数(状态栏展示)。
@@ -88,21 +93,21 @@ export interface AppDeps {
   // (供 App 决定要不要提示;0 = 没有前台调用在跑,静默不提示)。省略则不绑定这个快捷键。
   convertForegroundToBackground?: () => number;
   // 运行中排队的用户补充输入(steering):敲回车时调用,推进真正的队列(index 侧),
-  // 下一个工具轮边界由 runTurn 的 drainPending 消费——不用等当前这一整个回合跑完。
+  // 下一个工具轮边界由 runTurn 的 onBoundary 消费——不用等当前这一整个回合跑完。
   queueSteering?: (text: string) => void;
   // 取走并清空排队队列的全部内容:ESC 取消排队时用(丢弃返回值,不回填输入框);
   // 回合结束后仍有残留(极窄竞态窗口未被消费)时的兜底路径也用它取走内容开新回合补上。
   drainSteering?: () => string[];
   // 账户(profile)交互:/account 无参弹选择器(切换/增/删,空列表直接走粘贴引导)。省略则退回文本命令。
   listAccounts?: () => { name: string; active: boolean; detail: string }[];
-  switchAccount?: (name: string) => void; // 切换激活账户(异步解析+生效,下一回合读 cfg)
-  removeAccount?: (name: string) => void; // 删除账户(连带清钥匙串)
+  switchAccount?: (name: string) => void | boolean | Promise<boolean>;
+  removeAccount?: (name: string) => void | boolean | Promise<boolean>;
   addAccount?: (key: string, name?: string, provider?: Provider, baseUrl?: string, model?: string) => Promise<{ ok: boolean; name?: string; reason?: string }>; // 校验+持久化+激活(baseUrl/model 供自定义网关)
   fetchGatewayModels?: (baseUrl: string, key: string) => Promise<string[]>; // 拉自定义网关 /models 列表(失败返回 [],引导据此回退手动输入)
-  listGatewayModels?: () => Promise<string[] | null>; // 当前账户是自定义网关时拉 /models 列表;非自定义网关返回 null
+  listAccountModels?: () => Promise<AccountModels | null>; // null 表示目录不可用
   // 技能(skill)交互:/skills 无参弹选择器(逐个开关 + 批量内置/第三方)。省略则退回文本命令。
   listSkills?: () => { name: string; on: boolean; source: string; detail: string }[];
-  setSkillEnabled?: (name: string, on: boolean) => void; // 开/关单个技能(写禁用集,重启生效)
+  setSkillEnabled?: (name: string, on: boolean) => void; // 开/关单个技能(写禁用集,即时生效)
   batchSkills?: (scope: "bundled" | "installed" | "all", on: boolean) => void; // 批量开关(内置/第三方/全部)
   // 可 /调用的 skill 列表(斜杠命令面板 + Tab 补全用):返回 slug(含 namespace:前缀) + 简述。
   // 仅含 userInvocable !== false 且未被禁用的技能。省略则斜杠面板不列 skill。

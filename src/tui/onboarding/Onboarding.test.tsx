@@ -20,6 +20,8 @@ const welcome = {
 function deps(over = {}) {
   return {
     welcome, detectedLang: "en" as const,
+    prepareAccount: vi.fn(async () => ({ ok: true, model: "new-model" } as const)),
+    fetchModels: vi.fn(async () => ["model-a", "model-b"]),
     validate: vi.fn(async () => ({ ok: true } as const)),
     persist: vi.fn(async (provider, meta, key) => ({ resolved: { key, provider, baseUrl: meta.baseUrl, model: meta.model, source: "profile:default" } })),
     writeLang: vi.fn(async () => {}), trustCurrent: vi.fn(async () => {}), workspaceRoot: "/x",
@@ -28,12 +30,12 @@ function deps(over = {}) {
 }
 
 describe("Onboarding state machine", () => {
-  it("runs lang→provider→key→trust and finishes with the result", async () => {
+  it("starts at provider, saves the discovered model and asks for directory trust", async () => {
     const onFinish = vi.fn(); const d = deps();
     const { stdin, lastFrame } = render(<Onboarding {...d} onFinish={onFinish} />);
     expect(lastFrame()).toContain("DAO CODE");         // banner 在
     expect(lastFrame()).not.toContain("快速开始");      // 页脚不显
-    stdin.write(ENTER); await delay();                  // 语言=English(默认)
+    expect(lastFrame()).toContain("Select model provider");
     stdin.write(ENTER); await delay();                  // provider=deepseek(默认)
     stdin.write("sk-x"); await delay(); stdin.write(ENTER); await delay(200); // key 校验通过
     stdin.write("y"); await delay();                    // 信任
@@ -42,12 +44,12 @@ describe("Onboarding state machine", () => {
     expect(d.trustCurrent).toHaveBeenCalled();
     expect(onFinish).toHaveBeenCalledWith(expect.objectContaining({ lang: "en", trusted: true }));
     expect(onFinish.mock.calls[0]?.[0].resolved.key).toBe("sk-x");
+    expect(onFinish.mock.calls[0]?.[0].resolved.model).toBe("new-model");
   }, 30000);
   it("persist rejecting → shows error + onFinish(null) (no hang)", async () => {
     const onFinish = vi.fn();
     const d = deps({ persist: vi.fn(async () => { throw new Error("disk full"); }) });
     const { stdin, lastFrame } = render(<Onboarding {...d} onFinish={onFinish} />);
-    stdin.write(ENTER); await delay();                  // lang
     stdin.write(ENTER); await delay();                  // provider
     stdin.write("sk-x"); await delay(); stdin.write(ENTER); await delay(200); // key 校验通过 → persist 抛错
     await waitForCall(onFinish);
@@ -59,7 +61,6 @@ describe("Onboarding state machine", () => {
     const d = deps({ writeLang: vi.fn(async () => { throw new Error("lang write failed"); }) });
     const { stdin, lastFrame } = render(<Onboarding {...d} onFinish={onFinish} />);
     stdin.write(ENTER); await delay();
-    stdin.write(ENTER); await delay();
     stdin.write("sk-x"); await delay(); stdin.write(ENTER); await delay(200);
     stdin.write("y"); await delay();                    // 信任 → finishTrust → writeLang 抛错
     await waitForCall(onFinish);
@@ -69,9 +70,39 @@ describe("Onboarding state machine", () => {
   it("aborts (null) on empty key", async () => {
     const onFinish = vi.fn(); const d = deps();
     const { stdin } = render(<Onboarding {...d} onFinish={onFinish} />);
-    stdin.write(ENTER); await delay(); stdin.write(ENTER); await delay(); // lang, provider
+    stdin.write(ENTER); await delay();
     stdin.write(ENTER); await delay();                  // 空 key → 放弃
     await waitForCall(onFinish);
     expect(onFinish).toHaveBeenCalledWith(null);
+  }, 30000);
+  it("offers language selection before entering a key", async () => {
+    const d = deps();
+    const { stdin, lastFrame } = render(<Onboarding {...d} onFinish={vi.fn()} />);
+    stdin.write("\t"); await delay();
+    expect(lastFrame()).toContain("Select language");
+    stdin.write("\x1b[A"); await delay(); stdin.write(ENTER); await delay();
+    expect(lastFrame()).toContain("选择模型来源");
+  });
+
+  it.each([
+    { models: ["model-a", "model-b"], expected: "model-b" },
+    { models: ["only-model"], expected: "only-model" },
+    { models: [], expected: "manual-model" },
+  ])("validates a custom gateway model and persists it ($expected)", async ({ models, expected }) => {
+    const d = deps({ fetchModels: vi.fn(async () => models) });
+    const { stdin, lastFrame } = render(<Onboarding {...d} onFinish={vi.fn()} />);
+    stdin.write("\x1b[A"); await delay(); stdin.write(ENTER); await delay(); // 上箭头环绕至自定义网关
+    stdin.write("https://gateway.test/v1/"); await delay(); stdin.write(ENTER); await delay();
+    stdin.write("private-key"); await delay();
+    expect(lastFrame()).not.toContain("private-key");
+    stdin.write(ENTER); await delay();
+    if (models.length > 1) { stdin.write("\x1b[B"); await delay(); stdin.write(ENTER); }
+    else if (models.length === 0) { stdin.write(expected); await delay(); stdin.write(ENTER); }
+    await waitForCall(d.persist);
+    const target = { baseUrl: "https://gateway.test/v1", provider: "deepseek", key: "private-key" };
+    expect(d.fetchModels).toHaveBeenCalledWith(target);
+    expect(d.validate).toHaveBeenCalledWith({ ...target, model: expected });
+    expect(d.persist).toHaveBeenCalledWith("deepseek", { baseUrl: target.baseUrl, model: expected }, target.key);
+    expect(lastFrame()).not.toContain("private-key");
   }, 30000);
 });

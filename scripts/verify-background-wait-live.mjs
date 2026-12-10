@@ -112,8 +112,8 @@ process.exit(${scenario === 'failure' ? "id === 'a' ? 7 : 0" : '0'});
   writeFileSync(path.join(root, 'prompt.txt'), prompts[scenario]);
   console.log(JSON.stringify({ scenario, permissionMode: auto ? 'auto' : 'bypass', model: profile.model, evidence: root }));
   const child = spawn(process.execPath, ['--import', path.join(repo, 'node_modules/tsx/dist/loader.mjs'), '--import', script,
-    path.join(repo, 'src/index.ts'), '--eval', '--no-skills', '--no-hooks', ...(auto ? ['--permission-mode', 'auto', '--allow', 'Bash(node worker.mjs a)', '--allow', 'Bash(node worker.mjs b)'] : ['--yolo']), '--no-progress-advice', prompts[scenario]], {
-    cwd: workspace, env: { ...process.env, DAO_WAIT_REPLAY_CHILD: root, DAO_WAIT_REPLAY_CASE: scenario, DAO_NO_CHECKPOINT: '1', DAO_REFLECT: '0' },
+    path.join(repo, 'src/index.ts'), '--eval', '--no-skills', '--no-hooks', ...(auto ? ['--permission-mode', 'auto', '--allow', 'Bash(node worker.mjs a)', '--allow', 'Bash(node worker.mjs b)'] : ['--yolo']), prompts[scenario]], {
+    cwd: workspace, env: { ...process.env, DAO_WAIT_REPLAY_CHILD: root, DAO_WAIT_REPLAY_CASE: scenario },
     stdio: ['ignore', 'pipe', 'pipe'], detached: true,
   });
   const stop = () => { try { process.kill(-child.pid, 'SIGTERM'); } catch {} };

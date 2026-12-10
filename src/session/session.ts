@@ -1,6 +1,4 @@
 import type { ChatMessage, ContentPart, Usage } from "../client/types.js";
-import type { Mode } from "../tools/tools_for_mode.js";
-import { estimateCostByModel, formatCNY } from "./cost.js";
 
 export interface UsageTotals {
   promptTokens: number;
@@ -12,11 +10,8 @@ export interface UsageTotals {
 export class Session {
   messages: ChatMessage[];
   model: string;
-  mode: Mode = "normal";
   // 本会话累计 token 用量(含 cache 命中/未命中),供 /cost 与退出摘要算命中率。
   readonly usage: UsageTotals = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
-  // B-2 按模型分桶用量(主模型 + flash 子任务分开),供更准的￥计费。
-  private readonly modelUsage = new Map<string, UsageTotals>();
   // Q1 真实上下文 token:主模型最近一次调用的 prompt_tokens(比 chars/3 估算准,尤其中文)。供压缩触发用。
   lastPromptTokens?: number;
   // 主循环最近一次请求实际发出的 messages 长度(=已被 DeepSeek 缓存的前缀边界)。
@@ -54,13 +49,6 @@ export class Session {
     this.usage.completionTokens += u.completion_tokens ?? 0;
     this.usage.cacheHitTokens += u.prompt_cache_hit_tokens ?? 0;
     this.usage.cacheMissTokens += u.prompt_cache_miss_tokens ?? 0;
-    // B-2 按模型累加(用于分模型计价)。
-    const b = this.modelUsage.get(model) ?? { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
-    b.promptTokens += u.prompt_tokens ?? 0;
-    b.completionTokens += u.completion_tokens ?? 0;
-    b.cacheHitTokens += u.prompt_cache_hit_tokens ?? 0;
-    b.cacheMissTokens += u.prompt_cache_miss_tokens ?? 0;
-    this.modelUsage.set(model, b);
     // Q1:记录主模型的真实输入 token(= 当前上下文规模),供压缩触发用真实值而非估算。
     if (model === this.model && u.prompt_tokens) this.lastPromptTokens = u.prompt_tokens;
 
@@ -88,24 +76,11 @@ export class Session {
     return this.usage.promptTokens > 0 ? this.usage.cacheHitTokens / this.usage.promptTokens : 0;
   }
 
-  // P3-17/B-2 估算本会话￥成本:按模型分桶分别计价后相加(见 cost.ts)。
-  costCNY(): number {
-    return estimateCostByModel(this.modelUsage);
-  }
-
-  // 预算【提醒阈值】(￥,可选):设了且累计成本超过它 → overBudget()=true,循环据此提醒一次。
-  // 默认不硬停(把决定权留给用户);仅 DAO_MAX_BUDGET_HARD=1 才停。
-  budgetCNY?: number;
-  overBudget(): boolean {
-    return this.budgetCNY !== undefined && this.costCNY() >= this.budgetCNY;
-  }
-
   usageSummary(): string {
     const { promptTokens, completionTokens, cacheHitTokens } = this.usage;
     if (promptTokens === 0) return "本会话暂无 token 统计。";
     const pct = (this.cacheHitRatio() * 100).toFixed(1);
-    const cost = formatCNY(this.costCNY());
-    return `本会话用量:输入 ${promptTokens} tok(cache 命中 ${cacheHitTokens},命中率 ${pct}%)· 输出 ${completionTokens} tok · 约 ${cost}${this.budgetCNY !== undefined ? `(提醒阈值 ${formatCNY(this.budgetCNY)})` : ""}`;
+    return `本会话用量:输入 ${promptTokens} tok(cache 命中 ${cacheHitTokens},命中率 ${pct}%)· 输出 ${completionTokens} tok`;
   }
 
   addUser(content: string | ContentPart[]): void {
@@ -122,7 +97,6 @@ export class Session {
     this.usage.completionTokens = 0;
     this.usage.cacheHitTokens = 0;
     this.usage.cacheMissTokens = 0;
-    this.modelUsage.clear();
     this.lastCall = undefined;
   }
 
@@ -130,8 +104,4 @@ export class Session {
     this.model = model;
   }
 
-  toggleMode(): Mode {
-    this.mode = this.mode === "normal" ? "plan" : "normal";
-    return this.mode;
-  }
 }

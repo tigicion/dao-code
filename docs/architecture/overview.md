@@ -219,6 +219,8 @@
 
 ## 6. 子代理
 
+> **当前形态(2026-11-29 精简后)**:`Agent(description, prompt, agent_type?)` 一律后台运行,最多 10 个同时跑、其余排队;主代理结束回合后由 `SessionScheduler` 等待,任一子代理或后台 shell 完成即把结果作为 `[后台任务数据]` 注入并开新一轮(交互与 headless 同一路径)。查看/停止统一用 `JobOutput`/`JobStop`。内置类型 `general-purpose` / `explore`;无 fork、worktree 隔离、续跑、hooks、周期摘要。设计见 `docs/superpowers/specs/2026-11-29-subagent-background-simplify-design.md`。下文 M8 等条目为历史记录。
+
 - 范式:**一次性派发**(Claude Code Task 式)。主 agent 看不到子过程,只拿最终结果。
 - 子代理内部仍受审批门约束。
 - 完成事件回传主 agent,主 agent 据此更新 `todo_write`。

@@ -1,15 +1,21 @@
 // src/agent/agent_lifecycle.ts
-// 驱动后台/异步子代理真正跑起来的生命周期函数(参考 runAsyncAgentLifecycle)。
-// 计划文档只把它的类型/参数名写在 Task 10/13 里,从未实现函数体——这里补上。
+// 驱动后台子代理跑完的生命周期:消费 runAgent 的消息流 → 实时记进任务 → 结束时以最后一条
+// assistant 文本作为结果结算(completed / failed / canceled),由后台运行时把结果作为新消息送达主代理。
 import type { ChatMessage } from "../client/types.js";
 import { finalizeAgentTool } from "./agent_tools.js";
-import { startAgentSummarization } from "./agent_summary.js";
-import { classifyHandoffIfNeeded } from "./agent_handoff.js";
-import type { CacheSafeParams } from "./runAgent.js";
+import { isRateLimitError } from "../client/client.js";
+
+// 并发/过载类失败(429 限流、529 过载、网关 max_concurrency 等):子代理遇到这类错误不重试(防级联放大),
+// 在结果里补一句提示,让主代理自行决定是否少派几个再重派。
+const CONCURRENCY_HINT = "(服务端限流/过载,可能是同时运行的子代理过多;如仍需要,可减少同时派发的数量后重派。)";
+function isConcurrencyError(e: unknown): boolean {
+  if (isRateLimitError(e) || (e as { status?: number }).status === 529) return true;
+  const m = e instanceof Error ? e.message : String(e);
+  return /max_concurrency|E2004|overload|too many concurrent|并发/i.test(m);
+}
 
 export interface AsyncAgentTaskManager {
   appendMessage: (taskId: string, message: ChatMessage, runId?: string) => boolean;
-  updateSummary: (taskId: string, summary: string, runId?: string) => boolean;
   update: (taskId: string, patch: { status?: "completed" | "failed" | "canceled"; result?: string }, runId?: string) => boolean;
 }
 
@@ -22,24 +28,15 @@ export interface RunAsyncAgentLifecycleOpts {
   prompt: string;
   model: string;
   startTime?: number;
-  /** 生成消息流;收到的 onCacheSafeParams 在 runAgent 内部阶段 2 结束后触发一次,用于启动摘要 */
-  makeStream: (onCacheSafeParams: (params: CacheSafeParams) => void) => AsyncGenerator<ChatMessage, void>;
+  /** 生成子代理的消息流 */
+  makeStream: () => AsyncGenerator<ChatMessage, void>;
   taskManager: AsyncAgentTaskManager;
-  /** 可注入(测试用);默认走真实的 startAgentSummarization */
-  startSummarization?: typeof startAgentSummarization;
-  /** auto 模式 handoff 安全审查:子代理结束后审查转录 */
-  classifyFn?: (transcript: string) => Promise<import("./agent_handoff.js").ClassifyResult>;
-  /** 当前权限模式(classifyHandoffIfNeeded 用,仅 auto 触发) */
-  permissionMode?: string;
-  /** 子代理消息(供 handoff 审查用) */
   abortSignal?: AbortSignal;
 }
 
 export async function runAsyncAgentLifecycle(opts: RunAsyncAgentLifecycleOpts): Promise<void> {
   const startTime = opts.startTime ?? Date.now();
-  const startSummarization = opts.startSummarization ?? startAgentSummarization;
   const messages: ChatMessage[] = [];
-  let summaryHandle: { stop: () => void } | undefined;
 
   const finalize = () => finalizeAgentTool(messages, opts.agentId, {
     prompt: opts.prompt,
@@ -51,43 +48,18 @@ export async function runAsyncAgentLifecycle(opts: RunAsyncAgentLifecycleOpts): 
   });
 
   try {
-    const stream = opts.makeStream((params) => {
-      summaryHandle = startSummarization(
-        opts.taskId,
-        opts.agentId,
-        { systemPrompt: params.systemPrompt, messages: params.forkContextMessages, model: opts.model },
-        (taskId, summary) => opts.taskManager.updateSummary(taskId, summary, opts.runId),
-      );
-    });
-
-    for await (const msg of stream) {
+    for await (const msg of opts.makeStream()) {
       messages.push(msg);
       opts.taskManager.appendMessage(opts.taskId, msg, opts.runId);
     }
-
-    const result = finalize();
-    let text = result.content.map((c) => c.text).join("\n") || "(无输出)";
-    // auto 模式 handoff 安全审查:子代理结束后审查整段转录
-    if (opts.classifyFn && opts.permissionMode) {
-      const warning = await classifyHandoffIfNeeded({
-        agentMessages: [{ role: "user", content: opts.prompt }, ...messages],
-        permissionMode: opts.permissionMode,
-        abortSignal: opts.abortSignal ?? new AbortController().signal,
-        subagentType: opts.agentType ?? "general-purpose",
-        totalToolUseCount: result.totalToolUseCount,
-        classifyFn: opts.classifyFn,
-      });
-      if (warning) text = `${warning}\n\n${text}`;
-    }
+    const text = finalize().content.map((c) => c.text).join("\n") || "(无输出)";
     opts.taskManager.update(opts.taskId, { status: opts.abortSignal?.aborted ? "canceled" : "completed", result: text }, opts.runId);
   } catch (e) {
-    const errMsg = e instanceof Error ? e.message : String(e);
+    const errMsg = (e instanceof Error ? e.message : String(e)) + (isConcurrencyError(e) ? `\n${CONCURRENCY_HINT}` : "");
     const partialText = finalize().content.map((c) => c.text).join("\n");
     opts.taskManager.update(opts.taskId, {
       status: opts.abortSignal?.aborted ? "canceled" : "failed",
       result: partialText ? `${errMsg}\n\n(部分输出)\n${partialText}` : errMsg,
     }, opts.runId);
-  } finally {
-    summaryHandle?.stop();
   }
 }

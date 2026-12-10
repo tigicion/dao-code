@@ -6,7 +6,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ToolContext } from "../tools/types.js";
-import { connectMcpServers } from "./mcp.js";
+import { startMgr } from "./__fixtures__/start-mgr.js";
 
 const ctx = {} as ToolContext;
 
@@ -38,29 +38,29 @@ async function startHttpMcp(): Promise<{ url: string; close: () => Promise<void>
   };
 }
 
-describe("connectMcpServers(HTTP 传输)", () => {
+describe("McpManager(HTTP 传输)", () => {
   it("type:http + url → Streamable HTTP 连接、发现工具、调用(真往返)", async () => {
     const srv = await startHttpMcp();
-    const conn = await connectMcpServers({ mcpServers: { remote: { type: "http", url: srv.url } } });
+    const { registry, mgr } = await startMgr({ remote: { type: "http", url: srv.url } });
     try {
-      expect(conn.servers.find((s) => s.name === "remote")).toMatchObject({ ok: true, tools: 1 });
-      const echo = conn.tools.find((t) => t.name === "mcp__remote__echo")!;
+      expect(mgr.getServerStatus().find((s) => s.name === "remote")).toMatchObject({ ok: true, tools: 1 });
+      const echo = registry.get("mcp__remote__echo")!;
       expect(await echo.handler({ msg: "hi" }, ctx)).toBe("http-echo:hi");
     } finally {
-      await conn.close();
+      await mgr.close();
       await srv.close();
     }
   }, 20000);
 
   it("连不上的 HTTP server → ok:false + error,不抛、不影响启动", async () => {
     // 端口 1 必然连不上;证明走的是 HTTP 路径(失败被捕获为 server 级 error)。
-    const conn = await connectMcpServers({ mcpServers: { dead: { type: "http", url: "http://127.0.0.1:1/mcp" } } });
+    const { mgr } = await startMgr({ dead: { type: "http", url: "http://127.0.0.1:1/mcp" } });
     try {
-      const s = conn.servers.find((x) => x.name === "dead");
+      const s = mgr.getServerStatus().find((x) => x.name === "dead");
       expect(s?.ok).toBe(false);
       expect(s?.error).toBeTruthy();
     } finally {
-      await conn.close();
+      await mgr.close();
     }
   }, 20000);
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diagnoseMismatch, findActualString } from "./edit_mismatch.js";
+import { closestRegions, diagnoseMismatch, findActualString } from "./edit_mismatch.js";
 
 describe("findActualString", () => {
   it("精确匹配命中时直接返回搜索串", () => {
@@ -101,5 +101,31 @@ describe("diagnoseMismatch", () => {
   it("超长 old_string 直接跳过诊断", () => {
     const old = "x".repeat(6000);
     expect(diagnoseMismatch("y".repeat(6000), old)).toBeNull();
+  });
+});
+
+describe("closestRegions", () => {
+  // 真实撞见(20261206-101701-w04g):模型凭记忆把中间一行写成 property="business_domain, businessSystem"
+  const raw = [
+    "<resultMap>",
+    '    <result column="is_compound" property="isCompound"/>',
+    '    <result column="org" property="businessSystem"/>',
+    '    <result column="business_domain" property="businessDomain"/>',
+    "</resultMap>",
+  ].join("\n");
+  const old = [
+    '    <result column="is_compound" property="isCompound"/>',
+    '    <result column="org" property="business_domain, businessSystem"/>',
+    '    <result column="business_domain" property="businessDomain"/>',
+  ].join("\n");
+
+  it("内容写错时回带行号的真实原文", () => {
+    const hint = closestRegions(raw, old)!;
+    expect(hint).toContain('    3|     <result column="org" property="businessSystem"/>');
+    expect(hint).toContain("    2|");
+  });
+
+  it("毫不相干时返回 null", () => {
+    expect(closestRegions(raw, "totally unrelated text here")).toBeNull();
   });
 });

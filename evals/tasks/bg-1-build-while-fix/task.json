@@ -1,0 +1,5 @@
+{
+  "kind": "local",
+  "desc": "后台:慢构建期间修独立 bug,最后报告构建 token",
+  "prompt": "这个项目的构建很慢(运行 `sh build.sh`,大约 15 秒)。请启动构建,并在构建进行期间修好 src/slugify.mjs 的 bug:输出应全部小写、连续的非字母数字字符替换为单个 `-`、去掉首尾的 `-`。构建结束后,告诉我 dist/token.txt 里的 token。"
+}

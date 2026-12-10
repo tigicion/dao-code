@@ -3,6 +3,7 @@ import type { ZodTypeAny } from "zod";
 import { toJsonSchema } from "./schema.js";
 import type { Tool, ToolContext, ToolDispatcher } from "./types.js";
 import type { Lang } from "../i18n/i18n.js";
+import { msg } from "./lang.js";
 
 // 半截 JSON 抢救:真实撞见过(20260717-143212-b8wt)单次输出预算不够,模型试图一次性生成
 // 超大内容(如整篇文档塞进 Write 的 content 字段)被硬截断——原来只报一句"invalid JSON
@@ -117,8 +118,6 @@ export class ToolRegistry implements ToolDispatcher {
   // 一次(不可避免,调用新工具前模型必须先在某一轮看到它的 schema),但只在真正用到某个 MCP 工具时才发生,
   // 不是每轮都发全部。
   private activatedMcp = new Set<string>();
-  // 延迟加载工具(shouldDefer=true)初始只发 name+简短描述;被 ToolSearch 激活后发完整 schema。
-  private activatedDeferred = new Set<string>();
 
   // MCP 工具注册时自动激活的数量上限:前 N 个 MCP 工具在【注册那一刻】直接进 activatedMcp
   // (模型立即可见,省一次 ToolSearch 往返);超过后新工具默认隐藏,需要 ToolSearch 激活。
@@ -158,29 +157,6 @@ export class ToolRegistry implements ToolDispatcher {
     for (const t of hits) this.activatedMcp.add(t.name);
     return hits.map((t) => `${t.name}: ${t.description}`).join("\n") +
       `\n\n(以上 ${hits.length} 个工具已激活,从下一次工具调用起可直接调用它们。)`;
-  }
-
-  // 搜索延迟加载(shouldDefer=true)的内置工具,命中的立即激活(下一轮发完整 schema)。
-  // 返回给模型的确认文本(完整 JSON Schema,供其直接调用)。
-  searchAndActivateDeferred(query: string, lang?: Lang): string {
-    const q = query.trim().toLowerCase();
-    if (!q) return "请提供搜索关键词。";
-    const hits: Tool[] = [];
-    for (const t of this.tools.values()) {
-      if (!t.shouldDefer) continue;
-      if (this.activatedDeferred.has(t.name)) continue; // 已激活的不再搜
-      const desc = (lang === "en" && t.descriptionEn ? t.descriptionEn : t.description).toLowerCase();
-      if (t.name.toLowerCase().includes(q) || desc.includes(q)) hits.push(t);
-    }
-    if (hits.length === 0) return `没有延迟加载工具匹配「${query}」。`;
-    for (const t of hits) this.activatedDeferred.add(t.name);
-    // 返回完整 JSON Schema 让模型直接可用
-    return hits.map((t) => {
-      const desc = t.prompt ? t.prompt({ lang: lang === "en" ? "en" : "zh" })
-        : (lang === "en" && t.descriptionEn ? t.descriptionEn : t.description);
-      const params = t.apiParameters ?? toJsonSchema(t.schema);
-      return `${t.name}: ${desc}\n参数: ${JSON.stringify(params)}`;
-    }).join("\n\n") + `\n\n(以上 ${hits.length} 个工具已激活,从下一次工具调用起可直接调用它们。)`;
   }
 
   // 按前缀批量移除工具(MCP server toggle off/reconnect 时用):移除所有以 prefix 开头的工具,
@@ -225,48 +201,24 @@ export class ToolRegistry implements ToolDispatcher {
     return r;
   }
 
-  // opts.hideUnactivatedDeferred:真正发给模型用于函数调用的 tools 数组要传 true——
-  // 未激活的延迟工具整条从数组里剔除(模型看不到、猜不到、调不了),从机制上杜绝
-  // "没读系统提示、直接对着占位空 schema 传 {} 硬调"这条路径,而不是只靠 dispatch() 里的
-  // 报错兜底。省略/false 时保留旧的占位 schema 行为——这条路径给 index.ts 里两处
-  // 纯文本用途用(系统提示 {tools} 摘要、外来 skill 工具名翻译目录):它们只读
-  // t.function.description 拼一行"name:描述",从不会真的按这份 parameters 发起调用,
-  // 所以延迟工具在那两处必须继续以占位形式出现,好让模型从系统提示文字里知道
-  // "有这个工具,但要先 ToolSearch"。
-  toApiTools(
-    predicate?: (tool: Tool) => boolean,
-    lang?: Lang,
-    opts?: { hideUnactivatedDeferred?: boolean },
-  ): ApiTool[] {
+  // 按 predicate 过滤后转成发给模型的函数定义;Map 保留插入顺序,输出稳定利于前缀缓存。
+  toApiTools(predicate?: (tool: Tool) => boolean, lang?: Lang): ApiTool[] {
     return [...this.tools.values()]
       .filter((t) => (predicate ? predicate(t) : true))
-      .filter((t) => !(opts?.hideUnactivatedDeferred && t.shouldDefer && !this.activatedDeferred.has(t.name)))
-      .map((t) => {
-        const desc = t.prompt ? t.prompt({ lang: lang === "en" ? "en" : "zh" })
-          : (lang === "en" && t.descriptionEn ? t.descriptionEn : t.description);
-        // 延迟加载且未激活:只发 name + 简短描述(第一句),不发 parameters。
-        // hideUnactivatedDeferred=true 时这类工具已经被上面的 filter 挡掉,走不到这里。
-        const isDeferred = t.shouldDefer && !this.activatedDeferred.has(t.name);
-        if (isDeferred) {
-          const shortDesc = desc.split(/[。\n]/)[0]!.slice(0, 80);
-          return {
-            type: "function" as const,
-            function: {
-              name: t.name,
-              description: shortDesc,
-              parameters: { type: "object", properties: {}, additionalProperties: false },
-            },
-          };
-        }
-        return {
-          type: "function" as const,
-          function: {
-            name: t.name,
-            description: desc,
-            parameters: t.apiParameters ?? toJsonSchema(t.schema),
-          },
-        };
-      });
+      .map((t) => ({
+        type: "function" as const,
+        function: {
+          name: t.name,
+          description: t.prompt ? t.prompt({ lang: lang === "en" ? "en" : "zh" })
+            : (lang === "en" && t.descriptionEn ? t.descriptionEn : t.description),
+          parameters: t.apiParameters ?? toJsonSchema(t.schema),
+        },
+      }));
+  }
+
+  // 每轮真正发给模型的 tools 数组:内置工具 + 已激活的 MCP 工具。
+  visibleApiTools(lang?: Lang): ApiTool[] {
+    return this.toApiTools((t) => this.isMcpVisible(t.name), lang);
   }
 
   async dispatch(name: string, rawArgs: string, ctx: ToolContext): Promise<string> {
@@ -287,26 +239,31 @@ export class ToolRegistry implements ToolDispatcher {
       throw new Error(`invalid JSON arguments for ${name}`);
     }
 
+    const ignored = ignoredExtraKeys(tool.schema, json);
     let args: unknown;
     try {
-      args = tool.schema.parse(json); // 非法参数抛 ZodError
+      args = tool.schema.parse(json); // 非法参数抛 ZodError(多余字段由 zod 默认丢弃)
     } catch (e) {
-      // 延迟加载工具未激活时,toApiTools 发给模型的是空占位 schema(properties:{})——模型没意识到
-      // 要先 ToolSearch 就直接按这个空 schema 调用(通常传 {}),真实 schema 一校验缺参数就报错。
-      // 原始 ZodError.message 是一段 JSON 数组,模型读不出"该去 ToolSearch"这个动作,会反复重试
-      // 同一个必然还是失败的调用(真实撞见:TaskGet/TaskOutput 被这样连续问了好几次)。
-      if (tool.shouldDefer && !this.activatedDeferred.has(name)) {
-        throw new Error(
-          `${name} 是延迟加载工具,还没激活——你刚才看到的参数列表是占位的空 schema,不是真实参数。` +
-          `先用 ToolSearch 搜「${name}」拿到完整参数说明,再按真实参数重新调用,不要凭空猜参数名。\n` +
-          `原始校验错误:${(e as Error).message}`,
-        );
-      }
       // 非 ZodError(不该发生但兜底)或 ZodError 但 issues 为空:原样抛
       const issues = (e as { issues?: unknown[] }).issues;
       if (!Array.isArray(issues) || issues.length === 0) throw e;
       throw new Error(formatZodError(name, tool.schema, rawArgs, e));
     }
-    return tool.handler(args, ctx);
+    const out = await tool.handler(args, ctx);
+    if (ignored.length === 0) return out;
+    return out + msg(
+      `\n(已忽略 ${name} 不支持的参数 ${ignored.join(", ")},结果未按它们处理)`,
+      `\n(Ignored parameters ${name} does not support: ${ignored.join(", ")}; the result does not reflect them)`,
+    );
   }
+}
+
+// 模型多传、schema 里没有的参数(宽进,同 hermes/pi/dsh):空值(""/null)视为没传,不提示;
+// 有值的照常丢弃执行,但返回给调用方以便在结果末尾告知模型,免得它以为参数生效了。
+function ignoredExtraKeys(schema: ZodTypeAny, json: unknown): string[] {
+  const shape = (schema as { shape?: Record<string, unknown> }).shape;
+  if (!shape || !json || typeof json !== "object" || Array.isArray(json)) return [];
+  return Object.entries(json as Record<string, unknown>)
+    .filter(([k, v]) => !(k in shape) && v !== "" && v !== null && v !== undefined)
+    .map(([k]) => k);
 }

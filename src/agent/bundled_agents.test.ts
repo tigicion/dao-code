@@ -1,11 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { BUNDLED_AGENTS, GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, PLAN_AGENT, VERIFY_AGENT } from "./bundled_agents.js";
+import { BUNDLED_AGENTS, GENERAL_PURPOSE_AGENT, EXPLORE_AGENT } from "./bundled_agents.js";
 
 describe("BUNDLED_AGENTS", () => {
-  it("包含 4 个内置 agent", () => {
-    expect(BUNDLED_AGENTS.length).toBe(4);
+  it("内置类型只有 general-purpose 与 explore", () => {
+    expect(BUNDLED_AGENTS.map((a) => a.agentType)).toEqual(["general-purpose", "explore"]);
   });
-
   it("每个 agent 有 agentType 和 whenToUse", () => {
     for (const a of BUNDLED_AGENTS) {
       expect(a.agentType).toBeTruthy();
@@ -35,36 +34,11 @@ describe("EXPLORE_AGENT", () => {
   });
 });
 
-describe("PLAN_AGENT", () => {
-  it("disallowedTools 含 agent/edit/write/Bash", () => {
-    expect(PLAN_AGENT.disallowedTools).toContain("Agent");
-    expect(PLAN_AGENT.disallowedTools).toContain("Bash");
-  });
-  it("omitClaudeMd = true", () => {
-    expect(PLAN_AGENT.omitClaudeMd).toBe(true);
-  });
-});
-
-describe("VERIFY_AGENT", () => {
-  it("background = true", () => {
-    expect(VERIFY_AGENT.background).toBe(true);
-  });
-  it("disallowedTools 含 agent/edit/write", () => {
-    expect(VERIFY_AGENT.disallowedTools).toContain("Agent");
-  });
-  it("permissionMode = auto(子代理写操作走 AI 分类器,后台无人也能自答)", () => {
-    expect(VERIFY_AGENT.permissionMode).toBe("auto");
-  });
-});
-
 describe("GENERAL_PURPOSE_AGENT", () => {
-  it("memory = project", () => {
-    expect(GENERAL_PURPOSE_AGENT.memory).toBe("project");
+  it("不带 agent memory(子代理不注入记忆)", () => {
+    expect("memory" in GENERAL_PURPOSE_AGENT).toBe(false);
   });
   it("tools = undefined(全部)", () => {
     expect(GENERAL_PURPOSE_AGENT.tools).toBeUndefined();
-  });
-  it("permissionMode = auto(子代理写操作走 AI 分类器,后台无人也能自答)", () => {
-    expect(GENERAL_PURPOSE_AGENT.permissionMode).toBe("auto");
   });
 });

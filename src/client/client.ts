@@ -1,4 +1,6 @@
 import { parseSSEChunk } from "./sse.js";
+import { responsesFetch, usesResponses } from "./responses.js";
+import { isOfficialEndpoint, outputLimitFor } from "../config/profiles.js";
 import type {
   AssistantMessage,
   StreamChatOptions,
@@ -26,6 +28,17 @@ export function isRateLimitError(e: unknown): boolean {
   if (status === 429) return true;
   const m = e instanceof Error ? e.message : String(e);
   return /\b429\b|rate[_ -]?limit|quota_exceeded|限流|请求频率/i.test(m);
+}
+
+// 过载/5xx/超时/网络类瞬时故障(client 内部重试与非流式兜底已耗尽后上抛的那一类)。
+// 有 HTTP 状态码就只看状态码——避免错误正文里碰巧出现 "512 tokens" 之类数字被误判;
+// 没有状态码(网络异常/空闲超时/兜底失败)才看消息。限流单独处理,不算在内。
+export function isTransientError(e: unknown): boolean {
+  if (isRateLimitError(e)) return false;
+  const status = (e as { status?: number }).status;
+  if (typeof status === "number") return status >= 500 || RETRYABLE_STATUS.has(status);
+  const m = e instanceof Error ? e.message : String(e);
+  return /(?:API error|HTTP|status)\s*5\d\d\b|overload|timeout|timed out|超时|连接.*失败|网络|非流式|ECONN|ETIMEDOUT|fetch failed|socket hang up/i.test(m);
 }
 
 // 判断是否为凭证/认证类错误(401/403 + 含订阅关键词的 400)——这类错误换模型没用,需换凭证。
@@ -58,19 +71,22 @@ function apiLabel(opts: { provider?: string; baseUrl: string }): string {
 }
 
 function miniMaxAdaptiveExtra(opts: StreamChatOptions): Record<string, unknown> | undefined {
-  const direct = /^https:\/\/api\.(?:minimax\.io|minimaxi\.com)\/v1\/?$/i.test(opts.baseUrl);
+  const direct = isOfficialEndpoint("minimax", opts.baseUrl);
   if (!direct || !["minimax-m3.1-flash", "minimax-m4"].includes(opts.model.toLowerCase())) return opts.extra;
   const extra = { ...(opts.extra ?? {}) };
   const thinking = extra.thinking as { type?: unknown } | undefined;
   delete extra.thinking;
-  if (thinking?.type === "disabled" && extra.reasoning_effort === undefined) extra.reasoning_effort = "max";
+  if (extra.reasoning_effort === "none" || extra.reasoning_effort === "minimal") extra.reasoning_effort = "low";
+  else if (thinking?.type === "disabled" && extra.reasoning_effort === undefined) extra.reasoning_effort = "max";
   return extra;
 }
 
 export async function* streamChat(
   opts: StreamChatOptions,
 ): AsyncGenerator<StreamDelta, AssistantMessage> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  if (!opts.apiKey) throw new Error("请先用 /account 添加 API key。");
+  const useResponses = usesResponses(opts.baseUrl, opts.model);
+  const fetchImpl = useResponses ? responsesFetch(opts.fetchImpl ?? fetch) : opts.fetchImpl ?? fetch;
   // DeepSeek 官方文档(api-docs.deepseek.com/guides/thinking_mode):两个 user 消息之间,
   // 若这一轮 assistant 发起过工具调用,思维链必须在后续所有请求里原样带回去(reasoning_content
   // 字段);没发起工具调用的轮次则不需要、也不应该带(原生 API 甚至会 400)。2026-07-24 用真实
@@ -84,10 +100,11 @@ export async function* streamChat(
       const content = m.content ?? "";
       if (m.reasoningContent) {
         return m.tool_calls
-          ? { role: m.role, content, tool_calls: m.tool_calls, reasoning_content: m.reasoningContent }
+          ? { role: m.role, content, tool_calls: m.tool_calls, reasoning_content: m.reasoningContent, ...(useResponses && m.responseItems ? { responseItems: m.responseItems } : {}) }
           : { role: m.role, content };
       }
-      return { ...m, content };
+      const { responseItems, ...rest } = m;
+      return { ...rest, content, ...(useResponses && responseItems ? { responseItems } : {}) };
     }
     if (m.role === "tool" && m.imageData) {
       // imageData 是内部字段(图片已通过单独的 user message 注入),不发给 API
@@ -107,10 +124,10 @@ export async function* streamChat(
   // 重试档同步上调到 256000,保持重试档相对基线的翻倍余量不塌缩)、可用 DAO_MAX_OUTPUT_TOKENS
   // 覆盖;调用方也可用 opts.maxTokens 单次覆盖(如权限分类器这类只需要几个字的场景,虽然不设
   // 也无妨——上限只是天花板,不影响实际生成量)。
-  const maxTokens = opts.maxTokens ?? (Number(process.env.DAO_MAX_OUTPUT_TOKENS) || 128000);
+  const maxTokens = outputLimitFor(opts.model, opts.maxTokens ?? (Number(process.env.DAO_MAX_OUTPUT_TOKENS) || 128000));
   // OpenAI 的推理层模型(o1 系列、gpt-5 等)把 max_tokens 参数换成了 max_completion_tokens,
   // 传旧字段名会直接 400;其余(DeepSeek/火山方舟/千帆等 OpenAI-legacy 兼容网关)仍用 max_tokens。
-  const maxTokensField = /^(gpt-5|o1|o3|o4)/i.test(opts.model) ? "max_completion_tokens" : "max_tokens";
+  const maxTokensField = /^(gpt-[56]|o1|o3|o4)/i.test(opts.model) ? "max_completion_tokens" : "max_tokens";
   const body: Record<string, unknown> = {
     model: opts.model,
     messages: wireMessages,
@@ -176,6 +193,7 @@ export async function* streamChat(
       content: typeof msg.content === "string" && msg.content ? msg.content : null,
       ...(tc.length ? { tool_calls: tc } : {}),
       ...(typeof msg.reasoning_content === "string" && msg.reasoning_content ? { reasoningContent: msg.reasoning_content } : {}),
+      ...(msg.responseItems?.length ? { responseItems: msg.responseItems } : {}),
     };
   }
 
@@ -205,6 +223,7 @@ export async function* streamChat(
   // 累积状态(每次尝试前重置——仅在尚未产出任何 delta 时才会重试)。
   let content = "";
   let reasoning = ""; // 思维链累积,只落盘用(见 wireMessages),不影响请求/重试逻辑
+  let responseItems: Record<string, unknown>[] = [];
   let finishReason: string | undefined; // length=输出被截断(触发续写恢复)
   const toolAcc: { id: string; name: string; args: string }[] = [];
   const announced = new Set<number>();
@@ -231,6 +250,7 @@ export async function* streamChat(
     }
     // usage chunk(choices 常为空)在 [DONE] 前到达——先抓它再判 delta。
     if (parsed?.usage) opts.onUsage?.(normalizeUsage(parsed.usage as Usage));
+    if (Array.isArray(parsed?.response_items)) responseItems = parsed.response_items;
     const fr = parsed?.choices?.[0]?.finish_reason;
     if (typeof fr === "string") {
       finishReason = fr; // 截断检测
@@ -276,6 +296,7 @@ export async function* streamChat(
     // 每次尝试独立的看门狗 + 累积状态(重试 = 从头重来)。
     content = "";
     reasoning = "";
+    responseItems = [];
     finishReason = undefined;
     toolAcc.length = 0;
     announced.clear();
@@ -412,6 +433,7 @@ export async function* streamChat(
     content: content || null,
     ...(tool_calls.length ? { tool_calls } : {}),
     ...(reasoning ? { reasoningContent: reasoning } : {}),
+    ...(responseItems.length ? { responseItems } : {}),
   };
   return message;
 }

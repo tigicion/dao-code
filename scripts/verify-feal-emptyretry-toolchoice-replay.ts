@@ -63,7 +63,7 @@ for (const t of [
 
 const FULL_TOOLS = registry.toApiTools(undefined, "en");
 // 与 loop.ts 的 FORCED_TOOLS 完全一致(能写盘/能执行的那几个,不含 Read/Grep/Glob/Skill/TodoWrite)。
-const FORCED_NAMES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]);
+const FORCED_NAMES = new Set(["Write", "Edit", "MultiEdit", "Bash"]);
 const FORCED_TOOLS: ApiTool[] = FULL_TOOLS.filter((t) => FORCED_NAMES.has(t.function.name));
 
 interface Group {

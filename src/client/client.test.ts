@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { streamChat, isContextLengthError, isCredentialError, isRateLimitError } from "./client.js";
+import { streamChat, isContextLengthError, isCredentialError, isRateLimitError, isTransientError } from "./client.js";
 import type { StreamDelta, AssistantMessage } from "./types.js";
 
 function sseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -115,9 +115,12 @@ describe("streamChat", () => {
   });
 
   it.each([
-    ["https://api.minimax.io/v1", "MiniMax-M4"],
-    ["https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash"],
-  ])("normalizes disabled thinking for %s %s", async (baseUrl, model) => {
+    ["https://api.minimax.io/v1", "MiniMax-M4", undefined, "max"],
+    ["https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash", undefined, "max"],
+    ["https://api.minimaxi.com/v1", "MiniMax-M4", "none", "low"],
+    ["https://api.minimax.io/v1", "MiniMax-M4", "minimal", "low"],
+    ["https://api.minimax.io/v1", "MiniMax-M4", "xhigh", "xhigh"],
+  ] as const)("normalizes disabled thinking for %s %s with effort %s", async (baseUrl, model, effort, expected) => {
     let sentBody: any;
     const capturingFetch = (async (_url: string, init: any) => {
       sentBody = JSON.parse(init.body);
@@ -128,10 +131,11 @@ describe("streamChat", () => {
       apiKey: "sk",
       model,
       messages: [{ role: "user", content: "hi" }],
-      extra: { thinking: { type: "disabled" } },
+      extra: { thinking: { type: "disabled" }, reasoning_effort: effort },
       fetchImpl: capturingFetch,
     }));
-    expect(sentBody.reasoning_effort).toBe("max");
+    expect(sentBody.model).toBe(model);
+    expect(sentBody.reasoning_effort).toBe(expected);
     expect(sentBody.thinking).toBeUndefined();
   });
 
@@ -729,5 +733,20 @@ describe("isCredentialError", () => {
 
   it("no status → false", () => {
     expect(isCredentialError(new Error("something"))).toBe(false);
+  });
+});
+
+describe("isTransientError", () => {
+  it("有状态码只看状态码:5xx/529 算瞬时,400 正文里带 5xx 样数字不算", () => {
+    expect(isTransientError(Object.assign(new Error("boom"), { status: 503 }))).toBe(true);
+    expect(isTransientError(Object.assign(new Error("API error 529: overloaded"), { status: 529 }))).toBe(true);
+    expect(isTransientError(Object.assign(new Error("API error 400: max_tokens must be <= 512"), { status: 400 }))).toBe(false);
+  });
+  it("无状态码按消息识别网络/超时/过载,限流不算", () => {
+    expect(isTransientError(new Error("模型流空闲超时(120s 未收到数据),已停止本回合"))).toBe(true);
+    expect(isTransientError(new Error("DeepSeek API error 529: overloaded"))).toBe(true);
+    expect(isTransientError(new Error("fetch failed"))).toBe(true);
+    expect(isTransientError(new Error("bad request: file has 512 lines"))).toBe(false);
+    expect(isTransientError(Object.assign(new Error("rate limited"), { status: 429 }))).toBe(false);
   });
 });

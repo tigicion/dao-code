@@ -26,7 +26,7 @@ describe("perm_audit sink", () => {
 
   it("summarize 询问率,询问率高在前", () => {
     const ev: PermTraceEvent[] = [
-      { kind: "decided", ts: 0, tool: "Write", cap: "write", mode: "default", decision: "ask-approved", source: "classifier" },
+      { kind: "decided", ts: 0, tool: "Write", cap: "write", mode: "default", decision: "ask-approved", source: "human" },
       { kind: "decided", ts: 0, tool: "Write", cap: "write", mode: "default", decision: "ask-denied", source: "human" },
       { kind: "decided", ts: 0, tool: "Read", cap: "read", mode: "default", decision: "allow", source: "rule" },
     ];

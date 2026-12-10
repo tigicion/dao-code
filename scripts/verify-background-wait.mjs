@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-const replMode = process.argv.includes('--repl');
+const stdinMode = process.argv.includes('--stdin');
 // Exercise the installed Bun executable (including its self-spawn path) when supplied.
 const binary = process.env.DAO_WAIT_TEST_BINARY;
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,11 +51,11 @@ globalThis.fetch = async (_url, options) => {
   const result = await new Promise((resolve, reject) => {
     const entryArgs = binary ? [] : ['--import', path.join(repo, 'node_modules/tsx/dist/loader.mjs'), '--import', preload, path.join(repo, 'src/index.ts')];
     const child = spawn(binary || process.execPath, [...entryArgs,
-      '--api-key', 'test-only-no-credentials', '--provider', 'deepseek', '--eval', '--no-skills', '--no-hooks', '--yolo', ...(replMode ? [] : ['verify background wait'])],
-      { cwd: fixture, env: { ...process.env, DAO_NO_CHECKPOINT: '1', DAO_REFLECT: '0',
+      '--api-key', 'test-only-no-credentials', '--provider', 'deepseek', '--eval', '--no-skills', '--no-hooks', '--yolo', ...(stdinMode ? [] : ['verify background wait'])],
+      { cwd: fixture, env: { ...process.env,
         ...(process.env.DAO_WAIT_TEST_TMPDIR ? { TMPDIR: process.env.DAO_WAIT_TEST_TMPDIR } : {}),
         ...(binary ? { BUN_OPTIONS: `--preload ${preload}` } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
-    child.stdin.end(replMode ? 'verify background wait\n' : '');
+    child.stdin.end(stdinMode ? 'verify background wait\n' : '');
     let output = ''; child.stdout.on('data', d => { output += d; }); child.stderr.on('data', d => { output += d; });
     const timeout = setTimeout(() => { child.kill('SIGTERM'); reject(new Error('CLI smoke timed out\n' + output)); }, 15000);
     child.once('error', reject); child.once('exit', code => { clearTimeout(timeout); resolve({ code, output }); });
@@ -78,5 +78,5 @@ globalThis.fetch = async (_url, options) => {
     const manifest = JSON.parse(readFileSync(path.join(runs[0], 'manifest.json'), 'utf8'));
     assert.equal(path.dirname(manifest.endpoint), '/tmp', 'Expected fallback from unusable TMPDIR');
   }
-  console.log((binary ? 'installed binary ' : 'source ') + (replMode ? 'REPL' : 'argv') + ' CLI wait smoke passed: one runner completed with exit 0 and verified stdout; 3 model requests total; 0 during waiting; completion resumed once.');
+  console.log((binary ? 'installed binary ' : 'source ') + (stdinMode ? 'stdin' : 'argv') + ' CLI wait smoke passed: one runner completed with exit 0 and verified stdout; 3 model requests total; 0 during waiting; completion resumed once.');
 } finally { rmSync(fixture, { recursive: true, force: true }); }

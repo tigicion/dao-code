@@ -12,6 +12,7 @@ import path from "node:path";
 import os from "node:os";
 
 import { ToolRegistry } from "../src/tools/registry.js";
+import { memoryDirFor, loadMemoryIndex } from "../src/memory/memory_dir.js";
 import { readFileTool } from "../src/tools/read_file.js";
 import { listDirTool } from "../src/tools/list_dir.js";
 import { writeFileTool } from "../src/tools/write_file.js";
@@ -27,8 +28,6 @@ import { askUserTool } from "../src/tools/ask_user.js";
 import { fetchUrlTool } from "../src/tools/fetch_url.js";
 import { webSearchTool } from "../src/tools/web_search.js";
 import { todoWriteTool } from "../src/tools/todo_write.js";
-import { memoryWriteTool } from "../src/tools/memory_write.js";
-import { memoryReadTool } from "../src/tools/memory_read.js";
 import { verifyDoneTool } from "../src/tools/verify.js";
 import { skillTool } from "../src/tools/skill.js";
 import { skillInstallTool } from "../src/tools/skill_install.js";
@@ -41,12 +40,9 @@ import { buildSystemPrompt } from "../src/prompt/system_prompt.js";
 import { loadProjectInstructions } from "../src/project_doc.js";
 import { loadAgentDefs } from "../src/agent/agent_defs.js";
 import { BUNDLED_AGENTS } from "../src/agent/bundled_agents.js";
-import { loadSkills, skillCatalogLines, type Skill } from "../src/skills/skills.js";
+import { loadSkills, skillsSection as skillsSectionOf } from "../src/skills/skills.js";
+import { createSkillSwitches } from "../src/skills/registry.js";
 import { BUNDLED_SKILLS } from "../src/skills/bundled.js";
-import { loadAllMemories, routeScope, keepKnowledgeForProject, projectIdOf } from "../src/memory/store.js";
-import { validateMemory, type Verdict } from "../src/memory/validate.js";
-import { buildMemorySection, buildIndexSection, selectFullText, selectIndexNames } from "../src/memory/inject.js";
-import { CHALLENGER_PROMPT, REFOCUSER_PROMPT, SELF_CHALLENGE_NUDGE } from "../src/agent/reflect_prompts.js";
 
 const workspaceRoot = process.cwd();
 const outDir = path.join(workspaceRoot, "docs", "harness", "wire");
@@ -61,7 +57,7 @@ async function main() {
     readFileTool, listDirTool, writeFileTool, editFileTool, multiEditTool, notebookEditTool,
     execShellTool, execShellPollTool, execShellKillTool,
     grepFilesTool, fileSearchTool, askUserTool, fetchUrlTool, webSearchTool, todoWriteTool,
-    memoryWriteTool, memoryReadTool, verifyDoneTool, skillTool, skillInstallTool,
+    verifyDoneTool, skillTool, skillInstallTool,
     taskSendTool, messageParentTool, agentTool, scheduleTool,
   ]) registry.register(t);
 
@@ -70,34 +66,14 @@ async function main() {
 
   const toolSummaries = apiTools.map((t) => `- ${t.function.name}:${t.function.description}`).join("\n");
 
-  // ---- 记忆(真实读本仓库 .dao/memory + 真实用户 ~/.dao/memory + ~/.dao/knowledge) ----
-  const projectMemoryDir = path.join(workspaceRoot, ".dao", "memory");
-  const userMemoryDir = path.join(os.homedir(), ".dao", "memory");
-  const knowledgeMemoryDir = path.join(os.homedir(), ".dao", "knowledge");
+  // ---- 记忆(真实读 ~/.dao/projects/<slug>/memory/MEMORY.md 索引) ----
   const today = new Date().toISOString().slice(0, 10);
-  const projectId = projectIdOf(workspaceRoot);
-  const localMems = await loadAllMemories(projectMemoryDir, userMemoryDir);
-  const knowAll = await loadAllMemories(knowledgeMemoryDir);
-  const knowKept = knowAll.filter((m) => keepKnowledgeForProject(m, projectId));
-  const memories = [...localMems, ...knowKept];
-  const validated: { mem: (typeof memories)[number]; verdict: Verdict }[] = [];
-  for (const mem of memories) {
-    const { verdict } = await validateMemory(mem, workspaceRoot, today);
-    validated.push({ mem, verdict });
-  }
-  const SMALL_N = 50;
-  const liveCount = validated.filter((v) => v.verdict !== "stale").length;
-  let injectedMems: typeof validated; let indexNames: string[];
-  if (liveCount < SMALL_N) {
-    injectedMems = selectFullText(validated, today, SMALL_N); indexNames = [];
-  } else {
-    injectedMems = selectFullText(validated, today);
-    indexNames = selectIndexNames(validated, today, injectedMems);
-  }
-  const memoryText = buildMemorySection(injectedMems) + buildIndexSection(indexNames);
+  const memoryDir = memoryDirFor(workspaceRoot);
+  const memoryIndex = loadMemoryIndex(memoryDir);
+  const memoryText = memoryIndex.text;
   writeFileSync(
     path.join(outDir, "memory.wire.md"),
-    `<!-- 这是 buildSystemPrompt 的 {memory} 占位符实际填入的内容,真实生成于 ${today}(本仓库 + 你的 ~/.dao)。 -->\n\n` +
+    `<!-- 这是 buildSystemPrompt 记忆段里 {memory_index} 实际填入的 MEMORY.md 索引,真实生成于 ${today}(本仓库 + 你的 ~/.dao)。 -->\n\n` +
       "```text\n" + memoryText + "\n```\n",
   );
 
@@ -121,21 +97,14 @@ async function main() {
       agentDefs.map((d) => `### ${d.agentType}\n\n\`\`\`text\n${d.getSystemPrompt()}\n\`\`\`\n`).join("\n"),
   );
 
-  // ---- 技能(真实内置 8 个 + 本仓库/用户磁盘技能,若有) ----
-  const diskSkills = [
-    ...(await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills"))),
-  ];
-  const coreBundled: Skill[] = BUNDLED_SKILLS
-    .filter((b) => b.core)
-    .map((b) => ({ name: b.name, description: b.description, body: b.body, dir: "", slug: b.name }));
-  const skills = [...coreBundled, ...diskSkills];
-  const skillsHeader =
-    `\n\n# 可用 skill —— 开始任何任务前先扫这张表\n` +
-    `【强制要求】只要某个 skill 可能与当前任务相关(哪怕只有一点可能,尤其其"何时用"写明"在…之前/必须用"的——` +
-    `这类标了【触发时机】的,匹配上就该先加载),就【必须先用 skill 工具加载它、照它做,再做其它任何回应或动作】——` +
-    `包括在澄清提问之前。别凭感觉直接上手而跳过它,也别只提技能名却不调用。\n` +
-    `加载后,skill 正文是【必须照做的流程】(含其中"给用户选项/确认/分阶段"的步骤),不是参考——优先级高于你的默认习惯,仅让位于用户当前明确指令与安全/证据。\n`;
-  const skillsSection = skills.length > 0 ? skillsHeader + skillCatalogLines(skills) : "";
+  // ---- 技能(内置 + 本仓库/用户磁盘技能,按真实禁用集) ----
+  const skills = createSkillSwitches({
+    bundled: BUNDLED_SKILLS,
+    disk: await loadSkills(path.join(os.homedir(), ".dao", "skills"), path.join(workspaceRoot, ".dao", "skills")),
+    disabledPath: path.join(os.homedir(), ".dao", "skills-disabled.json"),
+    sourceOf: () => "",
+  }).active();
+  const skillsSection = skillsSectionOf(skills);
   writeFileSync(
     path.join(outDir, "skills.wire.md"),
     "<!-- 这段文本被直接拼在 systemPrompt 末尾(见 system-prompt.wire.md 的对应小节)。这是 L1 目录层;\n" +
@@ -148,7 +117,9 @@ async function main() {
     buildSystemPrompt({
       modelId: "deepseek-v4-pro",
       toolSummaries,
-      memories: memoryText,
+      memoryDir,
+      memoryIndex: memoryIndex.text,
+      memoryIndexTruncated: memoryIndex.truncated,
       cwd: workspaceRoot,
       platform: process.platform,
       projectInstructions: loadProjectInstructions(workspaceRoot),
@@ -174,52 +145,10 @@ async function main() {
 <lint/tsc 等诊断工具的真实输出>
 \`\`\`
 
-## 进度提醒(\`src/agent/loop.ts\`,连续 N 轮无实质推进)
-
-\`\`\`text
-[进度提醒] 已连续 <N> 轮没有改动文件或推进任务清单。回看 todo 确认方向;若已完成请调用 verify_done 收尾;若卡住请换思路或用 ask_user 向用户求助,不要空转。
-\`\`\`
-
 ## 轮数提醒(\`src/agent/loop.ts\`,进入最后 5 轮时触发一次)
 
 \`\`\`text
 [轮数提醒] 接近最大轮数(<t+1>/<maxTurns>),请尽快收敛并收尾(必要时 verify_done 验收或向用户汇报现状)。
-\`\`\`
-
-## 审视者 / 纠偏者 advisory(\`src/agent/loop.ts\` 消费 \`deps.reflect()\` 返回值)
-
-多条 advisory 会用空格 join 成【一条】system 消息追加进对话:
-
-\`\`\`text
-[审视者]
-<challenger fork 独立视角复核后的结论文本,由下面的 CHALLENGER_PROMPT 驱动产出>
-\`\`\`
-
-或
-
-\`\`\`text
-[纠偏者]
-<refocuser fork 独立视角复核后的结论文本,由下面的 REFOCUSER_PROMPT 驱动产出>
-\`\`\`
-
-驱动这两个 fork 的真实 prompt 原文(\`src/agent/reflect_prompts.ts\`):
-
-### CHALLENGER_PROMPT
-
-\`\`\`text
-${CHALLENGER_PROMPT}
-\`\`\`
-
-### REFOCUSER_PROMPT
-
-\`\`\`text
-${REFOCUSER_PROMPT}
-\`\`\`
-
-## 子代理自省 nudge(仅子代理,连续失败/同错复发时注入自己的上下文,不 fork)
-
-\`\`\`text
-${SELF_CHALLENGE_NUDGE}
 \`\`\`
 
 ## 压缩产出的摘要消息(\`src/agent/compact.ts\`,替换旧对话)
@@ -269,7 +198,7 @@ ${SELF_CHALLENGE_NUDGE}
   console.log(`已写入 ${outDir}/*.wire.{md,json}`);
   console.log(`system-prompt.wire.md: ${systemPrompt.length} 字符`);
   console.log(`tools.wire.json: ${apiTools.length} 个工具`);
-  console.log(`memory 注入条数: ${injectedMems.length}(索引 ${indexNames.length} 条),来自 ${memories.length} 条候选`);
+  console.log(`memory 索引: ${memoryIndex.text ? memoryIndex.text.split("\n").length : 0} 行${memoryIndex.truncated ? "(已截断)" : ""},目录 ${memoryDir}`);
   console.log(`skills 目录条数: ${skills.length}`);
   console.log(`agent 类型数: ${agentDefs.length}`);
 }

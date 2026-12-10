@@ -4,6 +4,161 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `--mcp-config <文件>`(可重复)与 `--append-system-prompt-file <文件>`:只对本次会话额外加载 MCP 配置、追加系统提示,不写任何配置文件;与 Claude Code 同名同义。指定文件不存在时报错退出。用于 IDE 终端等外部工具临时给 dao 挂上 MCP 与用法说明。
+
+### 变更(精简,破坏性)
+
+- 不再自动加载工作区 `.env`(包括 `DEEPSEEK_API_KEY` / `ARK_API_KEY` / `DAO_*`),请改在 shell 里 `export`。原因:不受信任仓库的 `.env` 能在信任检查之前设置 `DAO_TRUST` / `DAO_AUTO_APPROVE`。
+- 删除 `--obs`(Laminar 观测旁路),现在是未知参数,退出码 2。
+- 删除 `/recovery`。崩溃后续写时,已发出但没有结果的工具调用补一条"结果未知,先核实"的结果。
+- 删除代码库地图与 `DAO_REPO_MAP_TOKENS`。
+- 删除非 TTY 的 readline REPL:管道 stdin 读完后作为一条一次性提示词运行,管道里的 `/命令` 不再分发。
+- 会话改存 `state.json` + `background.json`(会话锁 `owner.lock`),移除 SQLite / `better-sqlite3`。只有 `session.db` 的旧会话续写时只恢复消息,后台运行不恢复;不带 id 的 `dao -c` 找不到本版本之前创建的会话,请用 `dao -c <id>`。
+- 系统提示的环境段不再列出工具链版本。
+- 工具参数名对齐 Claude Code:`Glob` 的 `glob` 改为 `pattern`,`Read` / `Write` / `Edit` 的 `path` 改为 `file_path`。原因:模型按 Claude Code 的签名调用,频繁传错参数名。读取这些工具 `tool_input.path` / `tool_input.glob` 的钩子脚本需改用新字段名(与 Claude Code 钩子一致)。
+
+### 变更
+
+- headless 运行不再强制首步调用 `TodoWrite`。
+- `Write` 不再拒绝对同一文件的第二次整文件重写。
+- 工具调用多传了 schema 里没有的参数时不再整次报错:空值(`""` / `null`)直接忽略;有值的照常执行,结果末尾提示哪些参数被忽略。`Grep` 去掉 strict 校验。
+- `Edit` 的 `old_string` 匹配不上且不是标点形近问题时,报错里附上文件中最接近的原文(带行号),模型照着改一次就能对,不必再 Read。
+- `Bash` 不再自动备份数据库文件,也不再自动运行 `dpkg --configure -a`。
+- 内置斜杠命令优先于同名的自定义命令与技能;`/help` 由命令表生成。
+- 思考块与工具输出默认只显示 3 行(原 6 / 8 行),折叠时每行截到一屏宽;ctrl+o 展开全量。
+- 选择器显示全局行号(滚动不变),数字键可多位输入:能唯一确定时直接选中,否则跳到该行等下一位或回车;≤9 项时与原先一样按下即选。
+- 结果未知或已中断的后台运行不再挡住自动唤醒,作为需要处理的事件交给模型。
+- stdin 是终端而 stdout 被重定向(如 `dao > log`)时,在 stderr 提示正在等输入(Ctrl-D 结束)。
+- 提示词不再倾向多派子代理:去掉 explore「可并行派多个」与长任务模式里「善用并行 / 并行派」,只说明可以并行,数量由模型自定。
+- 子代理因限流 / 过载 / 网关并发上限(429、529、`max_concurrency`)失败时,结果里附一句"可能同时派发过多,可减少数量后重派"。
+
+### 修复
+
+- Bash 工具行:多行命令只显示首行且无提示、80 字处截断不带 …(如 `rm -rf <半截路径>`);现在显示首行 + "(+N 行)",截断带 …。`[exit 0,运行 Ns]` 结尾行不再显示,成功且耗时 ≥1s 时只显示耗时。
+- `/model` 等列表第 10 项起不显示编号。
+- 切换模型的校验请求超时从 10 秒放宽到 30 秒,超时单独提示"响应超时";慢网关(如京东 llm-gw 上的 GLM)不再被误报为"网络不通"。
+- `/config` 可以正常使用。
+- Ctrl-C / SIGTERM 退出时先把后台状态落成 paused,`dao -c` 不再自动续跑被停掉的轮次。
+
+### 工程
+
+- `index.ts` 拆为组合根,参数解析、子命令、装配、headless 与交互运行移到 `src/cli/*`;斜杠命令合并为 `src/commands/slash.ts` 单一命令表;`App.tsx` 拆出行渲染、状态栏、选项构造与输入编辑,七个选择器合并为通用 `usePicker`。
+- 删除启动时的工具链探测、补投递队列与逐工具预写日志。
+- 移除依赖 `better-sqlite3`、`@types/better-sqlite3`、`web-tree-sitter`、`tree-sitter-wasms`、`@lmnr-ai/lmnr`。
+
+## [0.6.0] - 2026-12-01
+
+### 变更(破坏性)
+
+- 删除 Anthropic provider;配置里已有的 anthropic 账户在加载时丢弃。
+- 删除价格估算:状态栏与 `/cost` 不再显示 ￥,删除 `DAO_MAX_BUDGET` / `DAO_MAX_BUDGET_HARD` / `DAO_PRICE_*`。`/cost` 保留 token 用量与缓存命中率。
+- 删除写死的模型表。模型清单与属性(上下文窗口、输出上限、图片输入)改为线上获取:当前账户 `/models` > models.dev 全局索引 > 默认值。
+
+### 变更
+
+- 编码套餐的 `/model` 只列套餐清单:火山、智谱取 models.dev 套餐条目,千帆取 tokenplan 端点自己的 `/models`;不再列出火山端点返回的整个方舟平台目录。
+- 账户 `/models` 剔除服务端标明不能调工具、不输出文本或即将退役的条目。
+- 新账户初始模型:编码套餐直接探针渠道默认模型;其它端点目录里有默认模型就用它,不再自动追"最新发布"的模型。
+- models.dev 数据提取后缓存到 `~/.dao/cache/models-dev.json`(6 小时有效,失败退避 10 分钟);安装包内置发版时的快照,内网/离线首次运行也能查到模型属性。快照整体替换不合并,deprecated 的模型不收录。
+
+### 修复
+
+- 带版本号的模型 ID(如 `doubao-seed-2-1-pro-260628`,256K)不在旧表里时被当作 1M 窗口。
+- 官方端点判断在 baseUrl 带尾斜杠时各处结论不一致。
+
+### 工程
+
+- 模型目录逻辑收敛到 `model_catalog.ts` 与 `models_dev.ts`;`validate_key.ts` 只保留 `probeModel`。删除 `account_models.ts`、`plan_models.ts`、`auth_wizard.ts`、`session/cost.ts` 与 `commands.ts` 里不可达的 `/model` 分支。
+- `bundle` / `prepublishOnly` 先运行 `scripts/sync-models-dev.ts` 刷新内置快照。
+
+## [0.5.18] - 2026-12-01
+
+### 变更(精简,破坏性)
+
+- 删除规划模式(`/plan`、`EnterPlanMode`/`ExitPlanMode` 与只读工具过滤)。
+- 删除工具 `ListDir`、`SendUserMessage`、`NotifyUser`、`Config`、`Cron`、`NotebookEdit`、`Monitor`、`EnterWorktree`/`ExitWorktree`、`SkillInstall`;删除工具延迟加载,`ToolSearch` 仅在配置了 MCP 时注册。
+- 删除反思层、子代理自检与进度提醒,删除影子 git 检查点与 `/restore`、`/dod`,删除 Agent Deck 面板桥接与外来技能自动适配,删除回合轮数上限。
+- 代码库地图默认关闭。
+
+### 变更
+
+- 系统提示词精简一半以上:合并重复段落,删去冗长解释与运维细节。
+- 重写常驻工具描述,精简 `Grep` 参数,系统提示只列工具名。
+- `AskUserQuestion` 统一为单一调用方式,说明分行显示,显示标题与进度;无人值守时提问带选项。
+- `/batch` 改为同一消息多次调用 `Agent` 并行派发。
+- 技能:开关即时生效,每轮自动发现技能,`code-review` 合并到 `verify`。
+- MCP:启动时并行连接。
+- 压缩重做,主循环拆分并精简空响应恢复。
+- 新增 `dao --help`;未知 `--参数` 报错退出;`schedule` 子命令支持小写。
+
+### 修复
+
+- `Grep` 传入已删参数时报错而非静默忽略,截断提示给出续看方法。
+- MCP 工具名、`isError`、图片结果与并发重连问题。
+- 技能模块若干缺陷;`/mcp add` 后补注册 `ToolSearch`。
+
+## [0.5.17] - 2026-11-30
+
+### 变更(子代理与后台任务精简,破坏性)
+
+- `Agent` 一律后台运行,参数只剩 `description` / `prompt` / `agent_type`;删除 `tasks[]`、`background`、`fork`、`isolate`/`isolation`、调用级 `model`/`mode` 与前台转后台。同时运行最多 10 个,超出排队。
+- 删除工具 `TaskWait`、`TaskOutput`、`TaskGet`、`TaskList`、`TaskStop`、`TaskCreate`、`TaskUpdate`、`TaskSend`、`MessageParent`、`BashOutput`、`KillShell`;后台任务统一用 `JobOutput`(无参列出全部)与 `JobStop`。
+- 回合结束时若仍有后台任务,交互模式与 headless 都进入等待,任一完成即注入结果并开新一轮;不再需要也不再提供等待工具。
+- 内置子代理只保留 `general-purpose` 与 `explore`;删除子代理续跑(`/recovery continue`)、子代理 hooks、专属 MCP、skills 预加载、周期摘要与转录落盘。自定义 `.dao/agents/*.md` 只认 name/description/tools/model,旧字段读到忽略。进程重启时被中断的子代理以失败结算。
+- 子代理的系统提示词改为「角色提示词 + 项目指令(CLAUDE.md/DAO.md 等)+ 环境信息」,不再继承主代理的整份系统提示词;`explore` 仍不带项目指令。
+
+### 变更
+
+- 主代理运行中提交的补充要求和子代理结果会在下一次模型请求中一起处理。同一批后台结果排在用户追加要求之前，纯文本答复收尾时也会检查新消息。
+- 精简输入框下方的权限切换提示。暂停会话时隐藏常驻提示，仅在仍有后台任务运行时显示其状态。
+- 首次配置和添加账户时自动取名、查询模型。密钥输入使用遮罩。`/model` 实时查询当前账户，支持选用新发布的模型及手动填写模型 ID。
+- 回合结束后按事件等待后台任务：任一任务结束即唤醒，不再只等前 32 个，普通进度不唤醒模型。
+- 同一条消息派出的多个后台任务按批交付：全部成功后一次唤醒模型汇总，不再每到一个结果就回一句"继续等"；任一失败、取消或需要处理时立即唤醒，用户输入和其他独立任务照常立即交付。
+- 后台 Bash 可加 `service=true` 标记常驻服务(开发服务器、数据库等)：会话和一次性运行不等它结束，一次性运行退出后服务继续运行，可用 `dao -c <会话>` 续写后按原 id 停止。
+- Monitor 直接复用后台 Shell 作业，只有一个 id；持续有输出时也按窗口分批推送，结束通知只有一次。
+- 后台进程按会话归属，切换会话后不会列出或误停上一会话的进程；`/tasks` 与 `JobOutput` 共用同一份清单，能看到后台 Shell，排队中的子代理标为 `queued`。
+- `/mode`、`/tasks` 等查询与未知命令不再打断后台等待；运行中第一次按 Esc 只取消排队的追加输入，当前回合继续。
+- `/recovery decide` 可确认历史中断的任务，确认后不再挡住新任务，重启后也不再要求确认。
+
+### 修复
+
+- 停止后台进程时，SIGTERM 宽限期后仍未退出会补发 SIGKILL，拦截 SIGTERM 的进程也能结算。
+- 同时调用 `JobOutput` 不再吞掉 Monitor 要推送的输出行；切换会话再切回后 Monitor 继续推送。
+- `/exit`、`/quit` 先停下当前回合再退出；`/recovery decide` 写入失败时整体回滚。
+
+### 工程
+
+- 删除无生产调用方的 XML 通知队列与备用续跑循环，后台结果只经调度器送达。
+- 后台评测统计新增「纯等待回合」。
+
+## [0.5.16] - 2026-11-29
+
+### 变更
+- 权限改为边界式判定：工作区内直接放行，只有越界写入、读写凭据文件、MCP 工具和灾难命令才询问。删除 auto 模式、分类器和 deny/ask 规则(旧字段读入后忽略，自定义拦截改用 PreToolUse hook)。
+- 权限模式只保留「默认」和「免审批」两种，原「全权放行」改名为「免审批」，状态栏只显示模式名。
+- 记忆改为文件记忆：MEMORY.md 作索引，用 MemoryRead/MemoryWrite 读写，删除旧的八道机制和子代理 agent memory。在记忆目录内编辑、删除单个文件不用审批。
+
+### 修复
+- `curl … | node -e '…'`、`| python3 -c`、`| python3 脚本.py` 这类管道只把下载内容当数据，不再误判为"下载即执行"；`| sh`、`| bash -s`、`| python3 -` 仍需确认。
+- worktree 与主仓库共用记忆；记忆目录防止符号链接逃逸；续写会话时换用当前系统提示。
+
+## [0.5.15] - 2026-10-22
+
+### 新增
+- 接入 Agent Deck 本地面板协议，支持会话观察、消息提交、暂停、托管问答与一次审批，以及安全边界内的权限切换；面板断连后 Agent 继续运行。
+- 终端标签页增加彩色状态圆点与任务命名，支持自动使用首条任务及手动命名。
+
+### 变更
+- 模型清单统一为属性表，集中维护上下文窗口、图片能力和已核实的输出上限；按官方资料更新各渠道模型，保留自定义网关兼容行为。
+- 官方 GPT-6 三档模型使用 Responses API，支持流式工具调用、加密推理项续写、图片、用量统计及对应的凭证探针。
+
+### 修复
+- 修复模型选择器和图片能力提示的迁移遗漏，辅助模型按渠道选择当前 Flash 模型。
+- 修复 `--model` 的参数值被误当成一次性任务文本，确保托管交互会话正常启动；补齐托管选择题、中断与会话切换处理。
+- 补充 Deck 协议与真实 CLI 流程测试，清理 UI 测试残留组件，并处理临时 Git 目录清理竞态。
+
 ## [0.5.14] - 2026-10-20
 
 ### 修复

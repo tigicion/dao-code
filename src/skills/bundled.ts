@@ -38,13 +38,13 @@ export const DEBUGGING_BODY = `系统化排查——【没找到根因之前,不
 export const FEWER_PERMS_BODY = `减少重复审批——把你反复批准的【安全】操作固化成 allow 规则:
 1. 回顾本会话:哪些工具/命令被反复要求审批,尤其只读类(读文件、git status、跑测试、grep)。
 2. 只挑【安全且高频】的:只读、幂等、无副作用的优先;有写/删/网络副作用的要谨慎、逐条问用户。
-3. 用 /permissions 把它们加进 allow(或写进项目 settings),并向用户说明加了哪些、为什么安全。
+3. 写进 \`.dao/settings.local.json\`(本机本项目)或 \`~/.dao/settings.json\`(跨项目)的 \`permissions.allow\` 数组,规则写法如 \`Bash(git status)\`、\`Bash(npm test:*)\`;改前先读原文件,保留其它字段。告诉用户加了哪些、为什么安全,可用 /permissions 查看和移除。
 4. 收窄:规则尽量按【具体命令/路径】写,别用过宽通配;危险操作仍走审批。`;
 
 export const PLANNING_BODY = `动手做任何稍复杂或多步的事之前,【先想清楚怎么做】——磨刀不误砍柴工。一步就完的小事不必走。
 
 ## 先摸清现状
-搞清"现在什么情况、约束是什么、目标是什么"再设计。信息不够就先查(读资料/代码、问用户);范围大、要点散时,派 \`explore\`/\`plan\` 子代理替你摸清,只取结论。
+搞清"现在什么情况、约束是什么、目标是什么"再设计。信息不够就先查(读资料/代码、问用户);范围大、要点散时,派 \`explore\` 子代理替你摸清,只取结论。
 
 ## 产出可执行的方案
 - 拆步骤:每步做什么、为什么、依赖谁、什么顺序;
@@ -57,66 +57,54 @@ export const PLANNING_BODY = `动手做任何稍复杂或多步的事之前,【�
 
 红旗:没想清就开干、方案没定边想边改 → 大概率返工。`;
 
-export const CODE_REVIEW_BODY = `被要求复核改动、或要交付前,【先自审正确性】——这一步查 bug,不是查质量(质量归 simplify)。
-
-## 自审清单(过改动的 diff)
-1. 边界:空/null、0/负数、超长、越界、首尾元素、空集合。
-2. 错误处理:会抛的地方接住了吗?失败路径返回/传播对吗?资源释放了吗?
-3. 回归:这次改动会不会破坏既有调用方?改了的函数,所有调用点都还成立吗?
-4. 并发/顺序:有共享状态、异步、缓存吗?竞态/重入/幂等?
-5. 与意图一致:真解决了原问题吗,还是只压住了症状?
-
-## 别只靠读——要验
-读代码不算验证。声称完成前,派 \`verify\` 子代理【对抗性实跑】:它的职责不是确认"能用",而是试图证明它坏的——找反例、边界、回归,真跑构建/测试/端点。自己写的测试可能重 mock、只覆盖 happy path,让独立的 verify 另跑。
-
-## 发现问题就回去修
-自审/验证发现的缺陷,走 debug 定位根因后修,再重审。没干净通过之前别说"完成"。`;
-
 export const DEEP_RESEARCH_BODY = `深入研究——多来源联网、交叉验证、给【带出处】的结论:
 1. 拆解:把问题拆成 3-5 个可独立检索的子问题。
-2. 并行检索:用 agent 工具一次 tasks[] 并行派子代理,每个子代理用 WebSearch 查一个子问题、WebFetch 读关键页面,只回提炼结论 + 来源 URL(子代理独立上下文,不把整页倒进主线)。
+2. 并行检索:用 Agent 工具每个子问题各派一个子代理(都在后台并行跑,用 JobOutput 取结果),每个子代理用 WebSearch 查一个子问题、WebFetch 读关键页面,只回提炼结论 + 来源 URL(子代理独立上下文,不把整页倒进主线)。
 3. 交叉验证:来源对不上就标分歧,判可信度(一手>二手、近期>过时)。
 4. 综合:给结论,每个关键论断后附出处 URL;不确定的明说。
 5. 不臆造来源:只引真检索到的页面,没查到就说没查到,别编 URL。`;
 
-export const VERIFY_BODY = `声称"完成"之前,独立验证它【真的可用】——不是确认它能用,是试图证明它是坏的。
+export const VERIFY_BODY = `交付前把关:先自审正确性,再实跑证明它真的可用——目标是找出它哪里坏,不是确认它能用。(代码质量清理归 simplify,这里只查对不对。)
 【闸门】任何"完成"声称前:先问"哪条命令/哪个证据能证明这个声称",跑它/查它、读全输出,对得上才说。
-## 先跑基线
-读 DAO.md/README 拿构建测试命令;跑构建(失败=未完成)、跑测试套件(失败=未完成)、有 lint/类型检查就跑。收尾前逐条对照任务原文核实证据;非琐碎改动再派 verify 子代理独立验证。
-## 针对性验(产出代码时按下面;产出文档/结论时,证据=真去查/读/复核,不是"运行")
+
+## 1. 自审 diff
+1. 边界:空/null、0/负数、超长、越界、首尾元素、空集合。
+2. 错误处理:会抛的地方接住了吗?失败路径返回/传播对吗?资源释放了吗?
+3. 回归:改了的函数,所有调用点都还成立吗?
+4. 并发/顺序:有共享状态、异步、缓存吗?竞态/重入/幂等?
+5. 与意图一致:真解决了原问题,还是只压住了症状?逐条对照任务原文。
+
+## 2. 跑基线
+读 DAO.md/README 拿构建测试命令;跑构建、跑测试套件(任一失败=未完成),有 lint/类型检查就跑。
+
+## 3. 针对性验(产出代码时按下面;产出文档/结论时,证据=真去查/读/复核)
 - 前端:起 dev server → 抓页面/点按钮/看 console(别只看 200)。
 - 后端/API:起服务 → curl 端点 → 按预期值验响应体(不只状态码)→ 试错误处理。
 - CLI/脚本:代表性输入跑 → 看 stdout/stderr/退出码 → 试空/畸形/边界输入。
 - bug 修复:先复现原 bug → 验修复 → 跑回归。
 - 重构(行为不变):原测试须不变通过 → 同输入同输出。
+
+## 4. 大/高风险改动:派子代理独立验
+用 Agent 工具派一个 \`general-purpose\` 子代理对抗性实跑(独立上下文;prompt 里讲清改了什么、要它试图证明哪里坏)。你自己写的测试可能重 mock、只覆盖 happy path。
+
 ## 反自我合理化(出现就反着做)
-"代码看起来对"→读不是验证,跑它;"我的测试过了"→你的测试也是 LLM 写的,独立另验;"大概没问题"→大概≠已验证;发现自己在写"为什么应该没问题"而不是发命令时→停,去跑那条命令;"环境没装验证要用的解释器/工具(没 python3、缺个库)"→先试装(apt-get/pip/npm 等)再跑,别退回"只读代码走查、不实际执行"——静态走查发现不了运行时才会暴露的问题,"装不上"和"没试着装"是两回事,后者不该被当成前者的理由跳过真实执行。
-## 大/高风险改动:派 verify 子代理
-改动大或风险高时,用 agent 工具派 verify 子代理对抗性独立实跑(独立上下文),别只自己看。
-## 验完才能说完成
-每个"完成"声称都要有【跑了什么命令 + 实际输出】支撑;没验到的明说"未验",别用"应该没问题"暗示成功。`;
+"代码看起来对"→读不是验证,跑它;"我的测试过了"→你的测试也是 LLM 写的,独立另验;"大概没问题"→大概≠已验证;发现自己在写"为什么应该没问题"而不是发命令时→停,去跑那条命令;"环境没装验证要用的工具"→先试装(apt-get/pip/npm 等)再跑,别退回只读代码走查——"装不上"和"没试着装"是两回事。
+
+## 发现问题就修,验完才说完成
+发现的缺陷走 debug 定位根因后修,再重审。每个"完成"声称都要有【跑了什么命令 + 实际输出】支撑;没验到的明说"未验"。`;
 
 export const RUN_SKILL_GEN_BODY = `把"这个项目怎么跑"录成可复用的项目技能(省得每个会话重新摸索):
 1. 摸清配方:读 package.json scripts / Makefile / README / pyproject 等,确定【构建、启动、测试】各自的命令(连同所需环境/端口)。拿不准就跑一下验证,或问用户。
-2. 写成项目技能:在 .dao/skills/run-<项目名>/SKILL.md 写 frontmatter(name;description 用【触发式:只说"何时用"】,别把命令步骤塞进描述;可加 paths 让它只在本项目在场)+ 正文列出构建/启动/测试命令与注意点。
+2. 写成项目技能:在 .dao/skills/run-<项目名>/SKILL.md 写 frontmatter(name;description 用【触发式:只说"何时用"】,别把命令步骤塞进描述)+ 正文列出构建/启动/测试命令与注意点。
 3. 用 dao 工具名(Bash 跑、Read 读、Edit 写),不要外来工具名。
-4. 写完告诉用户存到哪、收录了哪些命令;之后构建/启动/验证可直接照它做。`;
+4. 写完告诉用户存到哪、收录了哪些命令;下一条消息起即可用,之后构建/启动/验证可直接照它做。`;
 
 export interface BundledSkill {
   name: string;
   description: string;
   body: string;
-  core?: boolean; // 核心:默认开、描述常驻上下文(可自动触发)。曾"不可关",现统一可在 /skills 关(参考 disableBundledSkills)
   modelInvokable?: boolean; // false=不让模型自动触发,只 /手动调(统一 disable-model-invocation)
   userInvocable?: boolean;  // false=不暴露 /手动调,只模型自动(统一 user-invocable:false)
-}
-
-// 批量开关内置技能:off=把所有内置名加进禁用集,on=移出。只动内置名,不碰磁盘技能的条目。就地改 set。
-export function toggleBundled(disabled: Set<string>, bundledNames: string[], on: boolean): void {
-  for (const n of bundledNames) {
-    if (on) disabled.delete(n);
-    else disabled.add(n);
-  }
 }
 
 export const BUNDLED_SKILLS: BundledSkill[] = [
@@ -125,55 +113,43 @@ export const BUNDLED_SKILLS: BundledSkill[] = [
     description:
       "当用户要求整理/精简/收紧/收拾/重构/清理代码、或要求做质量复查时用(不主动)。",
     body: SIMPLIFY_BODY,
-    core: true,
   },
   {
     name: "debug",
     description:
       "遇到任何问题(报错、行为不对、卡住、想不通、结果不对)、动手解决前用。",
     body: DEBUGGING_BODY,
-    core: true,
   },
   {
     name: "make-plan",
     description:
       "动手做任何稍复杂或多步的事(不限写代码)之前,先出方案时用。",
     body: PLANNING_BODY,
-    core: true,
   },
   {
     name: "verify",
     description:
-      "产出了可检验的改动、要声称完成或提交前,独立验证它真的可用时用。",
+      "用户要求审查/复核改动时,或自己要声称完成、提交前用。",
     body: VERIFY_BODY,
-    core: true,
-  },
-  {
-    name: "code-review",
-    description:
-      "当用户要求审查/复核改动、或提交/建 PR 前把关时用。",
-    body: CODE_REVIEW_BODY,
-    core: true,
   },
   {
     name: "deep-research",
     description:
       "需要就某问题做深入的多来源联网研究、给带出处的结论时用。",
     body: DEEP_RESEARCH_BODY,
-    core: true,
   },
   {
     name: "fewer-permission-prompts",
     description:
       "当用户要求减少重复审批、把常批的安全操作写成 allow 规则时用。",
     body: FEWER_PERMS_BODY,
-    core: true,
+    modelInvokable: false, // 只在用户明确要求时用,不进常驻目录,用户 /fewer-permission-prompts 调
   },
   {
     name: "run-skill-generator",
     description:
       "当用户要求把本项目的构建/启动/测试方法记成可复用技能时用。",
     body: RUN_SKILL_GEN_BODY,
-    core: true,
+    modelInvokable: false, // 只在用户明确要求时用,不进常驻目录,用户 /run-skill-generator 调
   },
 ];

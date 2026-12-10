@@ -36,30 +36,25 @@ describe("makeApprovalPrompt", () => {
     expect(decisions.size).toBe(0);
   });
 
-  it("敏感请求(非危险):给 [a] 始终允许(同类不再问)", async () => {
-    let promptText = "";
-    const ask = async (p: string) => { promptText = p; return "a"; };
+  it("可记的请求:[y]仅本次 [s]本会话 [a]始终允许", async () => {
+    const answers = ["s", "a"];
+    let i = 0; let promptText = "";
+    const ask = async (p: string) => { promptText = p; return answers[i++]!; };
     const prompt = makeApprovalPrompt(ask, true);
-    const decisions = await prompt([{ ...req("s"), sensitive: true }]);
-    expect(decisions.get("s")).toBe("always");
-    expect(promptText).toContain("[a]始终允许(同类不再问)");
+    const decisions = await prompt([req("s1"), { ...req("s2"), sensitive: true }]);
+    expect(decisions.get("s1")).toBe("session");
+    expect(decisions.get("s2")).toBe("always");
+    expect(promptText).toContain("[s]本会话");
   });
 
-  it("极端危险请求(dangerous):只给 [y]/[n],不提供始终允许", async () => {
+  it("硬黑名单(dangerous)或无可记键(noPersist):只给 [y]/[n],[s]/[a] 按拒绝", async () => {
     let promptText = "";
     const ask = async (p: string) => { promptText = p; return "a"; };
     const prompt = makeApprovalPrompt(ask, true);
-    const decisions = await prompt([{ ...req("d"), sensitive: true, dangerous: true }]);
-    expect(decisions.get("d")).toBe("deny"); // [a] 无效 → 按拒绝处理
-    expect(promptText).toContain("[y]是(仅本次) [n]否");
+    const decisions = await prompt([{ ...req("d"), sensitive: true, dangerous: true }, { ...req("p"), noPersist: true }]);
+    expect(decisions.get("d")).toBe("deny");
+    expect(decisions.get("p")).toBe("deny");
+    expect(promptText).toContain("[y]仅本次 [n]否");
     expect(promptText).not.toContain("[a]");
-  });
-
-  it("非敏感请求:普通文案'同类不再问'", async () => {
-    let promptText = "";
-    const ask = async (p: string) => { promptText = p; return "y"; };
-    const prompt = makeApprovalPrompt(ask, true);
-    await prompt([req("n")]);
-    expect(promptText).toContain("[a]始终允许(记住,同类不再问)");
   });
 });

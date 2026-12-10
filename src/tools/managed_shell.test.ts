@@ -2,16 +2,18 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DurableStore } from "../session/durable_store.js";
+import { BackgroundStore } from "../session/background_store.js";
+import { spawn } from "node:child_process";
+import { processIdentity } from "../session/process_identity.js";
 import { ManagedShell } from "./managed_shell.js";
 import { BackgroundRuntime } from "../agent/background_runtime.js";
 import { recoverBackground } from "../session/recovery.js";
 import { createTaskManager } from "../agent/tasks.js";
 import { processManager } from "./process_manager.js";
 import type { ExecutionEvent } from "../agent/background_types.js";
-const roots: string[] = [], stores: DurableStore[] = [], shells: ManagedShell[] = [];
+const roots: string[] = [], stores: BackgroundStore[] = [], shells: ManagedShell[] = [];
 function open(dir = mkdtempSync(path.join(tmpdir(), "dao-runner-test-"))) { if (!roots.includes(dir))
-    roots.push(dir); const store = new DurableStore(dir, "test", dir); stores.push(store); return store; }
+    roots.push(dir); const store = new BackgroundStore(dir, "test"); stores.push(store); return store; }
 function nextEvent() { let resolve!: (e: ExecutionEvent) => void; const promise = new Promise<ExecutionEvent>(r => resolve = r); return { promise, emit: (e: ExecutionEvent) => { if (["completed", "failed", "canceled", "unknown"].includes(e.type))
         resolve(e); } }; }
 afterEach(() => { vi.unstubAllEnvs(); processManager.detach(); for (const s of shells.splice(0)) {
@@ -46,14 +48,13 @@ describe("managed shell durable boundaries (real processes)", () => {
             if (kind === "inaccessible") chmodSync(badTemp, 0o700);
         }
     }, 15000);
-    it("records a spawn error before grant as failed without blocking the next command", async () => {
+    it("records a spawn error before the start request as failed", async () => {
         const store = open(), runtime = new BackgroundRuntime();
         runtime.bind(store);
         await expect(ManagedShell.start(store, "printf never", path.join(store.dir, "missing-cwd"),
             event => runtime.publish(event))).rejects.toThrow(/命令未执行.*ENOENT/);
         expect(store.runs()[0]?.status).toBe("failed");
         expect(runtime.events().map(event => event.type)).toEqual(["failed"]);
-        expect(() => store.beforeTool({ scope: "root", id: "next", name: "Bash", args: "{}" }, true)).not.toThrow();
         runtime.dispose();
     });
     it("preserves runner crash diagnostics and the known failure across recovery", async () => {
@@ -75,7 +76,6 @@ describe("managed shell durable boundaries (real processes)", () => {
         await recoverBackground(restoredStore, restored, createTaskManager());
         expect(restored.snapshot(failed.taskId)?.status).toBe("failed");
         expect(restored.events().map(event => event.type)).toEqual(["failed"]);
-        expect(() => restoredStore.beforeTool({ scope: "root", id: "next", name: "Bash", args: "{}" }, true)).not.toThrow();
         expect(existsSync(path.join(store.dir, "starts"))).toBe(false);
         restored.dispose();
     });
@@ -99,12 +99,27 @@ describe("managed shell durable boundaries (real processes)", () => {
         expect(runtime.events()).toHaveLength(1);
         runtime.dispose();
     }, 15000);
+    it("常驻服务的 service 标记随执行记录持久化,重开后会话仍不等它", async () => {
+        const store = open(), done = nextEvent();
+        const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit, { service: true });
+        shells.push(shell);
+        expect(shell.snapshot.service).toBe(true);
+        // 等执行进程写回自己的状态(它会按 manifest 重建快照),标记仍在
+        const stateFile = path.join(shell.dir, "runner-state.json");
+        for (let i = 0; i < 100 && !existsSync(stateFile); i++) await new Promise((r) => setTimeout(r, 50));
+        expect(JSON.parse(readFileSync(stateFile, "utf8")).snapshot.service).toBe(true);
+        expect(store.runs().find((r) => r.runId === shell.snapshot.runId)?.service).toBe(true);
+        const runtime = new BackgroundRuntime(); runtime.bind(store);
+        expect(runtime.running().map((r) => r.taskId)).toEqual([shell.snapshot.taskId]);
+        expect(runtime.awaited()).toEqual([]);
+        shell.cancel(); await done.promise; runtime.dispose();
+    }, 15000);
     it("persists cancellation and reports canceled only after real close", async () => {
         const store = open(), done = nextEvent();
         const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit);
         shells.push(shell);
         shell.cancel();
-        expect(JSON.parse(readFileSync(path.join(shell.dir, "cancel.json"), "utf8")).epoch).toBe(store.epoch);
+        expect(store.runs()[0]?.status).toBe("canceling");
         const event = await done.promise;
         expect(event.type).toBe("canceled");
         expect(JSON.parse(readFileSync(path.join(shell.dir, "terminal.json"), "utf8")).snapshot.status).toBe("canceled");
@@ -134,6 +149,71 @@ describe("managed shell durable boundaries (real processes)", () => {
         shells.push(other);
         await expect(other.connect()).rejects.toThrow(/身份/);
     }, 15000);
+    it("常驻服务在 dao 退出后存活,dao -c 后 JobStop 能按原 id 停止", async () => {
+        const store = open();
+        processManager.bindStore(store);
+        const id = await processManager.startManaged("sleep 60", store.dir, { service: true });
+        const runDir = store.runs()[0]!.runnerDir!;
+        const stateFile = path.join(runDir, "runner-state.json");
+        for (let i = 0; i < 100 && !JSON.parse(readFileSync(stateFile, "utf8")).childIdentity; i++) await new Promise(r => setTimeout(r, 50));
+        const child = JSON.parse(readFileSync(stateFile, "utf8")).childIdentity;
+        // 模拟 dao 退出:断开连接、释放会话锁
+        processManager.detach(); store.close();
+        await new Promise(r => setTimeout(r, 200));
+        expect(processIdentity(child.pid)?.start).toBe(child.start);
+        // dao -c:重开同一会话,恢复后台记录,按原 id 停止
+        const next = open(store.dir), runtime = new BackgroundRuntime([processManager]);
+        await recoverBackground(next, runtime, createTaskManager());
+        expect(runtime.running().map(r => r.taskId)).toEqual([id]);
+        const canceled = new Promise<void>(resolve => runtime.subscribe(() => { if (runtime.snapshot(id)?.status === "canceled") resolve(); }));
+        processManager.kill(id);
+        await canceled;
+        expect(processIdentity(child.pid)).toBeNull();
+        expect(next.runs()[0]?.status).toBe("canceled");
+        runtime.dispose();
+    }, 20000);
+    it("连续两次停止:第二次不再发信号,runner 仍能写下终态收据", async () => {
+        const store = open(), done = nextEvent();
+        const shell = await ManagedShell.start(store, "sleep 30", store.dir, done.emit);
+        shells.push(shell);
+        shell.cancel(); shell.cancel();
+        expect((await done.promise).type).toBe("canceled");
+        expect(JSON.parse(readFileSync(path.join(shell.dir, "terminal.json"), "utf8")).snapshot.status).toBe("canceled");
+    }, 15000);
+    it("runner 已不在但服务子进程还活着:核实子进程身份后停掉它的进程组", async () => {
+        const store = open(), runtime = new BackgroundRuntime(); runtime.bind(store);
+        const service = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+        try {
+            const runDir = path.join(store.dir, "runs", "r2");
+            mkdirSync(runDir, { recursive: true });
+            const snapshot = { taskId: "proc-r2", runId: "r2", kind: "shell" as const, background: true, description: "svc", status: "running" as const, runnerDir: runDir, recovery: "runner" as const, service: true };
+            const dead = { ...processIdentity()!, start: "Thu Jan  1 00:00:00 1970" };
+            writeFileSync(path.join(runDir, "runner-state.json"), JSON.stringify({ snapshot, identity: dead, childIdentity: processIdentity(service.pid!), started: true }));
+            runtime.publish({ type: "started", snapshot });
+            const shell = new ManagedShell(store, { ...snapshot }, e => runtime.publish(e));
+            const settled = new Promise<void>(resolve => runtime.subscribe(() => { if (runtime.snapshot("proc-r2")?.status === "canceled") resolve(); }));
+            shell.cancel();
+            await settled;
+            expect(processIdentity(service.pid!)).toBeNull();
+        } finally { try { service.kill("SIGKILL"); } catch { /* 已退出 */ } runtime.dispose(); }
+    }, 15000);
+    it("runner 的 pid 已被别的进程复用时不误杀:不发信号,结果按未知上报", async () => {
+        const store = open(), runtime = new BackgroundRuntime(); runtime.bind(store);
+        const stranger = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+        try {
+            const runDir = path.join(store.dir, "runs", "r1");
+            const snapshot = { taskId: "proc-r1", runId: "r1", kind: "shell" as const, background: true, description: "svc", status: "running" as const, runnerDir: runDir, recovery: "runner" as const, service: true };
+            mkdirSync(runDir, { recursive: true });
+            const identity = { ...processIdentity(stranger.pid!)!, start: "Thu Jan  1 00:00:00 1970" }; // 同 pid、不同启动时间
+            writeFileSync(path.join(runDir, "runner-state.json"), JSON.stringify({ snapshot, identity, started: true }));
+            runtime.publish({ type: "started", snapshot });
+            const shell = new ManagedShell(store, { ...snapshot }, e => runtime.publish(e));
+            expect(() => shell.cancel()).toThrow(/pid/);
+            await new Promise(r => setTimeout(r, 200));
+            expect(processIdentity(stranger.pid!)).not.toBeNull();
+            expect(runtime.snapshot("proc-r1")?.status).toBe("unknown");
+        } finally { stranger.kill("SIGKILL"); runtime.dispose(); }
+    });
     it("stops reconnecting after runner loss and reports unknown once", async () => {
         const store=open(),done=nextEvent();let unknownCount=0;
         const shell=await ManagedShell.start(store,"sleep 1",store.dir,event=>{if(event.type==="unknown")unknownCount++;done.emit(event);});shells.push(shell);
