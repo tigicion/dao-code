@@ -459,7 +459,7 @@ describe("App", () => {
     stdin.write("\r"); // 无账户,直接进添加
     await delay();
     expect(lastFrame()!).toContain("自定义网关"); // 选择器列出自定义网关项
-    stdin.write("6"); // 自定义网关
+    stdin.write("7"); // Custom gateway
     await delay();
     for (const ch of "http://llm-gw.jd.local/v1") stdin.write(ch);
     await delay();
@@ -490,7 +490,7 @@ describe("App", () => {
     await delay();
     stdin.write("\r");
     await delay();
-    stdin.write("6"); // 自定义网关
+    stdin.write("7"); // Custom gateway
     await delay();
     for (const ch of "http://gw/v1") stdin.write(ch);
     await delay();

@@ -10,7 +10,7 @@ export function KeyStep({ bg, provider, onSubmit, onAbort }: {
   onSubmit: (key: string) => Promise<string | void>;
   onAbort: () => void;
 }) {
-  const hasHelp = ["deepseek", "volcengine", "qianfan", "zhipu"].includes(provider);
+  const hasHelp = ["deepseek", "volcengine", "qianfan", "zhipu", "minimax"].includes(provider);
   return <InputStep bg={bg} title={t("onboard.key.title")} secret
     hint={hasHelp ? t(`onboard.key.help.${provider}`) : undefined}
     pendingLabel={t(provider === "custom" ? "ui.account.fetchingModels" : "onboard.key.validating")}

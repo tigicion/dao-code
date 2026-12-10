@@ -30,7 +30,7 @@ export function useAccountFlow({ deps, picker, askLine, notice, refreshStatus }:
   // 添加账户流程里的 provider 选择器,null 表示取消。
   // "custom" 是自定义网关(OpenAI 兼容,如京东 llm-gw)分支——不新增 Provider 枚举值,落盘仍用 deepseek 请求路径。
   const askProvider = () => picker.open(
-    (["deepseek", "qianfan", "volcengine", "zhipu", "openai", "custom"] as const)
+    (["deepseek", "qianfan", "volcengine", "zhipu", "openai", "minimax", "custom"] as const)
       .map((provider): { label: string; value: Provider | "custom" } => ({ label: t(`ui.account.providerLabel.${provider}`), value: provider })),
     { title: t("ui.account.providerPickerTitle") },
   );

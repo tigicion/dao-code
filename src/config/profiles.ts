@@ -2,7 +2,7 @@
 // 多 key 切换 = 切 profile;多 provider = profile 带不同 provider;未来订阅 = 另一种凭证类型。
 // 不引入"用户(user)"概念——DAO 是本地 CLI,DeepSeek 无账号体系,user 等于给不存在的登录服务器建模。
 
-export type Provider = "deepseek" | "openai" | "volcengine" | "qianfan" | "zhipu";
+export type Provider = "deepseek" | "openai" | "volcengine" | "qianfan" | "zhipu" | "minimax";
 
 export interface Profile {
   provider: Provider;
@@ -26,6 +26,7 @@ export const DEFAULTS: Record<Provider, { baseUrl: string; model: string }> = {
   // 智谱 GLM 编码套餐(Coding Plan):套餐 key 须打专属 Coding 端点(OpenAI Chat Completion 协议),
   // 与平台通用端点 open.bigmodel.cn/api/paas/v4 的 key 不通用(官方文档 coding-plan/quick-start)。
   zhipu: { baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.3" },
+  minimax: { baseUrl: "https://api.minimax.io/v1", model: "MiniMax-M3.1-Flash" },
   openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-6-astra" },
 };
 
@@ -38,7 +39,11 @@ export const normalizeBaseUrl = (url: string): string => url.replace(/\/+$/, "")
 
 /** 是否为该 provider 的官方端点(而非自定义网关)。所有"内置 vs 网关"的分支都走这里。 */
 export function isOfficialEndpoint(provider: Provider, baseUrl: string): boolean {
-  return normalizeBaseUrl(baseUrl) === DEFAULTS[provider].baseUrl;
+  const endpoint = normalizeBaseUrl(baseUrl);
+  if (provider === "minimax") {
+    return [DEFAULTS.minimax.baseUrl, "https://api.minimax.cn/v1", "https://api.minimaxi.com/v1"].includes(endpoint.toLowerCase());
+  }
+  return endpoint === DEFAULTS[provider].baseUrl;
 }
 
 /** 按 baseUrl 反查官方 provider;自定义网关返回 undefined。 */

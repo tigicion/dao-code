@@ -35,10 +35,10 @@ describe("ProviderStep", () => {
     expect(onPick).toHaveBeenCalledWith("qianfan");
   });
 
-  it("picks zhipu after three DOWN", async () => {
+  it("picks zhipu after four DOWN presses", async () => {
     const onPick = vi.fn();
     const { stdin } = render(<ProviderStep bg="dark" onPick={onPick} />);
-    stdin.write(DOWN); await delay(); stdin.write(DOWN); await delay(); stdin.write(DOWN); await delay(); stdin.write(ENTER); await delay();
+    stdin.write(DOWN); await delay(); stdin.write(DOWN); await delay(); stdin.write(DOWN); await delay(); stdin.write(DOWN); await delay(); stdin.write(ENTER); await delay();
     expect(onPick).toHaveBeenCalledWith("zhipu");
   });
 });

@@ -1,6 +1,6 @@
 import { parseSSEChunk } from "./sse.js";
 import { responsesFetch, usesResponses } from "./responses.js";
-import { outputLimitFor } from "../config/profiles.js";
+import { isOfficialEndpoint, outputLimitFor } from "../config/profiles.js";
 import type {
   AssistantMessage,
   StreamChatOptions,
@@ -70,6 +70,17 @@ function apiLabel(opts: { provider?: string; baseUrl: string }): string {
   return opts.provider || opts.baseUrl;
 }
 
+function miniMaxAdaptiveExtra(opts: StreamChatOptions): Record<string, unknown> | undefined {
+  const direct = isOfficialEndpoint("minimax", opts.baseUrl);
+  if (!direct || !["minimax-m3.1-flash", "minimax-m4"].includes(opts.model.toLowerCase())) return opts.extra;
+  const extra = { ...(opts.extra ?? {}) };
+  const thinking = extra.thinking as { type?: unknown } | undefined;
+  delete extra.thinking;
+  if (extra.reasoning_effort === "none" || extra.reasoning_effort === "minimal") extra.reasoning_effort = "low";
+  else if (thinking?.type === "disabled" && extra.reasoning_effort === undefined) extra.reasoning_effort = "max";
+  return extra;
+}
+
 export async function* streamChat(
   opts: StreamChatOptions,
 ): AsyncGenerator<StreamDelta, AssistantMessage> {
@@ -128,7 +139,7 @@ export async function* streamChat(
     ...(opts.parallelToolCalls !== undefined
       ? { parallel_tool_calls: opts.parallelToolCalls }
       : {}),
-    ...opts.extra,
+    ...miniMaxAdaptiveExtra(opts),
   };
 
   // 空闲看门狗:连接挂起/模型停滞导致长时间收不到任何数据时,自动中断本次流并抛清晰错误。

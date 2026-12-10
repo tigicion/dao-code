@@ -17,6 +17,7 @@ export function ProviderStep({ bg, onPick, onLanguage }: { bg: Background; onPic
           { label: t("onboard.provider.deepseek"), value: "deepseek" },
           { label: t("onboard.provider.volcengine"), value: "volcengine" },
           { label: t("onboard.provider.qianfan"), value: "qianfan" },
+          { label: t("onboard.provider.minimax"), value: "minimax" },
           { label: t("onboard.provider.zhipu"), value: "zhipu" },
           { label: t("ui.account.providerLabel.openai"), value: "openai" },
           { label: t("ui.account.providerLabel.custom"), value: "custom" },

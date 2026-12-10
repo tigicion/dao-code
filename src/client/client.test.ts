@@ -114,6 +114,56 @@ describe("streamChat", () => {
     expect(sentBody.stream).toBe(true);
   });
 
+  it.each([
+    ["https://api.minimax.io/v1", "MiniMax-M4", undefined, "max"],
+    ["https://api.minimax.cn/v1", "MiniMax-M4", undefined, "max"],
+    ["https://api.minimax.cn/v1/", "MiniMax-M4", "none", "low"],
+    ["https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash", undefined, "max"],
+    ["https://api.minimaxi.com/v1", "MiniMax-M4", "none", "low"],
+    ["https://api.minimax.io/v1", "MiniMax-M4", "minimal", "low"],
+    ["https://api.minimax.io/v1", "MiniMax-M4", "xhigh", "xhigh"],
+  ] as const)("normalizes disabled thinking for %s %s with effort %s", async (baseUrl, model, effort, expected) => {
+    let sentBody: any;
+    const capturingFetch = (async (_url: string, init: any) => {
+      sentBody = JSON.parse(init.body);
+      return new Response(sseStream(["data: [DONE]\n\n"]), { status: 200 });
+    }) as unknown as typeof fetch;
+    await run(streamChat({
+      baseUrl,
+      apiKey: "sk",
+      model,
+      messages: [{ role: "user", content: "hi" }],
+      extra: { thinking: { type: "disabled" }, reasoning_effort: effort },
+      fetchImpl: capturingFetch,
+    }));
+    expect(sentBody.model).toBe(model);
+    expect(sentBody.reasoning_effort).toBe(expected);
+    expect(sentBody.thinking).toBeUndefined();
+  });
+
+  it.each([
+    ["https://gateway.example/v1", "MiniMax-M3.1-Flash"],
+    ["https://api.minimax.cn.example/v1", "MiniMax-M4"],
+    ["https://api.minimax.cn/v1/proxy", "MiniMax-M4"],
+    ["https://api.minimax.cn/v1", "MiniMax-M3"],
+  ])("preserves explicitly configured thinking for %s %s", async (baseUrl, model) => {
+    let sentBody: any;
+    const capturingFetch = (async (_url: string, init: any) => {
+      sentBody = JSON.parse(init.body);
+      return new Response(sseStream(["data: [DONE]\n\n"]), { status: 200 });
+    }) as unknown as typeof fetch;
+    await run(streamChat({
+      baseUrl,
+      apiKey: "sk",
+      model,
+      messages: [{ role: "user", content: "hi" }],
+      extra: { thinking: { type: "disabled" } },
+      fetchImpl: capturingFetch,
+    }));
+    expect(sentBody.thinking).toEqual({ type: "disabled" });
+    expect(sentBody.reasoning_effort).toBeUndefined();
+  });
+
   it("显式设置 max_tokens 上限,不依赖各家 API 隐式默认值(默认 128000,可用 opts.maxTokens 覆盖)", async () => {
     let sentBody: any;
     const capturingFetch = (async (_url: string, init: any) => {

@@ -37,7 +37,7 @@ const ZH = (v: string) => `dao-code v${v} —— 终端编程助手
   --goal                   长任务自主模式:自动批准、连续推进、分阶段编排
   --yolo                   启动即自动批准(灾难命令仍需确认)
   --model <名>             指定模型
-  --provider <名>          指定 provider(deepseek/volcengine/qianfan/zhipu/openai)
+  --provider <名>          指定 provider(deepseek/volcengine/qianfan/zhipu/openai/minimax)
   --api-key <key>          临时使用此 key(不落盘)
   --mcp-config <文件>      本次会话额外加载的 MCP 配置(mcpServers),可重复
   --append-system-prompt-file <文件>
@@ -84,7 +84,7 @@ Session
   --goal                   long-task autonomous mode: auto-approve, keep going, staged orchestration
   --yolo                   start with auto-approve (catastrophic commands still ask)
   --model <name>           model to use
-  --provider <name>        provider (deepseek/volcengine/qianfan/zhipu/openai)
+  --provider <name>        provider (deepseek/volcengine/qianfan/zhipu/openai/minimax)
   --api-key <key>          use this key for this run only (not saved)
   --mcp-config <file>      extra MCP config (mcpServers) for this session, repeatable
   --append-system-prompt-file <file>
